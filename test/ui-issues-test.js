@@ -207,6 +207,48 @@ app.whenReady().then(async () => {
       return a ? a.arrowStyle : null; })()`);
     check('B 改形式後新畫箭頭套用雙向', arrow2 === 'double' && afterA.opt === 'double',
       String(arrow2) + ' opt=' + afterA.opt);
+    // #36 格式分頁下拉也要即時套用已選取箭頭（原本只同步 opt）
+    const pxFmtBefore = await redPx();
+    await ev(`(() => { const el = document.querySelector('#fmt-arrow-style');
+      el.value = 'hollow';
+      el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(400);
+    const afterC = await ev(`(() => { const a = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow').pop();
+      return { style: a && a.arrowStyle,
+        opt: document.querySelector('#opt-arrow-style').value,
+        prop: document.querySelector('#prop-arrow-style')?.value }; })()`);
+    const pxFmtAfter = await redPx();
+    check('C #36 格式分頁改箭頭形式即時套用已選取箭頭',
+      afterC.style === 'hollow' && afterC.opt === 'hollow' && afterC.prop === 'hollow' &&
+        pxFmtAfter !== pxFmtBefore,
+      JSON.stringify(afterC) + ' px ' + pxFmtBefore + '->' + pxFmtAfter);
+    // #36 無選取時：只更新預設，新畫用新形式，既有箭頭不變
+    await ev(`(() => { window.AppBridge.selectedId = null;
+      window.AppBridge.multiSel.clear();
+      const el = document.querySelector('#fmt-arrow-style');
+      el.value = 'thick';
+      el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await dragXY(ovR.left + 150, ovR.top + 400, ovR.left + 350, ovR.top + 400);
+    const afterD = await ev(`(() => { const arrows = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow');
+      return arrows.slice(-2).map(a => a.arrowStyle); })()`);
+    check('D #36 無選取改格式分頁形式，新畫套用且既有不變',
+      afterD[0] === 'hollow' && afterD[1] === 'thick', afterD.join(','));
+    // #36 雙頁模式下格式分頁即時套用（重繪 overlay2 路徑）
+    await ev(`window.AppBridge.setViewMode('two')`); await sleep(800);
+    await ev(`(() => { const el = document.querySelector('#fmt-arrow-style');
+      el.value = 'curved';
+      el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(400);
+    const afterE = await ev(`(() => { const a = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow').pop();
+      return { style: a && a.arrowStyle, mode: window.AppBridge.viewMode,
+        prop: document.querySelector('#prop-arrow-style')?.value }; })()`);
+    check('E #36 雙頁模式格式分頁即時套用',
+      afterE.style === 'curved' && afterE.mode === 'two' && afterE.prop === 'curved',
+      JSON.stringify(afterE));
+    await ev(`window.AppBridge.setViewMode('single')`); await sleep(800);
 
     // 連續捲動 Ctrl+滾輪縮放（回歸：ui-zoom-selection 同項失敗）
     await ev(`document.querySelector('#btn-scroll').click()`);
@@ -220,6 +262,19 @@ app.whenReady().then(async () => {
     await sleep(800);
     const lbl1 = await ev(`document.querySelector('#scroll-zoom-label')?.textContent || ''`);
     check('連續捲動 Ctrl+滾輪縮放', lbl0 && lbl1 && lbl0 !== lbl1, lbl0 + ' -> ' + lbl1);
+    // #36 連續捲動模式下格式分頁即時套用（重繪各頁 overlay）
+    await ev(`(() => { const el = document.querySelector('#fmt-arrow-style');
+      el.value = 'open';
+      el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(400);
+    const afterF = await ev(`(() => { const a = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow').pop();
+      return { style: a && a.arrowStyle,
+        opt: document.querySelector('#opt-arrow-style').value,
+        scroll: !!document.querySelector('#scroll-view') }; })()`);
+    check('F #36 連續捲動格式分頁即時套用',
+      afterF.style === 'open' && afterF.opt === 'open' && afterF.scroll,
+      JSON.stringify(afterF));
     check('無 console error', errors.length === 0, errors.slice(0, 2).join(' | '));
   } catch (e) {
     check('測試流程', false, e.message);

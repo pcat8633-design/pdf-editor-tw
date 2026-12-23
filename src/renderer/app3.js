@@ -337,7 +337,8 @@ function enterScroll() {
       layoutScroll();
       updateScrollVisible();
     },
-    zoomBy: (f) => scrollZoom(f)
+    zoomBy: (f) => scrollZoom(f),
+    refreshAnns: () => { scrollPool.forEach((holder, idx) => refreshScrollAnns(idx)); }
   };
   $('#scroll-zoom-in').addEventListener('click', () => scrollZoom(1.2));
   $('#scroll-zoom-out').addEventListener('click', () => scrollZoom(1 / 1.2));

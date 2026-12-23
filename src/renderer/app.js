@@ -1637,6 +1637,30 @@ function selectedAnn() {
   }
   return null;
 }
+/* 箭頭形式即時套用（#36）：屬性面板與格式分頁兩個下拉共用。
+   同步 opt/prop/fmt 三處；有選取箭頭（含多選）即時寫入+pushHistory+重繪
+   （單頁 overlay、雙頁/分割 overlay2、連續捲動各頁 overlay），
+   無選取時只更新工具預設，新畫箭頭用新形式。 */
+function applyArrowStyle(value) {
+  if (!value) return;
+  ['#opt-arrow-style', '#fmt-arrow-style', '#prop-arrow-style'].forEach(id => {
+    const el = $(id); if (el && el.value !== value) el.value = value;
+  });
+  const ids = new Set(multiSel);
+  if (selectedId != null) ids.add(selectedId);
+  const arrows = [];
+  for (const pg of pages)
+    for (const a of (pg.anns || []))
+      if (ids.has(a.id) && a.type === 'arrow' && a.arrowStyle !== value) arrows.push(a);
+  if (!arrows.length) return;
+  pushHistory();
+  arrows.forEach(a => { a.arrowStyle = value; });
+  drawOverlay();
+  if (viewMode !== 'single') drawAltOverlay();
+  if (window.ScrollView && window.ScrollView.refreshAnns) window.ScrollView.refreshAnns();
+  buildAnnotList();
+  status('箭頭形式已套用');
+}
 function updateProps() {
   const panel = $('#props');
   const a = selectedAnn();
@@ -1750,17 +1774,7 @@ function updateProps() {
   // 箭頭形式即時套用：選了就更新既有箭頭外觀，並同步工具預設供新畫箭頭使用
   //（原本只在按「套用屬性」才寫入，使用者選完看不到變化，誤認下拉無作用）
   const propArrow = $('#prop-arrow-style');
-  if (propArrow) propArrow.addEventListener('change', () => {
-    if (a.arrowStyle === propArrow.value) return;
-    pushHistory();
-    a.arrowStyle = propArrow.value;
-    ['#opt-arrow-style', '#fmt-arrow-style'].forEach(id => {
-      const el = $(id); if (el) el.value = propArrow.value;
-    });
-    drawOverlay(); buildAnnotList();
-    if (viewMode !== 'single') renderSecondPage();
-    status('箭頭形式已套用');
-  });
+  if (propArrow) propArrow.addEventListener('change', () => applyArrowStyle(propArrow.value));
   $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
   $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); delete a.bg; a._bgTouched = false; drawOverlay(); });
   $('#prop-delete').addEventListener('click', deleteSelected);
@@ -4846,6 +4860,9 @@ function bindUI() {
   };
   if ($('#opt-fill-on')) $('#opt-fill-on').addEventListener('change', syncFillEnabled);
   syncFillEnabled();
+  // 格式分頁箭頭形式：不只同步 opt，有選取箭頭時即時套用（#36）
+  const fmtArrow = $('#fmt-arrow-style');
+  if (fmtArrow) fmtArrow.addEventListener('change', () => applyArrowStyle(fmtArrow.value));
   setTool(tool); // 啟動預設工具擇一高亮，狀態列一致
   bindAltOverlay(); // 雙頁右頁/分割區直接編輯
   document.addEventListener('click', e => {
@@ -5030,7 +5047,7 @@ window.AppBridge = {
   set selectedId(v) { selectedId = v; },
   get multiSel() { return multiSel; },
   get actions() { return actions; },
-  deleteSelected, updateProps,
+  deleteSelected, updateProps, applyArrowStyle,
   pageText, pdfToView, viewToPdf, getTextLines, buildTextLines, clearTextSelection, selectAllText,
   get selection() { return selection; },
   get curDims() { return curDims; },
