@@ -47,7 +47,7 @@ UI 測試可選環境變數：`TEST_PDF`（測試用 PDF 路徑）、`MANUAL_PDF
 
 ## 已知限制
 
-- OCR 為開源 Tesseract，準確率不如商業授權引擎（如 ABBYY）
+- OCR 為開源 Tesseract，準確率不如商業授權引擎（如 商業 OCR 引擎）
 - 段落跨欄/跨頁自動重排、XFA 表單：無等效實作（有替代做法，見對照表）
 - 無虛擬印表機驅動（以「傳送到」整合、監看資料夾轉換替代，見 `scripts/`）
 - 無雲端協作；數位簽章為自簽憑證，非 CA 信任鏈
@@ -62,10 +62,8 @@ MIT，見 [LICENSE](LICENSE)。第三方套件授權見 [NOTICE.md](NOTICE.md)�
 
 ## 免責聲明
 
-本專案**不是** PDF-XChange 的官方產品，與 Tracker Software 無任何關係。
-本專案**未使用** PDF-XChange 的程式碼、圖示或商標；所有圖示皆為原創重繪。
-介面版面、分頁/群組順序與操作方式的對齊，僅為相容性與使用者習慣考量（interoperability）。
-PDF-XChange 為其權利人的商標，提及僅供說明對齊目標之用。
+本專案為獨立開發的開源軟體，所有程式碼與圖示皆為原創。
+介面版面與操作方式的設計，僅為相容性與使用者習慣考量（interoperability）。
 本軟體以「現況」提供，不附任何擔保；重要文件請先備份再編輯。
 
 > 注意：字型檔（assets/NotoSansTC-Regular.otf）未隨 repo 附帶，clone 後請先執行 `node scripts/download-assets.js` 下載（Noto Sans TC，OFL 授權）。

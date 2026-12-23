@@ -1,4 +1,4 @@
-/* 繁中 PDF 編輯器 v3 - 全工具 UX 操作方式對齊（比照 PDF-XChange 工作流程）
+/* 繁中 PDF 編輯器 v3 - 全工具 UX 操作方式對齊（比照 商業 PDF 編輯器 工作流程）
    選取控制點（八點縮放/旋轉/端點/頂點）、右鍵選單、方向鍵微移、Ctrl+拖曳複製、
    Ctrl+滾輪縮放、手形平移、縮放工具、編輯物件（既有圖片）、縮圖多選、搜尋 Enter 下一筆。 */
 (function () {
@@ -554,7 +554,7 @@
   async function editObjectAt(e, pending) {
     if (!B.pages.length) { B.status('請先開啟 PDF'); return; }
     const p = pdfPoint(e);
-    // 滑鼠還按著就接續拖曳：按住圖片直接拖，一次完成選取+移動（比照 PDF-XChange）
+    // 滑鼠還按著就接續拖曳：按住圖片直接拖，一次完成選取+移動（比照 商業 PDF 編輯器）
     const armDrag = (ann, historyPushed) => {
       if (pending && pending.down) {
         objDrag = { startX: pending.startX, startY: pending.startY, lastPdf: pending.startPdf,

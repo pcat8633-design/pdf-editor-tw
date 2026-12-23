@@ -1389,7 +1389,7 @@ function fillPlaceholders(text) {
 }
 
 
-/* ---------- 流動選取文字（v3.1 重做，比照 PDF-XChange） ----------
+/* ---------- 流動選取文字（v3.1 重做，比照 商業 PDF 編輯器） ----------
    把 pdfjs text items 組成閱讀順序的「行」，每行有逐字座標；
    拖曳時以起訖「字元位置」流動選取，跨行正確、高亮貼合文字。 */
 const textLinesCache = new WeakMap();
@@ -2051,7 +2051,7 @@ async function goPage(i) {
 }
 /* ---------- 縮放（v3.1 重做：錨點不跳、滾輪預覽防閃爍/競態） ----------
    Ctrl+滾輪：先以 CSS transform 以滑鼠位置為原點即時預覽，停手 120ms 後
-   才真正重渲染，並補捲軸/留白讓滑鼠下的內容停在原位置（比照 PDF-XChange）。 */
+   才真正重渲染，並補捲軸/留白讓滑鼠下的內容停在原位置（比照 商業 PDF 編輯器）。 */
 function clampScale(s) { return Math.max(0.2, Math.min(6, s)); }
 function resetZoomPadding() {
   zoomPadL = 0; zoomPadT = 0;
@@ -3552,7 +3552,7 @@ Object.assign(actions, {
 /* ---------- OCR ---------- */
 let ocrOpts = { deskew: true, contrast: true, binarize: false, upscale: 1 };
 async function ocrOptionsFlow() {
-  const ok = await showModal('OCR 選項（開源 Tesseract，非 ABBYY）',
+  const ok = await showModal('OCR 選項（開源 Tesseract，非 商業 OCR 引擎）',
     '<div class="row"><label>自動去歪斜</label><input id="ocr-deskew" type="checkbox" ' + (ocrOpts.deskew ? 'checked' : '') + '></div>' +
     '<div class="row"><label>對比拉伸</label><input id="ocr-contrast" type="checkbox" ' + (ocrOpts.contrast ? 'checked' : '') + '></div>' +
     '<div class="row"><label>二值化（掃描件）</label><input id="ocr-bin" type="checkbox" ' + (ocrOpts.binarize ? 'checked' : '') + '></div>' +

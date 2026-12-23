@@ -1,9 +1,9 @@
 # 功能對照表（FEATURE PARITY）
 
-基準：PDF-XChange Editor v11 官方線上說明書章節目錄（Welcome / Installation / Introduction /
+基準：商業 PDF 編輯器 官方線上說明書章節目錄（Welcome / Installation / Introduction /
 Features Overview / Workspace / Creating PDFs / Editing PDFs / Comments and Commenting /
 Creating and Editing Fillable Forms / Saving and Exporting PDFs /
-Security and Electronic Signatures / Printing PDFs / Appendix / PDF-XChange Lite）。
+Security and Electronic Signatures / Printing PDFs / Appendix / 虛擬印表機）。
 本表以自己的繁體中文措辭逐項對照，未複製說明書文字或圖片；產品為原創開發，
 未使用原廠名稱、圖示或程式碼。
 
@@ -11,7 +11,7 @@ Security and Electronic Signatures / Printing PDFs / Appendix / PDF-XChange Lite
 
 標記原則：沒實際做完並驗證的功能不標「已完成」；近似實現標「部分完成」並寫明替代做法。
 「不做」為使用者決定或需外部服務帳號者，不算未完成。「無法等效」為專有技術
-（ABBYY OCR、段落重排引擎、XFA），以開源/近似方式替代。
+（商業 OCR 引擎、段落重排引擎、XFA），以開源/近似方式替代。
 
 
 ## Welcome / Installation / Introduction
@@ -144,7 +144,7 @@ Security and Electronic Signatures / Printing PDFs / Appendix / PDF-XChange Lite
 |---|---|---|
 | 另存新檔（註解壓平、中文嵌入） | 已完成 |  |
 | 最佳化另存（物件串流壓縮） | 已完成 | 顯示前後大小 |
-| OCR（繁中+英文，離線） | 部分完成 | v7：前處理（去歪斜/對比/二值化/放大選項）+低信心字校正對話框；開源 Tesseract 非 ABBYY，準確率較低 |
+| OCR（繁中+英文，離線） | 部分完成 | v7：前處理（去歪斜/對比/二值化/放大選項）+低信心字校正對話框；開源 Tesseract 非 商業 OCR 引擎，準確率較低 |
 | OCR 隱形文字層（可搜尋） | 已完成 | 測試驗證可擷取 |
 | 匯出圖片 PNG/JPG（範圍/dpi） | 已完成 |  |
 | 匯出文字 TXT | 已完成 |  |
@@ -191,7 +191,7 @@ Security and Electronic Signatures / Printing PDFs / Appendix / PDF-XChange Lite
 | 雲端儲存連接（Drive/OneDrive 等） | 不做 | 離線定位，不連外部帳號 |
 | DocuSign 整合 | 不做 | 需外部服務帳號 |
 
-## PDF-XChange Lite（虛擬印表機）
+## 虛擬印表機（虛擬印表機）
 
 | 功能 | 狀態 | 說明/替代做法 |
 |---|---|---|
@@ -201,7 +201,7 @@ Security and Electronic Signatures / Printing PDFs / Appendix / PDF-XChange Lite
 
 | 功能 | 狀態 | 說明/替代做法 |
 |---|---|---|
-| 增強 OCR（ABBYY 引擎） | 無法等效 | 專有授權引擎；開源 Tesseract 替代（wang 已同意） |
+| 增強 OCR（商業 OCR 引擎） | 無法等效 | 專有授權引擎；開源 Tesseract 替代（wang 已同意） |
 | 動態表單建立 | 已完成 | 真 AcroForm 欄位建立 |
 | 自動辨識表單 | 部分完成 | 啟發式辨識 |
 | 動態圖章（JavaScript 日期/姓名） | 已完成 | 占位符蓋章時填入 |
@@ -296,7 +296,7 @@ QA 驗收（2026-12-21）：S1 7 項、S2 15 項全修，S3 多數修復（詳�
 標籤窗格、3D 模型樹窗格、拼字檢查窗格），限制見各列說明。
 其餘部分完成項目（共 51 項）為深度/範圍未達原廠，逐列標示。
 
-硬限制（無法等效/不做）：ABBYY OCR 精度（開源 Tesseract 替代）、
+硬限制（無法等效/不做）：商業 OCR 引擎 精度（開源 Tesseract 替代）、
 段落/跨欄/跨頁文字重排（區塊原地編輯替代）、XFA 表單（僅 AcroForm）、
 虛擬印表機驅動（免安裝 ZIP 無法附驅動）、雲端協作/DocuSign/
 MS Purview（離線定位）、AI Assistant（wang 明確不需要）、

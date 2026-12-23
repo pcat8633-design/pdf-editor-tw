@@ -152,7 +152,7 @@ body.dark #panzoom{background:#2a2d34;color:#eee}
 .te-toolbar input[type=color]{width:34px;padding:1px}
 body.dark .te-toolbar{background:#2a2d34;color:#eee}
 
-/* ===== v4 介面（PDF-XChange v11 版面結構；原創圖示與配色） ===== */
+/* ===== v4 介面（商業 PDF 編輯器 v11 版面結構；原創圖示與配色） ===== */
 :root{
   --ribbon:#eef2f8; --ribbon-panel:#f7f9fc; --tab-hover:#dde8f5;
   --btn-hover:#dce9fa; --btn-border:#b9d2f2; --btn-active:#c9def8;
