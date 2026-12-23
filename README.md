@@ -1,4 +1,4 @@
-# 繁中 PDF 編輯器（PDF Editor TW）
+# 繁中 PDF 編輯器（PDF Editor TW）(MUSE AI)
 
 離線、免登入的 Windows 桌面 PDF 編輯器，繁體中文（台灣用語）介面。
 介面版面與操作方式對齊常見商業 PDF 編輯器的使用習慣，讓熟悉該類軟體的使用者不用重新學習；
