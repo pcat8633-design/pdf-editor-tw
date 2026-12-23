@@ -29,6 +29,7 @@
 以 188 項功能對照表計（v10 依官方手冊重新稽核修正）：**完成 92、部分完成 81、未完成 6、不做 6、無法等效 3**。
 完成率 49%，完成＋部分 92%；落差在深度與操作習慣，逐項限制寫在對照表內。
 
+v11 新增：頁面切邊/分頁擠出修復、按鈕全掃描零死按鈕、完整圖片編輯器（裁切/縮放/去背/畫筆/標示/標註）、HuggingFace 模型管理（搜尋/下載 GGUF/啟動本機推論）。
 v10 新增：AI 分頁 LLM 總結/翻譯（OpenAI 相容 API＋本機 Ollama 雙引擎）、Tauri（Rust 後端＋現有介面）遷移，Electron 版保留 fallback。Tauri Windows exe 已交叉編譯成功但未在真實 Windows 驗證；Windows 建置：`npm install` 後 `npm run tauri:build`。
 
 ## 架構

@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "pdf-editor-core-lib"
-version = "10.0.0"
+version = "11.0.0"
 dependencies = [
  "serde_json",
  "ureq",
@@ -2284,7 +2284,7 @@ dependencies = [
 
 [[package]]
 name = "pdf-editor-tw"
-version = "10.0.0"
+version = "11.0.0"
 dependencies = [
  "base64 0.22.1",
  "pdf-editor-core-lib",

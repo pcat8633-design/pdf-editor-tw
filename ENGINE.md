@@ -204,3 +204,56 @@ Electron IPC 慢且吃記憶體，屬已知限制。
 2. 依使用頻率把未搬功能逐項搬到 Rust（優先 OCR 串接、加密/簽章）。
 3. 深層功能續搬 core-lib：內容串流文字真改寫、圖片底層替換
    （目前仍 JS，匯出同步路徑已驗證）。
+
+## v11 本機模型管理器與 llama.cpp 打包評估（2026-12-23）
+
+v11 新增本機模型管理器：HuggingFace GGUF 搜尋/下載（Range 續傳、
+gated token）、已下載模型以 llama-server（llama.cpp）啟動
+（OpenAI 相容 /v1，預設 port 8080）或 Ollama pull/run，啟動後
+LLM 偏好設定自動切到本機端點。Electron 版邏輯在
+`src/model-manager.js`，Tauri 版在 core-lib `models` 模組
+（ureq），前端 `src/renderer/model-manager.js` 注入 AI 面板，
+兩版介面相同。模型資料夾預設 app data/models（偏好設定
+modelDir 可改），HF token 只存本機偏好設定。
+
+### llama.cpp 是否內建打包：目前結論「不打包、偵測外部」
+
+目前實作只偵測 PATH 或使用者指定路徑的 llama-server，不內建
+二進位檔；找不到時回清楚指引並可改用 Ollama。評估如下
+（體積為約略量級，實際以 llama.cpp release 實測為準）：
+
+- 授權：llama.cpp 為 MIT 授權，可合法打包散布，須保留授權
+  聲明；模型本身授權各異（下載前面板即時顯示），與引擎分開。
+- 體積：Windows CPU 版 release zip 約十餘 MB 量級
+  （llama-server.exe + ggml/llama DLL）；Vulkan 版再大一些；
+  CUDA 版含 cudart 等相依可達數百 MB，對目前約 21MB 的
+  Tauri 安裝包是數量級膨脹，且多數使用者無 NVIDIA 顯卡。
+  CPU 版又分 AVX2 / AVX512 等變體，選錯在舊 CPU 上直接
+  無法執行（illegal instruction），需做 CPU 特性偵測分流。
+- 交叉編譯：本專案在 Linux 以 llvm-mingw 交叉編譯 Rust；
+  llama.cpp 以 CMake + mingw 交叉編譯 CPU 版原則可行，但
+  ggml 後端（BLAS/CUDA/Vulkan）與 Windows 相依 DLL 的組合
+  需逐一驗證，CUDA 後端在 Linux 交叉編譯 Windows 版實務上
+  不可行（需 Windows + MSVC + CUDA Toolkit 建置機）。
+  改抓官方 release 二進位則需驗證來源簽章/雜湊並固定版本，
+  且 release 更新頻繁（每日多次），跟版成本高。
+- 執行期相依：llama-server 需同目錄 DLL 一併散布；Tauri
+  bundler 需把整包放 resources 並在啟動時解析路徑，Electron
+  版亦同。未簽章的第三方 exe/DLL 在 Windows 上較易觸發
+  SmartScreen/防毒誤報，本程式目前亦未簽章，疊加後更明顯。
+- 替代路徑已可用：Ollama 本身即打包好的 llama.cpp 衍生
+  執行環境（使用者自行安裝、自動更新、含 GPU 後端），
+  模型管理器已支援 pull/run；進階使用者自備 llama-server
+  也能指定路徑。內建打包的邊際收益主要是「零安裝」。
+
+### 若未來要打包的建議作法（分階段）
+
+1. 先只包官方 Windows CPU（AVX2）release 的 llama-server
+   與必要 DLL，固定版本 + SHA256 驗證，MIT 授權聲明隨附；
+   啟動前偵測 CPU 是否支援 AVX2，不支援時提示改用 Ollama。
+2. Tauri/Electron 兩版共用同一份 resources 目錄結構，
+   偵測順序：使用者指定路徑 > 內建 > PATH。
+3. GPU 後端（CUDA/Vulkan）維持外部（Ollama 或使用者自備），
+   不進安裝包；待有 Windows 建置機與簽章後再評估自建。
+4. 打包前須在真實 Windows 驗證：乾淨機器（無 VC++ runtime
+   等）啟動、模型載入、串流總結、結束時子程序確實回收。

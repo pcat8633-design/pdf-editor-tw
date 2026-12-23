@@ -1,6 +1,6 @@
 {
   "name": "pdf-editor-tw",
-  "version": "10.0.0",
+  "version": "11.0.0",
   "description": "繁中 PDF 編輯器 v10（Tauri Rust 後端 + Electron fallback；AI 總結/翻譯雙引擎：本機 Ollama / OpenAI 相容 API）",
   "main": "src/main.js",
   "author": "Muse",
@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "build:win": "electron-builder --win zip --x64",
-    "test": "node test/export-test.js && node test/v2-test.js && node test/v3-test.js && node test/protect3-test.js && node test/office-cli-test.js && node test/qa-regression-test.js && node test/v5-test.js && node test/v6-test.js && node test/v7-test.js && node test/v8-test.js && node test/v9-test.js && node test/v10-test.js",
+    "test": "node test/export-test.js && node test/v2-test.js && node test/v3-test.js && node test/protect3-test.js && node test/office-cli-test.js && node test/qa-regression-test.js && node test/v5-test.js && node test/v6-test.js && node test/v7-test.js && node test/v8-test.js && node test/v9-test.js && node test/v10-test.js && node test/v11-image-test.js && node test/v11-model-test.js",
     "test:ui": "electron --no-sandbox test/ui-zoom-selection-test.js",
     "test:ui:core": "electron --no-sandbox test/ui-core-edit-test.js",
     "test:ui:shell": "electron --no-sandbox test/ui-shell-test.js",
@@ -22,7 +22,8 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "tauri:check": "cargo check --manifest-path src-tauri/Cargo.toml",
-    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml -p pdf-editor-core-lib"
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml -p pdf-editor-core-lib",
+    "test:ui:v11": "xvfb-run -a npx electron --no-sandbox test/ui-v10.1-test.js && xvfb-run -a npx electron --no-sandbox test/ui-button-audit-test.js"
   },
   "dependencies": {
     "@cantoo/fontkit": "^2.0.12",

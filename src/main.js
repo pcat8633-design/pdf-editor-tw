@@ -39,7 +39,11 @@ if (cliArgs.some(a => cliCommands.includes(a))) {
   }
   app.whenReady().then(createWindow);
 }
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => {
+  /* v11：關閉程式時一併停止本機推論（llama-server 子程序/Ollama 卸載） */
+  try { require('./model-manager.js').defaultInference.stop(); } catch (e) { /* ignore */ }
+  app.quit();
+});
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 
 function readFiles(paths) {
@@ -365,4 +369,51 @@ ipcMain.handle('watch-folder-start', async (_e, folder) => {
 ipcMain.handle('watch-folder-stop', async () => {
   if (watchState) { watchState.watcher.close(); watchState = null; }
   return true;
+});
+
+/* ---------- v11 本機模型管理器（HuggingFace / llama-server / Ollama） ----------
+   邏輯在 src/model-manager.js；Tauri 版走 Rust commands 同規格。
+   HF token 由 renderer 偏好設定傳入，只放 Authorization 標頭，不寫 log。
+   模型資料夾預設 app data/models，可由偏好設定 modelDir 改路徑。 */
+function modelDirOf(opts) {
+  const dir = (opts && opts.dir) || path.join(app.getPath('userData'), 'models');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+function sendModelProgress(p) {
+  if (win && !win.isDestroyed()) win.webContents.send('model-download-progress', p);
+}
+ipcMain.handle('model-search', async (_e, opts) =>
+  require('./model-manager.js').hfSearch(opts || {}));
+ipcMain.handle('model-files', async (_e, opts) =>
+  require('./model-manager.js').hfFiles(opts || {}));
+ipcMain.handle('model-download', async (_e, opts) => {
+  opts = opts || {};
+  const MM = require('./model-manager.js');
+  return MM.downloadModel({
+    id: opts.id, repoId: opts.repoId, fileName: opts.fileName,
+    dir: modelDirOf(opts), token: opts.token || '',
+    onProgress: p => sendModelProgress(Object.assign({ kind: 'download' }, p))
+  });
+});
+ipcMain.handle('model-cancel', async (_e, id) =>
+  require('./model-manager.js').cancelDownload(id));
+ipcMain.handle('model-list', async (_e, opts) => {
+  const MM = require('./model-manager.js');
+  const dir = modelDirOf(opts || {});
+  return { dir, models: MM.listLocalModels(dir), recommended: MM.RECOMMENDED };
+});
+ipcMain.handle('model-start', async (_e, opts) => {
+  opts = opts || {};
+  const MM = require('./model-manager.js');
+  return MM.defaultInference.start(Object.assign({}, opts, {
+    onProgress: p => sendModelProgress(Object.assign({ kind: 'ollama-pull' }, p))
+  }));
+});
+ipcMain.handle('model-stop', async () =>
+  require('./model-manager.js').defaultInference.stop());
+ipcMain.handle('model-status', async (_e, opts) => {
+  const MM = require('./model-manager.js');
+  const status = await MM.defaultInference.fullStatus(opts || {});
+  return Object.assign(status, { dir: modelDirOf(opts || {}) });
 });

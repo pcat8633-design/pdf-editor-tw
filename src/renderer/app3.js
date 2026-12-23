@@ -765,7 +765,7 @@ Object.assign(v3actions, {
     const srcBytes = (B.sources && B.sources[0]) ? Array.from(B.sources[0].bytes) : await outputBytes();
     const sigRes = await window.api.verifySignatures(srcBytes);
     if (sigRes && sigRes.error) { await B.showModal('簽章驗證面板', '<p>' + esc(sigRes.error) + '</p>'); return; }
-    const sigs = Array.isArray(sigRes) ? sigRes : (sigRes.signatures || []);
+    const sigs = Array.isArray(sigRes) ? sigRes : ((sigRes && sigRes.signatures) || []);
     if (!sigs.length) {
       await B.showModal('簽章驗證面板', '<p>這份文件沒有數位簽章。</p>' +
         '<p class="hint">可用「保護 → 數位簽章另存」簽署後再回來驗證。</p>');

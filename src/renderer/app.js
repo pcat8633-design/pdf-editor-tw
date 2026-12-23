@@ -31,6 +31,7 @@ let lastHighlight = null; // {rects, cls, page} 縮放後重繪高亮用
 let lastRenderedKey = null;
 let zoomPreview = null;   // Ctrl+滾輪預覽狀態（錨點/目標倍率）
 let zoomPadL = 0, zoomPadT = 0; // 錨點縮放時補的左/上留白
+let fitMode = null; // 'width' | 'page' | null：符合模式下窗格開關/視窗 resize 自動重算（v10.1）
 const imgCache = new Map();
 
 function freshExtras() {
@@ -221,6 +222,7 @@ async function openDocument(name, bytes, path, newTab) {
     }
     if (path) addRecent(name, path);
     fitWidth();
+    requestAnimationFrame(() => requestAnimationFrame(() => { if (fitMode === 'width') fitWidth(); }));
     status('已開啟 ' + name + '（' + src.pageCount + ' 頁）');
   } catch (err) {
     console.error(err);
@@ -2044,6 +2046,7 @@ async function goPage(i) {
   resetZoomPadding();
   $('#viewer-wrap').scrollTop = 0; $('#viewer-wrap').scrollLeft = 0;
   await renderPage();
+  if (fitMode) refitIfFitMode(); // 換頁尺寸不同時維持符合寬度/頁面
   window.dispatchEvent(new CustomEvent('pdf-nav', { detail: { page: current, doc: activeDoc } }));
   const thumb = $$('.thumb')[current];
   if (thumb) thumb.scrollIntoView({ block: 'nearest' });
@@ -2141,6 +2144,7 @@ function commitZoomPreview() {
 }
 function setScale(s, opts) {
   if (!pages.length) { status('請先開啟 PDF'); return; }
+  fitMode = null; // 手動縮放離開符合模式
   commitTextEditor();
   opts = opts || {};
   if (opts.wheelFactor) {
@@ -2176,6 +2180,7 @@ function setScale(s, opts) {
 }
 function fitWidth() {
   if (!pages.length) return;
+  fitMode = 'width';
   commitTextEditor();
   if (zoomPreview) { clearTimeout(zoomPreview.timer); zoomPreview = null;
     $('#page-holder').style.transform = ''; $('#page-holder2').style.transform = ''; }
@@ -2189,6 +2194,7 @@ function fitWidth() {
 }
 function fitPage() {
   if (!pages.length) return;
+  fitMode = 'page';
   commitTextEditor();
   if (zoomPreview) { clearTimeout(zoomPreview.timer); zoomPreview = null;
     $('#page-holder').style.transform = ''; $('#page-holder2').style.transform = ''; }
@@ -2202,6 +2208,28 @@ function fitPage() {
   renderPage();
   wrap.scrollLeft = 0; wrap.scrollTop = 0;
 }
+/* v10.1：符合寬度/頁面模式下，可視畫布尺寸改變（左窗格開關/拖寬、
+   右屬性窗格、視窗 resize/最大化）時自動重算倍率，避免頁面被切邊。
+   以實際 #viewer-wrap clientWidth/Height（含捲軸）計算。 */
+let refitTimer = null, lastWrapW = 0, lastWrapH = 0;
+function refitIfFitMode() {
+  if (!fitMode || !pages.length) return;
+  clearTimeout(refitTimer);
+  refitTimer = setTimeout(() => {
+    if (!fitMode || !pages.length) return;
+    if (fitMode === 'width') fitWidth(); else fitPage();
+  }, 60);
+}
+if (window.ResizeObserver) {
+  new ResizeObserver((entries) => {
+    const r = entries[0].contentRect;
+    if (Math.abs(r.width - lastWrapW) > 2 || Math.abs(r.height - lastWrapH) > 2) {
+      lastWrapW = r.width; lastWrapH = r.height;
+      refitIfFitMode();
+    }
+  }).observe(document.querySelector('#viewer-wrap'));
+}
+window.addEventListener('resize', refitIfFitMode);
 function refreshAll() { buildThumbs(); renderPage(); }
 const TOOL_LABEL = { select: '選取/移動', hand: '手形（拖曳平移）', zoomtool: '縮放（框選放大，Alt 縮小）', editobjects: '編輯物件（點既有圖片）', textsel: '選取文字（拖曳流動選取，雙擊選詞）', edittext: '編輯文字（點文字區塊原地編輯）',
   typewriter: '打字機', text: '文字框', cover: '覆蓋改字（拖曳框選）', highlight: '螢光筆（拖曳選字標記）', underline: '底線（拖曳選字標記）', strikethrough: '刪除線（拖曳選字標記）', freehand: '手繪',

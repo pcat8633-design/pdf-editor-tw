@@ -6,6 +6,16 @@
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => Array.from(document.querySelectorAll(s));
   const B = () => window.AppBridge;
+  /* v11：Tauri 未移植功能明確彈窗，不再像空按鈕；未捕捉錯誤顯示狀態列 */
+  document.addEventListener('tauri-gap', (e) => {
+    if (B() && B().showModal) B().showModal('此功能 Tauri 版尚未支援',
+      '<p>' + e.detail.message + '</p>', '知道了');
+    else if (B()) B().status(e.detail.message);
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    const m = e.reason && e.reason.message ? e.reason.message : String(e.reason || '');
+    if (m && B()) B().status('操作未完成：' + m);
+  });
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 

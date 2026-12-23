@@ -26,6 +26,14 @@ pub fn run() {
             commands::print_pdf,
             commands::email_document,
             commands::open_app_folder,
+            commands::hf_search,
+            commands::hf_files,
+            commands::model_download,
+            commands::model_cancel,
+            commands::model_list,
+            commands::model_start,
+            commands::model_stop,
+            commands::model_status,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 應用程式啟動失敗");

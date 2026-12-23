@@ -4,7 +4,7 @@
 //! 資料夾監看/網頁轉 PDF/TSA）在 bridge.js 明確回中文錯誤，清單見 ENGINE.md。
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use pdf_editor_core_lib::{llm, ops};
+use pdf_editor_core_lib::{llm, models, ops};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -296,4 +296,106 @@ pub fn open_app_folder(app: tauri::AppHandle) -> Result<String, String> {
         .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|e| format!("開啟程式資料夾失敗：{}", e))?;
     Ok(dir.to_string_lossy().into_owned())
+}
+
+/* ---------- v11 本機模型管理器（HuggingFace / llama-server / Ollama） ----------
+   邏輯在 core-lib models 模組，與 Electron 版 src/model-manager.js 同規格。
+   HF token 由前端偏好設定傳入，只放 Authorization 標頭，不寫 log。
+   模型資料夾預設 app data/models，可由偏好設定 modelDir 改路徑（opts.dir）。 */
+
+fn model_dir_of(app: &tauri::AppHandle, opts: &Value) -> Result<PathBuf, String> {
+    let dir = opts
+        .get("dir")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .map(Ok)
+        .unwrap_or_else(|| {
+            app.path()
+                .app_data_dir()
+                .map(|d| d.join("models"))
+                .map_err(|e| format!("取得設定目錄失敗：{}", e))
+        })?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建立模型資料夾失敗：{}", e))?;
+    Ok(dir)
+}
+
+#[tauri::command]
+pub async fn hf_search(opts: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || models::hf_search(&opts))
+        .await
+        .map_err(|e| format!("模型搜尋工作失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn hf_files(opts: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || models::hf_files(&opts))
+        .await
+        .map_err(|e| format!("模型檔案查詢工作失敗：{}", e))?
+}
+
+/// 下載進度經 Channel 回前端（與 Electron model-download-progress 同格式）。
+#[tauri::command]
+pub async fn model_download(
+    app: tauri::AppHandle,
+    mut opts: Value,
+    on_progress: Channel<Value>,
+) -> Result<Value, String> {
+    let dir = model_dir_of(&app, &opts)?;
+    opts["dir"] = json!(dir.to_string_lossy());
+    tauri::async_runtime::spawn_blocking(move || {
+        models::download_model(&opts, |p| {
+            let _ = on_progress.send(p);
+        })
+    })
+    .await
+    .map_err(|e| format!("模型下載工作失敗：{}", e))?
+}
+
+#[tauri::command]
+pub fn model_cancel(id: String) -> bool {
+    models::cancel_download(&id)
+}
+
+#[tauri::command]
+pub fn model_list(app: tauri::AppHandle, opts: Value) -> Result<Value, String> {
+    let dir = model_dir_of(&app, &opts)?;
+    Ok(json!({
+        "dir": dir.to_string_lossy(),
+        "models": models::list_local_models(&dir),
+        "recommended": models::recommended_json(),
+    }))
+}
+
+/// 啟動推論（llama-server / Ollama）；Ollama pull 進度經 Channel 回前端。
+/// 回傳含 llmPrefs，前端寫入偏好設定後總結/翻譯直接可用。
+#[tauri::command]
+pub async fn model_start(
+    opts: Value,
+    on_progress: Channel<Value>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        models::start_inference(&opts, |p| {
+            let _ = on_progress.send(p);
+        })
+    })
+    .await
+    .map_err(|e| format!("推論啟動工作失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn model_stop() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(models::stop_inference)
+        .await
+        .map_err(|e| format!("推論停止工作失敗：{}", e))
+}
+
+#[tauri::command]
+pub async fn model_status(app: tauri::AppHandle, opts: Value) -> Result<Value, String> {
+    let dir = model_dir_of(&app, &opts)?;
+    let mut status = tauri::async_runtime::spawn_blocking(move || models::full_status(&opts))
+        .await
+        .map_err(|e| format!("模型狀態查詢工作失敗：{}", e))?;
+    status["dir"] = json!(dir.to_string_lossy());
+    Ok(status)
 }

@@ -40,9 +40,10 @@
   }
   function gap(name) {
     return function () {
-      return Promise.reject(new Error(
-        'Tauri 版尚未支援「' + name + '」（原 Electron 主程序功能，遷移清單見 ENGINE.md）；' +
-        '此功能請先用 Electron fallback 版。'));
+      var msg = 'Tauri 版尚未支援「' + name + '」。替代路徑：請用 Electron 版執行此功能，' +
+        '或到 GitHub Issues 認領移植（清單見 ENGINE.md）。';
+      document.dispatchEvent(new CustomEvent('tauri-gap', { detail: { name: name, message: msg } }));
+      return Promise.reject(new Error(msg));
     };
   }
   async function readAsset(name) {
@@ -67,6 +68,30 @@
     },
     llmTest: function (config) { return invoke('llm_test', { config: config }); },
     onLlmDelta: function (cb) { window.__llmDeltaHandler = cb; },
+
+    /* v11 本機模型管理：Rust commands（core-lib models 模組），
+       下載/pull 進度經 Channel 回前端，介面與 Electron 版相同。 */
+    hfSearch: function (opts) { return invoke('hf_search', { opts: opts || {} }); },
+    hfFiles: function (opts) { return invoke('hf_files', { opts: opts || {} }); },
+    modelDownload: function (opts) {
+      var onProgress = new Channel();
+      onProgress.onmessage = function (p) {
+        if (window.__modelProgressHandler) window.__modelProgressHandler(p);
+      };
+      return invoke('model_download', { opts: opts || {}, onProgress: onProgress });
+    },
+    modelCancel: function (id) { return invoke('model_cancel', { id: id }); },
+    modelList: function (opts) { return invoke('model_list', { opts: opts || {} }); },
+    modelStart: function (opts) {
+      var onProgress = new Channel();
+      onProgress.onmessage = function (p) {
+        if (window.__modelProgressHandler) window.__modelProgressHandler(p);
+      };
+      return invoke('model_start', { opts: opts || {}, onProgress: onProgress });
+    },
+    modelStop: function () { return invoke('model_stop'); },
+    modelStatus: function (opts) { return invoke('model_status', { opts: opts || {} }); },
+    onModelDownloadProgress: function (cb) { window.__modelProgressHandler = cb; },
 
     openPdf: async function (multi) {
       var picked = await dialogOpen({
@@ -149,7 +174,11 @@
       await navigator.clipboard.writeText(String(text || ''));
       return true;
     },
-    clipboardImage: gap('圖片寫入剪貼簿'),
+    clipboardImage: async function (dataUrl) {
+      var blob = await (await fetch(dataUrl)).blob();
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      return true;
+    },
     clipboardRead: async function () {
       var text = '';
       try { text = await navigator.clipboard.readText(); } catch (e) { /* 權限不足 */ }

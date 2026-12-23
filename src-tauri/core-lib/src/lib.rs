@@ -5,6 +5,9 @@
 //! - `llm`：LLM 兩引擎 HTTP 串接（OpenAI 相容 API + 本機 Ollama），
 //!   與 JS 版 src/llm-core.js + src/llm-node.js 同規格。
 //!   金鑰只放 Authorization 標頭，不寫 log、不進錯誤訊息。
+//! - `models`：本機模型管理器（HuggingFace 搜尋/下載續傳、
+//!   llama-server / Ollama 啟動），與 JS 版 src/model-manager.js 同規格。
 
 pub mod llm;
+pub mod models;
 pub mod ops;
