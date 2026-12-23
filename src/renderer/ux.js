@@ -312,7 +312,6 @@
           { label: '底線標記', fn: () => B.actions.ulSel && B.actions.ulSel() },
           { label: '刪除線標記', fn: () => B.actions.stSel && B.actions.stSel() },
           { label: '對選取文字加註解', fn: () => B.actions.noteSel && B.actions.noteSel() },
-          { label: '加入書籤', fn: () => B.actions.addBookmarkFromSelection && B.actions.addBookmarkFromSelection() },
           '-',
           { label: '全選本頁文字', fn: () => B.selectAllText && B.selectAllText() }
         ]);
@@ -329,7 +328,6 @@
       } else {
         showMenu(e.clientX, e.clientY, [
           { label: '貼上註解', fn: () => B.actions.pasteAnn && B.actions.pasteAnn() },
-          { label: '加入書籤', fn: () => B.actions.addBookmarkFromSelection && B.actions.addBookmarkFromSelection() },
           { label: '全選註解', fn: () => B.actions.selectAllAnns && B.actions.selectAllAnns() },
           '-',
           { label: '符合頁面', fn: () => B.actions.fitPage && B.actions.fitPage() },
@@ -405,12 +403,12 @@
       zoomDrag = { x: e.clientX, y: e.clientY };
       return;
     }
-    if (B.tool === 'editobjects') {
+    if (B.tool === 'editobjects' || B.tool === 'editimage') {
       e.preventDefault(); e.stopPropagation();
       const pending = { startX: e.clientX, startY: e.clientY, startPdf: pdfPoint(e), down: true };
       const onUp = () => { pending.down = false; document.removeEventListener('pointerup', onUp); };
       document.addEventListener('pointerup', onUp);
-      editObjectAt(e, pending);
+      editObjectAt(e, pending, B.tool === 'editimage');
       return;
     }
     if ((B.tool === 'select' || B.tool === 'editannot') && (e.ctrlKey || e.metaKey)) {
@@ -592,7 +590,7 @@
       } catch (err) { resolve(null); }
     });
   }
-  async function editObjectAt(e, pending) {
+  async function editObjectAt(e, pending, openEditor) {
     if (!B.pages.length) { B.status('請先開啟 PDF'); return; }
     const p = pdfPoint(e);
     // 滑鼠還按著就接續拖曳：按住圖片直接拖，一次完成選取+移動（比照參考編輯器）
@@ -611,6 +609,7 @@
       B.selectedId = existing.id; B.multiSel.clear(); B.multiSel.add(existing.id);
       B.setTool('select'); B.drawOverlay(); B.updateProps(); drawHandles();
       B.status('已選取圖片：拖曳移動、拉角縮放（Shift 等比例）、橘色把手旋轉、右鍵更多功能');
+      if (openEditor && window.ImageEditor) { window.ImageEditor.open(existing); return; }
       armDrag(existing, false);
       return;
     }
@@ -633,6 +632,7 @@
     B.status(dataUrl
       ? '已選取既有圖片：拖曳移動、拉角縮放、旋轉、右鍵取代/擷取/刪除（匯出時底層替換原圖）'
       : '已選取圖片位置（無法擷取像素，可右鍵取代圖片或刪除）');
+    if (openEditor && window.ImageEditor) { window.ImageEditor.open(ann); return; }
     armDrag(ann, true); // 建立已寫歷史，拖移併入同一步 Undo
   }
 

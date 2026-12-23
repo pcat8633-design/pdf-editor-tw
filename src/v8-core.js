@@ -158,16 +158,18 @@
     { id: 'cloud', name: '雲端儲存', settings: [],
       note: '離線定位：不連 Drive/OneDrive/SharePoint 等外部帳號（已同意不做）。' },
     { id: 'ai', name: 'AI / LLM', settings: [
-      S('llmEngine', 'LLM 引擎', 'select', 'ollama', [['ollama', '本機 Ollama（離線、內容不出本機）'], ['api', 'OpenAI 相容 API（內容送往該服務）']]),
+      S('llmEngine', 'LLM 引擎', 'select', 'ollama', [['llama', '內建 llama.cpp（離線、內容不出本機）'], ['ollama', '本機 Ollama（離線、內容不出本機）'], ['api', 'OpenAI 相容 API（內容送往該服務）']]),
       S('llmApiBaseUrl', 'API base URL', 'text', 'https://api.openai.com/v1'),
       S('llmApiKey', 'API 金鑰（只存本機設定檔）', 'password', ''),
       S('llmApiModel', 'API 模型名', 'text', ''),
       S('llmOllamaUrl', 'Ollama 端點網址', 'text', 'http://localhost:11434'),
       S('llmOllamaModel', 'Ollama 模型名（先 ollama pull 下載）', 'text', ''),
+      S('llmLlamaUrl', 'llama.cpp 端點網址（啟動後自動填）', 'text', 'http://localhost:8080/v1'),
+      S('llmLlamaModel', 'llama.cpp 模型名（啟動後自動填）', 'text', ''),
       S('llmTargetLang', '總結/翻譯目標語言', 'select', 'zh-TW', [['zh-TW', '繁體中文（台灣用語）'], ['zh-CN', '簡體中文'], ['en', '英文'], ['ja', '日文'], ['ko', '韓文'], ['vi', '越南文'], ['th', '泰文'], ['id', '印尼文'], ['fr', '法文'], ['de', '德文'], ['es', '西班牙文']]),
       S('llmChunkChars', '長文件每段字數上限', 'number', 6000),
       S('llmStream', '串流輸出（邊產生邊顯示）', 'checkbox', true)
-    ], note: '隱私：選 API 引擎時，文件內容會送到你填的服務；選本機 Ollama 則內容不出本機。API 金鑰只存本機設定檔，匯出設定 JSON 時會自動排除金鑰。' },
+    ], note: '隱私：選 API 引擎時，文件內容會送到你填的服務；選內建 llama.cpp 或本機 Ollama 則內容不出本機。API 金鑰只存本機設定檔，匯出設定 JSON 時會自動排除金鑰。' },
     { id: 'advanced', name: '進階', settings: [
       S('enginePreferRust', '優先使用 Rust 核心（失敗自動 fallback JS）', 'checkbox', true),
       S('contentStreamLimitMB', '內容串流解析上限（MB）', 'number', 4)

@@ -481,10 +481,29 @@ async function downloadModel(opts) {
   }
 }
 
-function buildLlamaArgs(modelPath, port) {
+function isMmproj(name) { return /mmproj/i.test(String(name || '')); }
+/* 從 repo 檔案清單找與主模型配對的 mmproj：同 repo 內 mmproj*.gguf，
+   優先 f16/bf16，其次任一；找不到回 null（視覺不可用，須明確提示）。 */
+function findMmprojPair(files, mainName) {
+  if (isMmproj(mainName)) return null;
+  const cands = (files || []).filter(f => isMmproj(f.name) && /\.gguf$/i.test(f.name));
+  if (!cands.length) return null;
+  return cands.find(f => /f16|bf16/i.test(f.name)) || cands[0];
+}
+function siblingMmproj(modelPath) {
+  try {
+    const dir = path.dirname(String(modelPath));
+    const hit = fs.readdirSync(dir).find(n => isMmproj(n) && /\.gguf$/i.test(n));
+    return hit ? path.join(dir, hit) : null;
+  } catch (e) { return null; }
+}
+function buildLlamaArgs(modelPath, port, mmprojPath) {
   /* 不接受 renderer 傳入的 extraArgs，避免任意命令列參數注入 */
-  return ['--model', String(modelPath), '--host', '127.0.0.1',
+  const args = ['--model', String(modelPath), '--host', '127.0.0.1',
     '--port', String(parseInt(port, 10) || LLAMA_DEFAULT_PORT)];
+  const mm = (typeof mmprojPath === 'string' && mmprojPath) ? mmprojPath : siblingMmproj(modelPath);
+  if (mm && !isMmproj(modelPath)) args.push('--mmproj', String(mm));
+  return args;
 }
 function cancelledError(id) {
   const err = new Error('下載已取消（.part 檔保留，下次下載會自動續傳）。');
@@ -887,9 +906,9 @@ function createInferenceManager(deps) {
   function llmPrefsFor(s) {
     if (s.kind === 'llama') {
       return {
-        llmEngine: 'api',
-        llmApiBaseUrl: 'http://localhost:' + s.port + '/v1',
-        llmApiModel: s.model
+        llmEngine: 'llama',
+        llmLlamaUrl: 'http://localhost:' + s.port + '/v1',
+        llmLlamaModel: s.model
         /* 不清 llmApiKey：localhost 端點不需要金鑰，保留使用者雲端金鑰設定 */
       };
     }
@@ -1116,5 +1135,6 @@ module.exports = {
   LLAMA_RUNTIME, llamaRuntimeDir, llamaRuntimeServerPath, llamaRuntimeInfo,
   bundledLlamaDirs, bundledLlamaServerPath, findFreePort, isPortInUseLog,
   installLlamaRuntime, extractRuntimeZip, isRuntimeEntry, buildLlamaArgs,
+  isMmproj, findMmprojPair, siblingMmproj,
   createInferenceManager, defaultInference
 };

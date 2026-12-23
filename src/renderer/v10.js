@@ -12,9 +12,9 @@ function llmConfig() {
   return Llm.normalizeConfig(B.store.prefs || {});
 }
 function engineDescription(cfg) {
-  return cfg.engine === 'api'
-    ? 'OpenAI 相容 API（' + (cfg.apiModel || '未填模型') + '）'
-    : '本機 Ollama（' + (cfg.ollamaModel || '未填模型') + '）';
+  if (cfg.engine === 'api') return 'OpenAI 相容 API（' + (cfg.apiModel || '未填模型') + '）';
+  if (cfg.engine === 'llama') return '內建 llama.cpp（' + (cfg.llamaModel || '未選模型') + '）';
+  return '本機 Ollama（' + (cfg.ollamaModel || '未填模型') + '）';
 }
 
 /* ---------- AI 結果面板（左窗格） ---------- */
@@ -31,6 +31,18 @@ aiPane.id = 'side-ai';
 aiPane.className = 'side-pane';
 aiPane.innerHTML =
   '<div class="pad" id="ai-pane-body">' +
+  '<div class="row"><label>AI 引擎</label><select id="ai-engine">' +
+  '<option value="llama">內建 llama.cpp（本機 GGUF 模型）</option>' +
+  '<option value="ollama">本機 Ollama</option>' +
+  '<option value="api">OpenAI 相容 API</option></select></div>' +
+  '<div id="ai-llama-box">' +
+  '<div class="row"><label>llama.cpp 模型</label>' +
+  '<select id="ai-llama-model" style="flex:1;min-width:0"></select></div>' +
+  '<div class="row" style="flex-wrap:wrap;gap:6px">' +
+  '<button id="ai-llama-start">啟動 llama.cpp</button>' +
+  '<button id="ai-llama-stop">停止</button>' +
+  '<button id="ai-llama-manage">模型管理（下載）</button></div>' +
+  '<p class="hint" id="ai-llama-status"></p></div>' +
   '<p class="hint" id="ai-privacy"></p>' +
   '<div class="row"><label>目標語言</label><select id="ai-lang">' +
   Llm.LANGUAGES.map(([code, label]) =>
@@ -70,8 +82,12 @@ function refreshPrivacyNote() {
   const el = $('#ai-privacy');
   if (el) el.textContent = cfg.engine === 'api'
     ? '隱私提示：目前引擎為 OpenAI 相容 API，總結/翻譯時文件內容會送到你填的服務（' +
-      (cfg.apiBaseUrl || '未填') + '）。機密文件請改用本機 Ollama。'
-    : '目前引擎為本機 Ollama，文件內容只在本機處理、不會外傳。';
+      (cfg.apiBaseUrl || '未填') + '）。機密文件請改用內建 llama.cpp 或本機 Ollama。'
+    : cfg.engine === 'llama'
+      ? '目前引擎為內建 llama.cpp，文件內容只在本機處理、不會外傳。'
+      : '目前引擎為本機 Ollama，文件內容只在本機處理、不會外傳。';
+  const eng = $('#ai-engine'); if (eng) eng.value = cfg.engine;
+  const box = $('#ai-llama-box'); if (box) box.style.display = cfg.engine === 'llama' ? '' : 'none';
   const lang = $('#ai-lang');
   if (lang) lang.value = cfg.targetLang;
 }
@@ -80,6 +96,7 @@ function openAiPane() {
   B.showSide('ai');
   $('#pane-title').textContent = 'AI 結果';
   refreshPrivacyNote();
+  if (llmConfig().engine === 'llama') refreshLlamaBox();
 }
 function setProgress(msg) {
   const el = $('#ai-progress');
@@ -118,6 +135,67 @@ $('#ai-to-txt').addEventListener('click', async () => {
   const saved = await window.api.saveFile(new TextEncoder().encode(t), name);
   B.status(saved ? 'AI 結果已存成新文件：' + saved : '已取消存檔');
 });
+async function savePrefs() {
+  B.store.prefs = B.store.prefs || {};
+  await window.api.storeSet({ prefs: B.store.prefs });
+}
+let llamaModels = [];
+async function refreshLlamaBox() {
+  const sel = $('#ai-llama-model'), st = $('#ai-llama-status');
+  if (!sel || !window.api.modelList) return;
+  try {
+    const list = await window.api.modelList({ dir: (B.store.prefs || {}).modelDir || '' });
+    llamaModels = (list.models || list || []).filter(m => !m.partial && !/mmproj/i.test(m.name));
+    sel.innerHTML = llamaModels.length
+      ? llamaModels.map((m, i) => '<option value="' + i + '">' + esc(m.name) + '</option>').join('')
+      : '<option value="">（尚無已下載模型）</option>';
+    const cur = (B.store.prefs || {}).llmLlamaModel;
+    const idx = llamaModels.findIndex(m => m.name === cur);
+    if (idx >= 0) sel.value = String(idx);
+    const s = await window.api.modelStatus({ serverPath: (B.store.prefs || {}).llamaServerPath || '' });
+    const inf = s.inference || {};
+    if (st) st.textContent = inf.running && inf.kind === 'llama'
+      ? 'llama.cpp 就緒：' + inf.model + '（http://localhost:' + inf.port + '/v1），總結/翻譯/對話可直接使用。'
+      : llamaModels.length
+        ? 'llama.cpp 尚未啟動：選好模型按「啟動 llama.cpp」，等就緒後即可總結/翻譯/對話。'
+        : '尚無已下載 GGUF 模型：按「模型管理（下載）」搜尋/下載模型後回來啟動。';
+  } catch (e) { if (st) st.textContent = 'llama.cpp 狀態讀取失敗：' + e.message; }
+}
+$('#ai-engine').addEventListener('change', async (e) => {
+  B.store.prefs = B.store.prefs || {};
+  B.store.prefs.llmEngine = e.target.value;
+  await savePrefs(); refreshPrivacyNote();
+  if (e.target.value === 'llama') refreshLlamaBox();
+  B.status('AI 引擎：' + engineDescription(llmConfig()));
+});
+$('#ai-llama-manage').addEventListener('click', () => {
+  if (window.ModelManagerUI) window.ModelManagerUI.openPanel();
+});
+$('#ai-llama-start').addEventListener('click', async () => {
+  const st = $('#ai-llama-status');
+  const m = llamaModels[Number($('#ai-llama-model').value)];
+  if (!m) { if (st) st.textContent = '尚無已下載模型，請先按「模型管理（下載）」下載 GGUF 模型。'; return; }
+  if (st) st.textContent = '啟動 llama.cpp 載入 ' + m.name + ' 中（大模型可能需數十秒）…';
+  try {
+    const r = await window.api.modelStart({ kind: 'llama', modelPath: m.path,
+      dir: (B.store.prefs || {}).modelDir || '',
+      serverPath: (B.store.prefs || {}).llamaServerPath || '',
+      port: (B.store.prefs || {}).llamaPort || 8080 });
+    B.store.prefs = B.store.prefs || {};
+    Object.assign(B.store.prefs, r.llmPrefs || { llmEngine: 'llama',
+      llmLlamaUrl: 'http://localhost:' + (r.port || 8080) + '/v1', llmLlamaModel: m.name });
+    await savePrefs(); refreshPrivacyNote(); await refreshLlamaBox();
+    B.status('內建 llama.cpp 已就緒：' + m.name);
+  } catch (e) {
+    if (st) st.textContent = 'llama.cpp 啟動失敗：' + e.message +
+      '（若提示缺 DLL，請安裝 Microsoft VC++ 2015-2022 x64 Redistributable 後再試）';
+  }
+});
+$('#ai-llama-stop').addEventListener('click', async () => {
+  try { await window.api.modelStop(); } catch (e) { /* ignore */ }
+  await refreshLlamaBox();
+  B.status('llama.cpp 已停止');
+});
 $('#ai-lang').addEventListener('change', async (e) => {
   B.store.prefs = B.store.prefs || {};
   B.store.prefs.llmTargetLang = e.target.value;
@@ -146,6 +224,7 @@ async function chatFn(cfg, messages, opts) {
         llmEngine: cfg.engine, llmApiBaseUrl: cfg.apiBaseUrl,
         llmApiKey: cfg.apiKey, llmApiModel: cfg.apiModel,
         llmOllamaUrl: cfg.ollamaUrl, llmOllamaModel: cfg.ollamaModel,
+        llmLlamaUrl: cfg.llamaUrl, llmLlamaModel: cfg.llamaModel,
         llmTargetLang: cfg.targetLang, llmChunkChars: cfg.chunkChars,
         llmStream: cfg.stream
       },
@@ -376,7 +455,7 @@ Object.assign(B.actions, {
     () => pagesText(0, B.pages.length - 1)),
   v10AiPanel: () => openAiPane(),
   v10AiSettings: async () => {
-    if (B.actions.prefs) await B.actions.prefs('ai');
+    if (B.actions.prefs) await B.actions.prefs();
     refreshPrivacyNote();
     refreshEngineLabel();
   },
@@ -390,7 +469,8 @@ Object.assign(B.actions, {
       const r = await window.api.llmTest({
         llmEngine: cfg.engine, llmApiBaseUrl: cfg.apiBaseUrl,
         llmApiKey: cfg.apiKey, llmApiModel: cfg.apiModel,
-        llmOllamaUrl: cfg.ollamaUrl, llmOllamaModel: cfg.ollamaModel
+        llmOllamaUrl: cfg.ollamaUrl, llmOllamaModel: cfg.ollamaModel,
+        llmLlamaUrl: cfg.llamaUrl, llmLlamaModel: cfg.llamaModel
       });
       updateEngineLabel(r.backend);
       setProgress('連線正常：' + engineDescription(cfg) + ' 回覆「' + r.reply +

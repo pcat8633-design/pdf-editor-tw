@@ -55,6 +55,33 @@ function opts() {
   };
 }
 function esc(s) { return Core2.esc(s); }
+/* 箭頭形式四路徑統一：opt/fmt/prop/ie 任一改了同步彼此、
+   即時套用選取箭頭、新畫箭頭讀 opt 最新值。 */
+let arrowStyleSyncing = false;
+function setArrowStyle(v, applySelected) {
+  if (!v || arrowStyleSyncing) return;
+  arrowStyleSyncing = true;
+  ['opt-arrow-style', 'fmt-arrow-style', 'prop-arrow-style', 'ie-arrow-style'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el.value !== v) el.value = v;
+  });
+  arrowStyleSyncing = false;
+  if (applySelected !== false) {
+    const a = typeof selectedAnn === 'function' ? selectedAnn() : null;
+    if (a && a.type === 'arrow' && a.arrowStyle !== v) {
+      pushHistory();
+      a.arrowStyle = v;
+      drawOverlay();
+      if (window.UxLayer && window.UxLayer.drawHandles) window.UxLayer.drawHandles();
+      status('箭頭形式已改為：' + v);
+    }
+  }
+}
+window.__setArrowStyle = setArrowStyle;
+document.addEventListener('change', e => {
+  if (['opt-arrow-style', 'fmt-arrow-style', 'prop-arrow-style', 'ie-arrow-style'].includes(e.target.id))
+    setArrowStyle(e.target.value);
+});
 function escapeAttr(s) { return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
 
 /* ---------- 歷史 ---------- */
@@ -259,16 +286,13 @@ async function outlineToBookmarks(src) {
   const out = [];
   const walk = async (items, depth) => {
     for (const item of items) {
-      let page = 0, y = null;
+      let page = 0;
       try {
         let dest = item.dest;
         if (typeof dest === 'string') dest = await src.doc.getDestination(dest);
-        if (dest) {
-          page = await src.doc.getPageIndex(dest[0]);
-          if (dest[1] && dest[1].name === 'XYZ' && typeof dest[3] === 'number') y = dest[3];
-        }
+        if (dest) page = await src.doc.getPageIndex(dest[0]);
       } catch (e) { /* ignore */ }
-      out.push(y != null ? { title: item.title, page, depth, y } : { title: item.title, page, depth });
+      out.push({ title: item.title, page, depth });
       if (item.items && item.items.length) await walk(item.items, depth + 1);
     }
   };
@@ -1241,9 +1265,36 @@ function wrapCanvas(ctx, text, maxW) {
 
 /* ---------- 縮圖 ---------- */
 let thumbObserver = null;
+let thumbSize = 140;
+function setThumbSize(px) {
+  thumbSize = Math.max(60, Math.min(320, Math.round(px)));
+  store.prefs = store.prefs || {}; store.prefs.thumbSize = thumbSize;
+  window.api.storeSet({ prefs: store.prefs });
+  buildThumbs();
+  status('縮圖大小：' + thumbSize + 'px');
+}
 function buildThumbs() {
   const box = $('#side-thumbs');
-  box.innerHTML = '';
+  if (store.prefs && store.prefs.thumbSize) thumbSize = store.prefs.thumbSize;
+  box.innerHTML = '<div class="thumb-tools" style="display:flex;gap:4px;align-items:center;padding:6px;position:sticky;top:0;background:var(--surface,#fff);z-index:2">' +
+    '<button id="thumb-smaller" title="縮小縮圖">−</button>' +
+    '<input id="thumb-size" type="range" min="60" max="320" step="10" value="' + thumbSize + '" style="flex:1;min-width:0" title="縮圖大小（Ctrl+滾輪也可）">' +
+    '<button id="thumb-bigger" title="放大縮圖">+</button>' +
+    '<button id="thumb-rot-ccw" title="目前頁逆時針旋轉 90 度">↺</button>' +
+    '<button id="thumb-rot-cw" title="目前頁順時針旋轉 90 度">↻</button></div>';
+  box.querySelector('#thumb-smaller').addEventListener('click', () => setThumbSize(thumbSize - 20));
+  box.querySelector('#thumb-bigger').addEventListener('click', () => setThumbSize(thumbSize + 20));
+  box.querySelector('#thumb-size').addEventListener('change', e => setThumbSize(Number(e.target.value)));
+  box.querySelector('#thumb-rot-cw').addEventListener('click', () => actions.rotate());
+  box.querySelector('#thumb-rot-ccw').addEventListener('click', () => actions.rotateCCW());
+  if (!box.dataset.wheelBound) {
+    box.dataset.wheelBound = '1';
+    box.addEventListener('wheel', e => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      setThumbSize(thumbSize + (e.deltaY < 0 ? 20 : -20));
+    }, { passive: false });
+  }
   if (thumbObserver) thumbObserver.disconnect();
   thumbObserver = new IntersectionObserver(entries => {
     entries.forEach(en => {
@@ -1255,7 +1306,7 @@ function buildThumbs() {
     div.className = 'thumb' + (i === current ? ' current' : '');
     div.draggable = true;
     div.dataset.index = i;
-    div.innerHTML = '<canvas width="140" height="180"></canvas><div class="pnum">第 ' + (i + 1) + ' 頁</div>';
+    div.innerHTML = '<canvas width="' + thumbSize + '" height="180"></canvas><div class="pnum">第 ' + (i + 1) + ' 頁</div>';
     div.addEventListener('click', () => goPage(i));
     div.addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', String(i)));
     div.addEventListener('dragover', e => { e.preventDefault(); div.classList.add('dragover'); });
@@ -1281,8 +1332,8 @@ async function renderThumb(div) {
   if (!pg) return;
   const canvas = div.querySelector('canvas');
   const vs = pageViewSize(pg);
-  const s = 140 / vs.w;
-  canvas.width = 140; canvas.height = Math.max(30, Math.round(vs.h * s));
+  const s = thumbSize / vs.w;
+  canvas.width = thumbSize; canvas.height = Math.max(30, Math.round(vs.h * s));
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   try {
@@ -1327,15 +1378,7 @@ function renderOutline() {
     });
     div.appendChild(toggle);
     div.appendChild(document.createTextNode(bm.title + '　（第 ' + (bm.page + 1) + ' 頁）' + (bm.actionUrl ? ' 🔗' : '')));
-    div.addEventListener('click', async () => {
-      selectedBookmark = i; renderOutline();
-      await goPage(bm.page);
-      if (bm.y != null && viewMode === 'single') {
-        const wrap = $('#viewer-wrap');
-        const vy = pdfToView(0, bm.y)[1];
-        if (wrap) wrap.scrollTop = Math.max(0, vy - 40);
-      }
-    });
+    div.addEventListener('click', () => { selectedBookmark = i; renderOutline(); goPage(bm.page); });
     box.appendChild(div);
   });
 }
@@ -1648,30 +1691,6 @@ function selectedAnn() {
   }
   return null;
 }
-/* 箭頭形式即時套用（#36）：屬性面板與格式分頁兩個下拉共用。
-   同步 opt/prop/fmt 三處；有選取箭頭（含多選）即時寫入+pushHistory+重繪
-   （單頁 overlay、雙頁/分割 overlay2、連續捲動各頁 overlay），
-   無選取時只更新工具預設，新畫箭頭用新形式。 */
-function applyArrowStyle(value) {
-  if (!value) return;
-  ['#opt-arrow-style', '#fmt-arrow-style', '#prop-arrow-style'].forEach(id => {
-    const el = $(id); if (el && el.value !== value) el.value = value;
-  });
-  const ids = new Set(multiSel);
-  if (selectedId != null) ids.add(selectedId);
-  const arrows = [];
-  for (const pg of pages)
-    for (const a of (pg.anns || []))
-      if (ids.has(a.id) && a.type === 'arrow' && a.arrowStyle !== value) arrows.push(a);
-  if (!arrows.length) return;
-  pushHistory();
-  arrows.forEach(a => { a.arrowStyle = value; });
-  drawOverlay();
-  if (viewMode !== 'single') drawAltOverlay();
-  if (window.ScrollView && window.ScrollView.refreshAnns) window.ScrollView.refreshAnns();
-  buildAnnotList();
-  status('箭頭形式已套用');
-}
 function updateProps() {
   const panel = $('#props');
   const a = selectedAnn();
@@ -1782,10 +1801,6 @@ function updateProps() {
   };
   syncPair('#prop-lw-range', '#prop-lw');
   syncPair('#prop-fill-opacity', '#prop-fill-opacity-num');
-  // 箭頭形式即時套用：選了就更新既有箭頭外觀，並同步工具預設供新畫箭頭使用
-  //（原本只在按「套用屬性」才寫入，使用者選完看不到變化，誤認下拉無作用）
-  const propArrow = $('#prop-arrow-style');
-  if (propArrow) propArrow.addEventListener('change', () => applyArrowStyle(propArrow.value));
   $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
   $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); delete a.bg; a._bgTouched = false; drawOverlay(); });
   $('#prop-delete').addEventListener('click', deleteSelected);
@@ -2994,7 +3009,7 @@ function restoreView(page, storedScale) {
   }));
   void storedScale;
 }
-const TOOL_LABEL = { select: '選取工具', editannot: '編輯註解工具（點選註解編輯）', hand: '手形（拖曳平移）', zoomtool: '縮放（框選放大，Alt 縮小）', editobjects: '編輯物件（點既有圖片）', textsel: '選取文字（拖曳流動選取，雙擊選詞）', edittext: '編輯文字（點文字區塊原地編輯）',
+const TOOL_LABEL = { select: '選取工具', editannot: '編輯註解工具（點選註解編輯）', hand: '手形（拖曳平移）', zoomtool: '縮放（框選放大，Alt 縮小）', editobjects: '編輯所有內容物件（點頁面物件選取）', editimage: '編輯既有圖片（點頁面圖片開啟圖片編輯器）', textsel: '選取文字（拖曳流動選取，雙擊選詞）', edittext: '編輯文字（點文字區塊原地編輯）',
   typewriter: '打字機', text: '文字框', cover: '覆蓋改字（拖曳框選）', highlight: '螢光筆（拖曳選字標記）', underline: '底線（拖曳選字標記）', strikethrough: '刪除線（拖曳選字標記）', freehand: '手繪',
   rect: '矩形', ellipse: '橢圓', line: '直線', arrow: '箭頭', polygon: '多邊形（逐點點擊，雙擊完成）',
   polyline: '折線（逐點點擊，雙擊完成）', cloud: '雲朵（拖曳框選）', note: '便利貼', callout: '引出線（先點目標再拖框）',
@@ -3026,7 +3041,7 @@ function setTool(t) {
   const seenPanels = new Set();
   $$('.tool').forEach(b => {
     let on = false;
-    if (b.dataset.tool === t && !b.classList.contains('split-item')) {
+    if (((b.dataset.tool === t) || (t === 'editimage' && b.dataset.act === 'image')) && !b.classList.contains('split-item')) {
       const panel = b.closest('.panel');
       const key = panel ? panel.dataset.panel : '';
       if (!seenPanels.has(key)) { seenPanels.add(key); on = true; }
@@ -3036,9 +3051,12 @@ function setTool(t) {
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
   if (t === 'highlight' && $('#opt-color').value === '#d32f2f') $('#opt-color').value = '#ffee58';
-  $('#overlay').style.cursor = ({select:'default',editannot:'default',hand:'grab',zoomtool:'zoom-in',textsel:'text',highlight:'text',underline:'text',strikethrough:'text',edittext:'text',text:'text',typewriter:'text',editobjects:'default'})[t] || 'crosshair';
+  $('#overlay').style.cursor = ({select:'default',editannot:'default',hand:'grab',zoomtool:'zoom-in',textsel:'text',highlight:'text',underline:'text',strikethrough:'text',edittext:'text',text:'text',typewriter:'text',editobjects:'default',editimage:'pointer'})[t] || 'crosshair';
   const label = TOOL_LABEL[t] || t;
-  status('工具：' + label);
+  const GUIDE = { editimage: '請點頁面上的既有圖片，會開啟圖片編輯器',
+    editobjects: '請點頁面上的物件（圖片等）選取後拖曳/縮放/右鍵操作',
+    select: '請點選物件/註解選取（Shift 多選）' };
+  status('工具：' + label + (GUIDE[t] ? ' — ' + GUIDE[t] : ''));
   const tl = $('#tool-label');
   if (tl) { tl.textContent = '工具：' + label; tl.dataset.tool = t; }
   if (typeof renderFormLayer === 'function') renderFormLayer();
@@ -3728,7 +3746,12 @@ const actions = {
   },
   replaceImage: async () => {
     const a = selectedAnn();
-    if (!a || !['image', 'signature', 'stamp'].includes(a.type)) { status('請先選取一個圖片/簽名/圖章註解'); return; }
+    if (!a || !['image', 'imageedit', 'signature', 'stamp'].includes(a.type)) {
+      setTool('editimage');
+      await showModal('替換圖片', '<p>尚未選取圖片。已切換到「編輯既有圖片」工具：請先點頁面上的圖片選取它，再回來按「替換圖片」。</p>');
+      status('替換圖片：請先點頁面圖片選取，再按替換圖片');
+      return;
+    }
     const img = await window.api.openImage();
     if (!img) return;
     pushHistory();
@@ -3741,20 +3764,17 @@ const actions = {
     if (!needDoc()) return;
     const pg = curPage();
     if (pg.blank || pg.imageDataUrl) { status('本頁沒有內嵌圖片'); return; }
-    status('擷取圖片中…');
+    status('讀取頁面圖片清單中…');
     try {
       const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
       const ops = await page.getOperatorList();
       const ids = [];
       ops.fnArray.forEach((fn, i) => {
-        if (fn === pdfjsLib.OPS.paintImageXObject || fn === pdfjsLib.OPS.paintInlineImageXObject) {
+        if (fn === pdfjsLib.OPS.paintImageXObject || fn === pdfjsLib.OPS.paintInlineImageXObject)
           ids.push(ops.argsArray[i][0]);
-        }
       });
       if (!ids.length) { status('本頁沒有內嵌圖片'); return; }
-      const folder = await window.api.chooseFolder('選擇儲存圖片的資料夾');
-      if (!folder) return;
-      const files = [];
+      const items = [];
       for (let k = 0; k < ids.length; k++) {
         const img = await new Promise(res => {
           try { page.objs.get(ids[k], res); } catch (e) { res(null); }
@@ -3765,11 +3785,10 @@ const actions = {
         const ctx = canvas.getContext('2d');
         const imageData = ctx.createImageData(img.width, img.height);
         const srcData = img.data;
-        const kind = img.kind;
         for (let px = 0; px < img.width * img.height; px++) {
-          if (kind === 3 || srcData.length === img.width * img.height * 4) {
+          if (img.kind === 3 || srcData.length === img.width * img.height * 4)
             imageData.data.set(srcData.subarray(px * 4, px * 4 + 4), px * 4);
-          } else if (srcData.length === img.width * img.height * 3) {
+          else if (srcData.length === img.width * img.height * 3) {
             imageData.data[px * 4] = srcData[px * 3];
             imageData.data[px * 4 + 1] = srcData[px * 3 + 1];
             imageData.data[px * 4 + 2] = srcData[px * 3 + 2];
@@ -3781,9 +3800,32 @@ const actions = {
           }
         }
         ctx.putImageData(imageData, 0, 0);
-        files.push({ name: '第' + (current + 1) + '頁-圖片' + (k + 1) + '.png', bytes: dataUrlToBytes(canvas.toDataURL('image/png')) });
+        items.push({ canvas, w: img.width, h: img.height });
       }
-      if (!files.length) { status('圖片擷取失敗（格式不支援）'); return; }
+      if (!items.length) { status('圖片擷取失敗（格式不支援）'); return; }
+      /* 先列清單/縮圖與選項，確認後才選儲存資料夾；取消不跳資料夾 */
+      const listHtml = items.map((it, i) =>
+        '<label class="row" style="gap:8px;align-items:center">' +
+        '<input type="checkbox" class="extract-pick" value="' + i + '" checked>' +
+        '<img alt="" style="max-width:96px;max-height:64px;border:1px solid var(--border)" src="' +
+        it.canvas.toDataURL('image/png') + '">' +
+        '<span>圖片 ' + (i + 1) + '（' + it.w + '×' + it.h + '）</span></label>').join('');
+      const ok = await showModal('擷取頁面圖片（第 ' + (current + 1) + ' 頁，共 ' + items.length + ' 張）',
+        '<p class="hint">勾選要擷取的圖片，選格式後按「下一步：選擇儲存位置」。</p>' + listHtml +
+        '<div class="row"><label>格式</label><select id="extract-format">' +
+        '<option value="png">PNG</option><option value="jpg">JPG</option></select></div>',
+        '下一步：選擇儲存位置');
+      if (!ok) { status('已取消擷取'); return; }
+      const picked = [...document.querySelectorAll('.extract-pick:checked')].map(el => Number(el.value));
+      const fmtEl = document.querySelector('#extract-format');
+      const fmt = fmtEl ? fmtEl.value : 'png';
+      if (!picked.length) { status('未勾選任何圖片，已取消擷取'); return; }
+      const folder = await window.api.chooseFolder('選擇儲存圖片的資料夾');
+      if (!folder) { status('已取消選擇儲存位置'); return; }
+      const files = picked.map(i => ({
+        name: '第' + (current + 1) + '頁-圖片' + (i + 1) + '.' + fmt,
+        bytes: dataUrlToBytes(items[i].canvas.toDataURL(fmt === 'jpg' ? 'image/jpeg' : 'image/png', 0.92))
+      }));
       const saved = await window.api.saveToFolder(folder, files);
       status('已擷取 ' + saved.length + ' 張圖片到 ' + folder);
     } catch (err) { status('擷取圖片失敗：' + err.message); }
@@ -3993,7 +4035,8 @@ function refreshStampOptions() {
 
 Object.assign(actions, {
   /* 組織 */
-  rotate: () => pageOp(() => { curPage().rot = ((curPage().rot || 0) + 90) % 360; }, '本頁已旋轉 90 度'),
+  rotate: () => pageOp(() => { curPage().rot = ((curPage().rot || 0) + 90) % 360; }, '本頁已順時針旋轉 90 度'),
+  rotateCCW: () => pageOp(() => { curPage().rot = ((curPage().rot || 0) + 270) % 360; }, '本頁已逆時針旋轉 90 度'),
   rotateRange: async () => {
     if (!needDoc()) return;
     const idx = await rangeModal('旋轉頁面範圍');
@@ -4225,30 +4268,6 @@ Object.assign(actions, {
     renderOutline();
     showSide('outline');
     status('書籤已新增，另存時寫入 PDF 大綱');
-  },
-  // #43 右鍵「加入書籤」：選取文字為標題（截斷 60 字）、指向選取頁與位置；無選取則第 N 頁
-  addBookmarkFromSelection: () => {
-    if (!needDoc()) return;
-    const sel = selection && selection.text && selection.text.trim() ? selection : null;
-    let title, page, y = null;
-    if (sel) {
-      title = sel.text.replace(/\s+/g, ' ').trim();
-      if (title.length > 60) title = title.slice(0, 60) + '…';
-      page = sel.page;
-      if (sel.rects && sel.rects.length) y = sel.rects[0].y + sel.rects[0].h;
-    } else {
-      page = current;
-      title = '第 ' + (page + 1) + ' 頁';
-    }
-    pushHistory();
-    extras.bookmarks = extras.bookmarks || [];
-    const bm = y != null ? { title, page, depth: 0, y } : { title, page, depth: 0 };
-    extras.bookmarks.push(bm);
-    extras.bookmarks.sort((a, b) => (a.page - b.page) || ((b.y || 0) - (a.y || 0)));
-    selectedBookmark = extras.bookmarks.indexOf(bm);
-    renderOutline();
-    showSide('outline');
-    status('書籤已加入：「' + title + '」（第 ' + (page + 1) + ' 頁），另存時寫入 PDF 大綱');
   },
   renameBookmark: async () => {
     const bm = (extras.bookmarks || [])[selectedBookmark];
@@ -4895,9 +4914,6 @@ function bindUI() {
   };
   if ($('#opt-fill-on')) $('#opt-fill-on').addEventListener('change', syncFillEnabled);
   syncFillEnabled();
-  // 格式分頁箭頭形式：不只同步 opt，有選取箭頭時即時套用（#36）
-  const fmtArrow = $('#fmt-arrow-style');
-  if (fmtArrow) fmtArrow.addEventListener('change', () => applyArrowStyle(fmtArrow.value));
   setTool(tool); // 啟動預設工具擇一高亮，狀態列一致
   bindAltOverlay(); // 雙頁右頁/分割區直接編輯
   document.addEventListener('click', e => {
@@ -5082,7 +5098,7 @@ window.AppBridge = {
   set selectedId(v) { selectedId = v; },
   get multiSel() { return multiSel; },
   get actions() { return actions; },
-  deleteSelected, updateProps, applyArrowStyle,
+  deleteSelected, updateProps,
   pageText, pdfToView, viewToPdf, getTextLines, buildTextLines, clearTextSelection, selectAllText,
   get selection() { return selection; },
   get curDims() { return curDims; },

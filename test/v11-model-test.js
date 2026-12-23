@@ -347,9 +347,9 @@ function jsonRes(res, status, obj) {
      fakeSpawn.lastChild.spawnArgs.includes(dl.path) &&
      fakeSpawn.lastChild.spawnArgs.includes(String(llamaPort)),
     '以 --model/--port 啟動');
-  ok(started.llmPrefs.llmEngine === 'api' &&
-     started.llmPrefs.llmApiBaseUrl === 'http://localhost:' + llamaPort + '/v1' &&
-     started.llmPrefs.llmApiModel === 'qwen2.5-7b-instruct-q4_k_m.gguf',
+  ok(started.llmPrefs.llmEngine === 'llama' &&
+     started.llmPrefs.llmLlamaUrl === 'http://localhost:' + llamaPort + '/v1' &&
+     started.llmPrefs.llmLlamaModel === 'qwen2.5-7b-instruct-q4_k_m.gguf',
     '啟動後 llmPrefs 切到本機 /v1 端點');
   const cfg = Llm.normalizeConfig(Object.assign({ llmStream: false }, started.llmPrefs));
   ok(Llm.validateConfig(cfg) === null, '本機端點設定通過 validateConfig（免金鑰）');

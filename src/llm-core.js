@@ -35,6 +35,8 @@
     apiModel: '',
     ollamaUrl: 'http://localhost:11434',
     ollamaModel: '',
+    llamaUrl: 'http://localhost:8080/v1',
+    llamaModel: '',
     targetLang: 'zh-TW',
     chunkChars: 6000,
     stream: true
@@ -48,12 +50,14 @@
       return v === undefined || v === null ? DEFAULTS[k] : v;
     };
     var cfg = {
-      engine: get('engine', 'llmEngine') === 'api' ? 'api' : 'ollama',
+      engine: ['api','llama'].indexOf(get('engine', 'llmEngine')) >= 0 ? get('engine', 'llmEngine') : 'ollama',
       apiBaseUrl: String(get('apiBaseUrl', 'llmApiBaseUrl') || '').trim().replace(/\/+$/, ''),
       apiKey: String(get('apiKey', 'llmApiKey') || '').trim(),
       apiModel: String(get('apiModel', 'llmApiModel') || '').trim(),
       ollamaUrl: String(get('ollamaUrl', 'llmOllamaUrl') || '').trim().replace(/\/+$/, ''),
       ollamaModel: String(get('ollamaModel', 'llmOllamaModel') || '').trim(),
+      llamaUrl: String(get('llamaUrl', 'llmLlamaUrl') || '').trim().replace(/\/+$/, ''),
+      llamaModel: String(get('llamaModel', 'llmLlamaModel') || '').trim(),
       targetLang: String(get('targetLang', 'llmTargetLang') || 'zh-TW'),
       chunkChars: Math.max(1000, Math.min(60000,
         parseInt(get('chunkChars', 'llmChunkChars'), 10) || DEFAULTS.chunkChars)),
@@ -75,6 +79,9 @@
         return 'API 金鑰不可經明文 HTTP 傳送到非本機端點，請改用 https://。';
       if (!cfg.apiKey && !loopback)
         return '尚未填 API 金鑰。請到「偏好設定 → AI / LLM」填寫（金鑰只存本機設定檔）。';
+    } else if (cfg.engine === 'llama') {
+      if (!cfg.llamaModel) return '尚未選擇 llama.cpp 模型。請在 AI 面板選內建 llama.cpp，下載 GGUF 模型後按「啟動」；還沒下載請先到模型管理下載。';
+      if (!cfg.llamaUrl || !/^https?:\/\//i.test(cfg.llamaUrl)) return 'llama.cpp 端點網址格式不對（預設 http://localhost:8080/v1）。請在 AI 面板重新啟動 llama-server。';
     } else {
       if (!cfg.ollamaUrl) return '尚未填本機 Ollama 端點網址（預設 http://localhost:11434）。';
       if (!/^https?:\/\//i.test(cfg.ollamaUrl)) return 'Ollama 端點網址格式不對，需以 http:// 或 https:// 開頭。';
@@ -84,12 +91,12 @@
   }
 
   function chatEndpoint(cfg) {
-    return cfg.engine === 'api'
-      ? cfg.apiBaseUrl + '/chat/completions'
-      : cfg.ollamaUrl + '/api/chat';
+    if (cfg.engine === 'api') return cfg.apiBaseUrl + '/chat/completions';
+    if (cfg.engine === 'llama') return cfg.llamaUrl + '/chat/completions';
+    return cfg.ollamaUrl + '/api/chat';
   }
   function modelName(cfg) {
-    return cfg.engine === 'api' ? cfg.apiModel : cfg.ollamaModel;
+    return cfg.engine === 'api' ? cfg.apiModel : cfg.engine === 'llama' ? cfg.llamaModel : cfg.ollamaModel;
   }
   function buildChatBody(cfg, messages, stream) {
     return { model: modelName(cfg), messages: messages, stream: !!stream };
@@ -99,7 +106,7 @@
      ollama -> message.content。解析不到回空字串。 */
   function parseChatResponse(engine, json) {
     if (!json || typeof json !== 'object') return '';
-    if (engine === 'api') {
+    if (engine === 'api' || engine === 'llama') {
       var c = json.choices && json.choices[0];
       if (c && c.message && typeof c.message.content === 'string') return c.message.content;
       if (c && typeof c.text === 'string') return c.text;
@@ -119,7 +126,7 @@
     function handleLine(line) {
       line = line.trim();
       if (!line) return;
-      if (engine === 'api') {
+      if (engine === 'api' || engine === 'llama') {
         if (line.indexOf('data:') !== 0) return;
         var data = line.slice(5).trim();
         if (data === '[DONE]') return;
@@ -294,6 +301,11 @@
       if (status === 404)
         return 'Ollama 回應 404：模型「' + cfg.ollamaModel + '」可能尚未下載，請先執行 ollama pull ' +
           cfg.ollamaModel + '，或確認模型名拼寫。原始訊息：' + raw;
+    } else if (cfg && cfg.engine === 'llama') {
+      if (/ECONNREFUSED|fetch failed|Failed to fetch|NetworkError|連不上|connection refused/i.test(raw) || status === 0)
+        return '連不上內建 llama.cpp（' + cfg.llamaUrl + '）。llama-server 可能還沒啟動或已停止：請在 AI 面板選好已下載模型後按「啟動 llama.cpp」，等狀態顯示就緒再試。若啟動失敗提示缺 DLL，請安裝 Microsoft VC++ 2015-2022 x64 Redistributable。原始錯誤：' + raw;
+      if (status === 404)
+        return 'llama.cpp 回應 404：模型「' + cfg.llamaModel + '」可能與目前啟動的模型不同，請在 AI 面板重新啟動該模型。原始訊息：' + raw;
     } else if (cfg && cfg.engine === 'api') {
       if (status === 401 || status === 403)
         return 'API 驗證失敗（HTTP ' + status + '）：請確認 API 金鑰正確、未過期，且該金鑰有使用模型「' +

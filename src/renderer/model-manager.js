@@ -1,6 +1,5 @@
 /* 繁中 PDF 編輯器 v11 介面層：本機模型管理面板。
-   「模型管理」入口在偏好設定「AI / LLM」分類（#38：不放 AI 對話面板，
-   面板只保留推論狀態顯示），開啟面板可：
+   在 AI 面板注入「模型管理」按鈕（不改 v10.js），開啟面板可：
      - 推薦清單一鍵下載（Qwen2.5 等 GGUF Q4_K_M）
      - 搜尋 HuggingFace GGUF 模型、選檔案下載（進度/速度/取消/續傳）
      - 已下載模型以 llama-server 啟動，或 Ollama pull/run
@@ -33,7 +32,7 @@ function apiReady() {
   return window.api && window.api.hfSearch && window.api.modelDownload;
 }
 
-/* ---------- 入口：AI 設定（偏好 AI / LLM 分類）；對話面板只留狀態 ---------- */
+/* ---------- 注入按鈕到 AI 面板 ---------- */
 let panel = null;
 let recommended = [];
 let localModels = [];
@@ -42,50 +41,27 @@ let currentRepo = null; /* {id, license, gated, files} */
 let activeId = null;    /* 進行中的下載/pull id（取消用） */
 let busy = false;
 
-function injectPaneStatus() {
+function injectButton() {
   const body = $('#ai-pane-body');
   if (!body) return false;
-  if (!$('#mm-pane-status')) {
-    const hint = document.createElement('p');
-    hint.className = 'hint';
-    hint.id = 'mm-pane-status';
-    body.appendChild(hint);
-  }
-  return true;
-}
-if (!injectPaneStatus()) {
-  const timer = setInterval(() => { if (injectPaneStatus()) clearInterval(timer); }, 300);
-  setTimeout(() => clearInterval(timer), 10000);
-}
-
-/* 偏好設定對話框每次開啟重建 DOM，用 MutationObserver 把入口注入
-   「AI / LLM」分類頁。點按鈕先儲存偏好（等同按儲存）再開模型管理，
-   避免模型面板與偏好 modal 疊層、確認框排隊。 */
-function injectSettingsButton() {
-  const page = document.querySelector('.v8-pref-page[data-page="ai"]');
-  if (!page || $('#mm-open-btn', page)) return;
+  if ($('#mm-open-btn')) return true;
   const row = document.createElement('div');
   row.className = 'row';
   row.innerHTML =
-    '<label>本機模型</label>' +
-    '<button type="button" id="mm-open-btn" ' +
-    'title="搜尋/下載本機 GGUF 模型並啟動推論（llama-server / Ollama）">' +
+    '<button id="mm-open-btn" title="搜尋/下載本機 GGUF 模型並啟動推論（llama-server / Ollama）">' +
     '模型管理（本機模型下載/啟動）</button>';
   const hint = document.createElement('p');
   hint.className = 'hint';
-  hint.textContent = '下載/啟動本機模型、查看推論狀態都在模型管理；' +
-    '開啟前會先儲存目前偏好設定。';
-  page.appendChild(row);
-  page.appendChild(hint);
-  $('#mm-open-btn', page).addEventListener('click', () => {
-    const ok = $('#modal-ok');
-    if (ok && !$('#modal-back').hidden) ok.click();
-    setTimeout(openPanel, 60);
-  });
+  hint.id = 'mm-pane-status';
+  body.appendChild(row);
+  body.appendChild(hint);
+  $('#mm-open-btn').addEventListener('click', openPanel);
+  return true;
 }
-new MutationObserver(injectSettingsButton)
-  .observe(document.body, { childList: true, subtree: true });
-injectSettingsButton();
+if (!injectButton()) {
+  const timer = setInterval(() => { if (injectButton()) clearInterval(timer); }, 300);
+  setTimeout(() => clearInterval(timer), 10000);
+}
 
 /* ---------- 面板 ---------- */
 function buildPanel() {
@@ -372,9 +348,11 @@ function renderLocal() {
     box.textContent = '尚無已下載模型。先從推薦清單一鍵下載，或搜尋 HuggingFace。';
     return;
   }
-  box.innerHTML = localModels.map((m, i) =>
+  const visible = localModels.map((m, i) => ({ m, i })).filter(x => !/mmproj/i.test(x.m.name));
+  box.innerHTML = visible.map(({ m, i }) =>
     '<div class="mm-item"><div class="mm-item-main"><b>' + esc(m.name) + '</b>' +
     ((m.repoId || m.repoFolder) ? ' <span class="hint">' + esc(m.repoId || decodeRepoFolder(m.repoFolder)) + '</span>' : '') +
+    (localModels.some(x => /mmproj/i.test(x.name) && !x.partial) ? ' <span class="hint">＋視覺 mmproj 已配對</span>' : '') +
     '<br><span class="hint">' +
     (m.partial
       ? (downloadingFile === m.name
@@ -463,6 +441,11 @@ async function showFiles(result) {
 async function downloadWithConfirm(repoId, fileName, known) {
   if (busy) { msg('已有下載/啟動進行中，請等它完成或先取消。'); return; }
   /* 下載前即時抓實際大小與授權顯示（抓不到用已知約略值並註明） */
+  if (/mmproj/i.test(fileName)) {
+    msg('mmproj 是視覺投影模型，不能獨立下載/啟動；請下載主模型，程式會自動配對下載相容 mmproj。');
+    return;
+  }
+  let mmproj = null;
   let size = known && known.sizeBytesApprox;
   let license = known && known.license;
   let gated = known && known.gated;
@@ -473,17 +456,31 @@ async function downloadWithConfirm(repoId, fileName, known) {
     if (f && f.size) { size = f.size; exact = true; }
     license = detail.license || license;
     gated = detail.gated;
+    const cands = detail.files.filter(x => /mmproj/i.test(x.name));
+    mmproj = cands.find(x => /f16|bf16/i.test(x.name)) || cands[0] || null;
   } catch (e) { /* 用約略值，確認框註明 */ }
   const ok = await B.showModal('下載模型確認',
     '<p><b>' + esc(repoId) + '</b><br>' + esc(fileName) + '</p>' +
     '<p>大小：' + (exact ? '' : '約 ') + fmtBytes(size) +
     '<br>授權：' + esc(license || '未標示（請到模型頁確認）') +
     (gated ? '<br>gated 模型：需已在 HuggingFace 同意授權且填 HF token，否則會下載失敗。' : '') +
-    '<br>存到：' + esc(prefs().modelDir || effectiveDir || '預設模型資料夾') + '</p>' +
+    '<br>存到：' + esc(prefs().modelDir || effectiveDir || '預設模型資料夾') +
+    (mmproj ? '<br>多模態模型：將自動配對下載視覺模型 ' + esc(mmproj.name) +
+      '（' + fmtBytes(mmproj.size) + '），啟動時自動帶 --mmproj。' : '') + '</p>' +
     '<p class="hint">下載可取消，取消後保留 .part 檔，下次下載自動續傳。</p>',
     '開始下載');
   if (!ok) return;
   await runDownload(repoId, fileName);
+  if (mmproj) {
+    msg('主模型完成，配對下載視覺 mmproj：' + mmproj.name + ' …');
+    try {
+      await runDownload(repoId, mmproj.name);
+      msg('視覺 mmproj 配對完成：啟動主模型時會自動帶 --mmproj，視覺功能可用。');
+    } catch (e) {
+      msg('視覺 mmproj 配對下載失敗：' + e.message +
+        '。主模型可作純文字使用，但視覺功能不可用，請重新下載配對。');
+    }
+  }
 }
 
 async function runDownload(repoId, fileName) {
@@ -503,6 +500,7 @@ async function runDownload(repoId, fileName) {
         '）。按已下載列表的「啟動」即可使用。');
   } catch (e) {
     msg(/取消/.test(e.message) ? e.message : '下載失敗：' + e.message);
+    throw e;
   } finally {
     busy = false;
     downloadingFile = null;

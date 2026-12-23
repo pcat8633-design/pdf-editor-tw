@@ -1416,9 +1416,9 @@ fn status_json(inf: &Inference) -> Value {
 fn llm_prefs_for(kind: &str, model: &str, port: Option<u64>, base_url: &str) -> Value {
     if kind == "llama" {
         json!({
-            "llmEngine": "api",
-            "llmApiBaseUrl": format!("http://localhost:{}/v1", port.unwrap_or(LLAMA_DEFAULT_PORT)),
-            "llmApiModel": model
+            "llmEngine": "llama",
+            "llmLlamaUrl": format!("http://localhost:{}/v1", port.unwrap_or(LLAMA_DEFAULT_PORT)),
+            "llmLlamaModel": model
         })
     } else {
         json!({
@@ -1609,7 +1609,22 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
             continue;
         }
         let mut cmd = Command::new(&server_path);
-        cmd.args(build_llama_args(&model_path, port, &extra));
+        let mut extra2 = extra.clone();
+        if !model_path.to_lowercase().contains("mmproj") {
+            if let Some(dir) = Path::new(&model_path).parent() {
+                if let Ok(rd) = std::fs::read_dir(dir) {
+                    for e in rd.flatten() {
+                        let n = e.file_name().to_string_lossy().to_lowercase();
+                        if n.contains("mmproj") && n.ends_with(".gguf") {
+                            extra2.push("--mmproj".to_string());
+                            extra2.push(e.path().to_string_lossy().to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        cmd.args(build_llama_args(&model_path, port, &extra2));
         // cwd 設在 server 目錄：同目錄 DLL 與 ggml-cpu-* backend 載入最穩
         if let Some(parent) = Path::new(&server_path).parent() {
             if !parent.as_os_str().is_empty() {
@@ -2359,7 +2374,7 @@ HTTPServer(('127.0.0.1', port), H).serve_forever()
         let port = started["port"].as_u64().unwrap();
         assert_ne!(port, occupied);
         assert_eq!(
-            started["llmPrefs"]["llmApiBaseUrl"],
+            started["llmPrefs"]["llmLlamaUrl"],
             format!("http://localhost:{}/v1", port)
         );
         assert_eq!(inference_status()["running"], true);

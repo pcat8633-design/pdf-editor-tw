@@ -18,6 +18,8 @@ pub struct LlmConfig {
     pub api_model: String,
     pub ollama_url: String,
     pub ollama_model: String,
+    pub llama_url: String,
+    pub llama_model: String,
     pub stream: bool,
 }
 
@@ -39,7 +41,7 @@ pub fn normalize_config(v: &Value) -> LlmConfig {
         .and_then(|x| x.as_bool())
         .unwrap_or(true);
     LlmConfig {
-        engine: if engine_raw == "api" { "api".into() } else { "ollama".into() },
+        engine: if engine_raw == "api" || engine_raw == "llama" { engine_raw } else { "ollama".into() },
         api_base_url: get_str(v, "apiBaseUrl", "llmApiBaseUrl", "https://api.openai.com/v1")
             .trim_end_matches('/')
             .to_string(),
@@ -49,6 +51,8 @@ pub fn normalize_config(v: &Value) -> LlmConfig {
             .trim_end_matches('/')
             .to_string(),
         ollama_model: get_str(v, "ollamaModel", "llmOllamaModel", ""),
+        llama_url: get_str(v, "llamaUrl", "llmLlamaUrl", "http://localhost:8080/v1").trim_end_matches('/').to_string(),
+        llama_model: get_str(v, "llamaModel", "llmLlamaModel", ""),
         stream,
     }
 }
@@ -70,6 +74,13 @@ pub fn validate_config(cfg: &LlmConfig) -> Option<String> {
         if cfg.api_key.is_empty() && !local {
             return Some("尚未填 API 金鑰。請到「偏好設定 → AI / LLM」填寫（金鑰只存本機設定檔）。".into());
         }
+    } else if cfg.engine == "llama" {
+        if cfg.llama_model.is_empty() {
+            return Some("尚未選擇 llama.cpp 模型。請在 AI 面板選內建 llama.cpp，下載 GGUF 模型後按「啟動」；還沒下載請先到模型管理下載。".into());
+        }
+        if !cfg.llama_url.starts_with("http://") && !cfg.llama_url.starts_with("https://") {
+            return Some("llama.cpp 端點網址格式不對（預設 http://localhost:8080/v1）。請在 AI 面板重新啟動 llama-server。".into());
+        }
     } else {
         if cfg.ollama_url.is_empty() {
             return Some("尚未填本機 Ollama 端點網址（預設 http://localhost:11434）。".into());
@@ -87,13 +98,15 @@ pub fn validate_config(cfg: &LlmConfig) -> Option<String> {
 pub fn chat_endpoint(cfg: &LlmConfig) -> String {
     if cfg.engine == "api" {
         format!("{}/chat/completions", cfg.api_base_url)
+    } else if cfg.engine == "llama" {
+        format!("{}/chat/completions", cfg.llama_url)
     } else {
         format!("{}/api/chat", cfg.ollama_url)
     }
 }
 
 pub fn model_name(cfg: &LlmConfig) -> &str {
-    if cfg.engine == "api" { &cfg.api_model } else { &cfg.ollama_model }
+    if cfg.engine == "api" { &cfg.api_model } else if cfg.engine == "llama" { &cfg.llama_model } else { &cfg.ollama_model }
 }
 
 /// 金鑰保底遮罩：任何要顯示/記錄的字串先過這裡。
@@ -153,6 +166,19 @@ pub fn friendly_error(cfg: &LlmConfig, status: Option<u16>, raw: &str) -> String
                 cfg.ollama_model, cfg.ollama_model, raw
             );
         }
+    } else if cfg.engine == "llama" {
+        if conn_fail {
+            return format!(
+                "連不上內建 llama.cpp（{}）。llama-server 可能還沒啟動或已停止：請在 AI 面板選好已下載模型後按「啟動 llama.cpp」，等狀態顯示就緒再試。若啟動失敗提示缺 DLL，請安裝 Microsoft VC++ 2015-2022 x64 Redistributable。原始錯誤：{}",
+                cfg.llama_url, raw
+            );
+        }
+        if status == Some(404) {
+            return format!(
+                "llama.cpp 回應 404：模型「{}」可能與目前啟動的模型不同，請在 AI 面板重新啟動該模型。原始訊息：{}",
+                cfg.llama_model, raw
+            );
+        }
     } else {
         match status {
             Some(401) | Some(403) => {
@@ -191,7 +217,7 @@ pub fn friendly_error(cfg: &LlmConfig, status: Option<u16>, raw: &str) -> String
 
 /// 非串流回應解析（與 llm-core.js parseChatResponse 同規格）。
 pub fn parse_chat_response(engine: &str, json: &Value) -> String {
-    if engine == "api" {
+    if engine == "api" || engine == "llama" {
         if let Some(c) = json.get("choices").and_then(|v| v.get(0)) {
             if let Some(t) = c.pointer("/message/content").and_then(|v| v.as_str()) {
                 return t.to_string();
@@ -217,7 +243,7 @@ pub fn parse_stream_line(engine: &str, line: &str) -> Option<String> {
     if line.is_empty() {
         return None;
     }
-    if engine == "api" {
+    if engine == "api" || engine == "llama" {
         let data = line.strip_prefix("data:")?.trim();
         if data == "[DONE]" {
             return None;

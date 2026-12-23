@@ -187,8 +187,8 @@ function pidAlive(pid) {
   });
   ok(started.running && started.bundled && started.port !== occupied,
     '啟動：內建 server、偏好埠被佔用自動改埠（實際 ' + started.port + '）');
-  ok(started.llmPrefs.llmEngine === 'api' &&
-     started.llmPrefs.llmApiBaseUrl === 'http://localhost:' + started.port + '/v1',
+  ok(started.llmPrefs.llmEngine === 'llama' &&
+     started.llmPrefs.llmLlamaUrl === 'http://localhost:' + started.port + '/v1',
     'llmPrefs 指向實際埠的 OpenAI 相容端點');
   ok(started.pid && pidAlive(started.pid), '子程序執行中（pid ' + started.pid + '）');
   const again = await mgr.start({

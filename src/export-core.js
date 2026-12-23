@@ -819,7 +819,7 @@
     if (!items || !items.length) return;
     var context = doc.context;
     var nodes = items.map(function (it) {
-      return { title: it.title, page: Math.max(0, Math.min(doc.getPageCount() - 1, it.page || 0)), depth: it.depth || 0, zoom: it.zoom || null, y: (typeof it.y === 'number' && isFinite(it.y)) ? it.y : null, actionUrl: it.actionUrl || null, children: [], parent: null };
+      return { title: it.title, page: Math.max(0, Math.min(doc.getPageCount() - 1, it.page || 0)), depth: it.depth || 0, zoom: it.zoom || null, actionUrl: it.actionUrl || null, children: [], parent: null };
     });
     var roots = [], stack = [];
     nodes.forEach(function (node) {
@@ -845,7 +845,7 @@
         if (node.actionUrl) {
           dict.set(PDFLib.PDFName.of('A'), context.obj({ Type: 'Action', S: 'URI', URI: PDFLib.PDFString.of(node.actionUrl) }));
         } else {
-          dict.set(PDFLib.PDFName.of('Dest'), context.obj([doc.getPage(node.page).ref, PDFLib.PDFName.of('XYZ'), null, node.y != null ? PDFLib.PDFNumber.of(node.y) : null, node.zoom ? PDFLib.PDFNumber.of(node.zoom) : null]));
+          dict.set(PDFLib.PDFName.of('Dest'), context.obj([doc.getPage(node.page).ref, PDFLib.PDFName.of('XYZ'), null, null, node.zoom ? PDFLib.PDFNumber.of(node.zoom) : null]));
         }
         if (i > 0) dict.set(PDFLib.PDFName.of('Prev'), siblings[i - 1].ref);
         if (i < siblings.length - 1) dict.set(PDFLib.PDFName.of('Next'), siblings[i + 1].ref);
@@ -1170,7 +1170,7 @@
     if (opts.bookmarks && opts.bookmarks.length) {
       var bm = opts.bookmarks
         .filter(function (b) { return outIndexOf[b.page] != null; })
-        .map(function (b) { return { title: b.title, page: outIndexOf[b.page], depth: b.depth || 0, zoom: b.zoom || null, y: (typeof b.y === 'number') ? b.y : null, actionUrl: b.actionUrl || null }; });
+        .map(function (b) { return { title: b.title, page: outIndexOf[b.page], depth: b.depth || 0, zoom: b.zoom || null, actionUrl: b.actionUrl || null }; });
       try { writeOutline(out, PDFLib, bm); } catch (e) { /* ignore */ }
     }
     (opts.attachments || []).forEach(function (at) {

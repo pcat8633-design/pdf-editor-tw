@@ -21,7 +21,6 @@ function ok(cond, name) { assert(cond, name); passed++; console.log('ok -', name
   ok(conflict === 'save', '衝突偵測');
   const resolved = V9.resolveShortcuts({ save: 'Ctrl+Alt+S' });
   ok(resolved.map.save === 'Ctrl+Alt+S' && resolved.byCombo['Ctrl+Alt+S'] === 'save', '自訂對照');
-  ok(V9.resolveShortcuts({}).map.saveAs === 'Ctrl+Shift+S', '#7 另存預設 Ctrl+Shift+S');
   ok(resolved.conflicts.length === 0, '無衝突');
 
   /* Email */

@@ -6,10 +6,8 @@ src-tauri/target/
 src-tauri/gen/
 rust-core/target/
 rust-core/toolchain/
+vendor/*.staging/
 
-**/target/
-src-tauri/gen/
-vendor/
 # 下載資產（node scripts/download-assets.js 產生，不進版控）
 assets/NotoSansTC-Regular.otf
 assets/sRGB.icc
