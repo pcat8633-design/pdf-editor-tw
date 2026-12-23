@@ -1,0 +1,353 @@
+/* 原地文字編輯（比照 PDF-XChange Edit Text 工作流程）
+   - 編輯文字工具：滑鼠移過即時框出文字區塊，點一下原地編輯（游標、選取、換行重排）
+   - 新增文字工具：點空白處直接打字，或拖曳框出範圍
+   - 浮動工具列：字型/字級/粗斜底線/顏色/對齊/行距，區塊可拖曳移動與調整寬度 */
+const B = window.AppBridge;
+const Core3 = window.Core3;
+const $ = (s) => document.querySelector(s);
+
+let blocks = [];
+let blocksPage = -1;
+let blocksPageObj = null;
+let hoverBox = null;
+let editor = null; // {el, toolbar, ann|null, block, pageIdx}
+
+async function ensureBlocks() {
+  const pg = B.pages[B.current];
+  if (!pg || pg.blank || pg.imageDataUrl) {
+    blocks = []; blocksPage = B.current; blocksPageObj = pg || null; return blocks;
+  }
+  // 以頁面物件本身判快取：換文件後頁碼相同也不能沿用舊文件的區塊
+  if (blocksPageObj === pg && blocks.length) return blocks;
+  const { items } = await B.pageText(pg);
+  blocks = Core3.groupTextBlocks(items);
+  blocksPage = B.current;
+  blocksPageObj = pg;
+  return blocks;
+}
+function blockAt(px, py) {
+  // 已編輯過的區塊優先
+  const pg = B.pages[B.current];
+  const ann = (pg.anns || []).filter(a => a.type === 'textblock')
+    .find(a => px >= a.x - 4 && px <= a.x + a.w + 4 && py >= a.y - 4 && py <= a.y + a.h + 4);
+  if (ann) return { ann, x: ann.x, y: ann.y, w: ann.w, h: ann.h, text: ann.text,
+    fontSize: ann.size, lineHeight: ann.lineHeight || 1.3 };
+  return blocks.find(b => px >= b.x - 4 && px <= b.x + b.w + 4 &&
+    py >= b.y - 3 && py <= b.y + b.h + 3) || null;
+}
+function viewRect(x, y, w, h) {
+  const c1 = B.pdfToView(x, y + h);
+  const c2 = B.pdfToView(x + w, y);
+  return { left: Math.min(c1[0], c2[0]), top: Math.min(c1[1], c2[1]),
+    width: Math.abs(c2[0] - c1[0]), height: Math.abs(c2[1] - c1[1]) };
+}
+function showHover(block) {
+  hideHover();
+  if (!block) return;
+  const r = viewRect(block.x, block.y, block.w, block.h);
+  hoverBox = document.createElement('div');
+  hoverBox.className = 'te-hover';
+  hoverBox.style.left = (r.left - 3) + 'px';
+  hoverBox.style.top = (r.top - 3) + 'px';
+  hoverBox.style.width = (r.width + 6) + 'px';
+  hoverBox.style.height = (r.height + 6) + 'px';
+  $('#page-holder').appendChild(hoverBox);
+}
+function hideHover() { if (hoverBox) { hoverBox.remove(); hoverBox = null; } }
+
+function normText(t) {
+  return String(t || '').replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+function commitEditor(save) {
+  if (!editor) return;
+  const ed = editor;
+  editor = null;
+  const text = normText(ed.el.innerText);
+  ed.wrap.remove();
+  ed.toolbar.remove();
+  if (!save) { B.drawOverlay(); return; }
+  const pg = B.pages[ed.pageIdx];
+  if (!pg) return;
+  // 完全沒改（文字/樣式/位置/寬度都沒動）：不產生覆蓋區塊、不寫歷史，
+  // 文件保持未修改狀態（比照 PDF-XChange 點入看一眼再離開不算編輯）
+  const rectMoved = Math.abs(ed.currentRect.left - ed.origRect.left) > 0.5 ||
+    Math.abs(ed.currentRect.top - ed.origRect.top) > 0.5 ||
+    Math.abs(ed.currentRect.width - ed.origRect.width) > 0.5;
+  if (text === ed.origText && !rectMoved &&
+      JSON.stringify(ed.style) === ed.origStyle) {
+    B.drawOverlay();
+    return;
+  }
+  if (!ed.ann && !text && !ed.cover) { B.drawOverlay(); return; } // 新增文字沒打字：什麼都不做
+  B.pushHistory();
+  const rect = ed.currentRect; // view px
+  const [px1, py1] = B.viewToPdf(rect.left, rect.top + rect.height);
+  const [px2, py2] = B.viewToPdf(rect.left + rect.width, rect.top);
+  const data = {
+    type: 'textblock',
+    x: Math.min(px1, px2), y: Math.min(py1, py2),
+    w: Math.abs(px2 - px1), h: Math.abs(py2 - py1),
+    text, size: ed.style.size, color: ed.style.color,
+    bold: ed.style.bold, italic: ed.style.italic, underline: ed.style.underline,
+    align: ed.style.align, lineHeight: ed.style.lineHeight,
+    fontFamily: ed.style.fontFamily, cover: ed.cover
+  };
+  if (ed.ann) {
+    if (!text && ed.cover === false) {
+      // 自己新增的文字框清空 = 刪掉它
+      pg.anns = pg.anns.filter(a => a.id !== ed.ann.id);
+      B.status('文字區塊已刪除');
+    } else {
+      // 覆蓋原文的區塊清空 = 原文被遮掉（刪除生效），保留空區塊
+      Object.assign(ed.ann, data);
+      B.status(text ? '文字已更新（另存時舊字真移除）' : '原文區塊已刪除（另存時舊字真移除）');
+    }
+  } else if (text || ed.cover) {
+    // 原文區塊被清空也要建立空的遮蓋區塊，否則「刪掉這段字」毫無作用
+    pg.anns.push(Object.assign({ id: B.newId() }, data));
+    B.status(text ? '文字區塊已編輯（另存時舊字真移除）' : '原文區塊已刪除（另存時舊字真移除）');
+  }
+  B.buildAnnotList();
+  B.drawOverlay();
+}
+
+function openEditor(block, opts) {
+  opts = opts || {};
+  commitEditor(true);
+  hideHover();
+  const pg = B.pages[B.current];
+  const style = {
+    size: (block.ann && block.ann.size) || Math.round(block.fontSize || 14),
+    color: (block.ann && block.ann.color) || '#000000',
+    bold: !!(block.ann && block.ann.bold),
+    italic: !!(block.ann && block.ann.italic),
+    underline: !!(block.ann && block.ann.underline),
+    align: (block.ann && block.ann.align) || 'left',
+    lineHeight: block.lineHeight || 1.3,
+    fontFamily: (block.ann && block.ann.fontFamily) || 'sans'
+  };
+  const r = viewRect(block.x, block.y, block.w, Math.max(block.h, style.size * 1.4));
+  const wrap = document.createElement('div');
+  wrap.className = 'te-wrap';
+  wrap.style.left = r.left + 'px';
+  wrap.style.top = r.top + 'px';
+  wrap.style.width = Math.max(80, r.width) + 'px';
+  wrap.style.minHeight = r.height + 'px';
+  const el = document.createElement('div');
+  el.className = 'te-editor';
+  el.contentEditable = 'true';
+  el.spellcheck = false;
+  el.innerText = block.text || '';
+  const moveHandle = document.createElement('div');
+  moveHandle.className = 'te-move';
+  moveHandle.title = '拖曳移動區塊';
+  moveHandle.textContent = '⠿';
+  const resizeHandle = document.createElement('div');
+  resizeHandle.className = 'te-resize';
+  resizeHandle.title = '拖曳調整寬度';
+  wrap.appendChild(moveHandle);
+  wrap.appendChild(el);
+  wrap.appendChild(resizeHandle);
+  $('#page-holder').appendChild(wrap);
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'te-toolbar';
+  toolbar.innerHTML =
+    '<select class="te-font"><option value="sans">微軟正黑體</option>' +
+    '<option value="serif">新細明體</option><option value="kai">標楷體</option></select>' +
+    '<input class="te-size" type="number" min="6" max="96" title="字級">' +
+    '<button type="button" class="te-b" title="粗體"><b>B</b></button>' +
+    '<button type="button" class="te-i" title="斜體"><i>I</i></button>' +
+    '<button type="button" class="te-u" title="底線"><u>U</u></button>' +
+    '<input class="te-color" type="color" title="顏色">' +
+    '<button type="button" class="te-al" title="靠左">⬅</button>' +
+    '<button type="button" class="te-ac" title="置中">↔</button>' +
+    '<button type="button" class="te-ar" title="靠右">➡</button>' +
+    '<select class="te-lh" title="行距"><option value="1.15">行距 1.15</option>' +
+    '<option value="1.3">行距 1.3</option><option value="1.5">行距 1.5</option>' +
+    '<option value="1.8">行距 1.8</option></select>' +
+    '<button type="button" class="te-del" title="刪除整個區塊">🗑</button>' +
+    '<button type="button" class="te-done primary" title="完成（Esc）">✓ 完成</button>';
+  document.body.appendChild(toolbar);
+
+  editor = { el, wrap, toolbar, ann: block.ann || null, pageIdx: B.current,
+    style, cover: opts.cover !== false, currentRect: r,
+    origText: normText(block.text || ''), origStyle: JSON.stringify(style),
+    origRect: { left: r.left, top: r.top, width: Math.max(80, r.width) } };
+  const applyStyle = () => {
+    const s = B.scale;
+    el.style.fontSize = (style.size * s) + 'px';
+    el.style.lineHeight = String(style.lineHeight);
+    el.style.color = style.color;
+    el.style.fontWeight = style.bold ? '700' : '400';
+    el.style.fontStyle = style.italic ? 'italic' : 'normal';
+    el.style.textDecoration = style.underline ? 'underline' : 'none';
+    el.style.textAlign = style.align;
+    el.style.fontFamily = style.fontFamily === 'serif'
+      ? '"PMingLiU","Noto Serif TC",serif'
+      : style.fontFamily === 'kai' ? '"DFKai-SB","KaiTi",serif'
+      : '"Microsoft JhengHei","Noto Sans TC",sans-serif';
+    toolbar.querySelector('.te-b').classList.toggle('active', style.bold);
+    toolbar.querySelector('.te-i').classList.toggle('active', style.italic);
+    toolbar.querySelector('.te-u').classList.toggle('active', style.underline);
+    positionToolbar();
+  };
+  const positionToolbar = () => {
+    const wr = wrap.getBoundingClientRect();
+    toolbar.style.left = Math.max(8, Math.min(wr.left, window.innerWidth - 560)) + 'px';
+    toolbar.style.top = Math.max(8, wr.top - 46) + 'px';
+    editor.currentRect = { left: parseFloat(wrap.style.left), top: parseFloat(wrap.style.top),
+      width: wrap.offsetWidth, height: Math.max(wrap.offsetHeight, r.height) };
+  };
+  toolbar.querySelector('.te-font').value = style.fontFamily;
+  toolbar.querySelector('.te-size').value = style.size;
+  toolbar.querySelector('.te-color').value = style.color;
+  toolbar.querySelector('.te-lh').value = String(style.lineHeight);
+  toolbar.querySelector('.te-font').addEventListener('change', e => { style.fontFamily = e.target.value; applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-size').addEventListener('input', e => { style.size = parseInt(e.target.value, 10) || style.size; applyStyle(); });
+  toolbar.querySelector('.te-color').addEventListener('input', e => { style.color = e.target.value; applyStyle(); });
+  toolbar.querySelector('.te-lh').addEventListener('change', e => { style.lineHeight = parseFloat(e.target.value); applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-b').addEventListener('click', () => { style.bold = !style.bold; applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-i').addEventListener('click', () => { style.italic = !style.italic; applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-u').addEventListener('click', () => { style.underline = !style.underline; applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-al').addEventListener('click', () => { style.align = 'left'; applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-ac').addEventListener('click', () => { style.align = 'center'; applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-ar').addEventListener('click', () => { style.align = 'right'; applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-del').addEventListener('click', () => {
+    el.innerText = '';
+    commitEditor(true);
+  });
+  toolbar.querySelector('.te-done').addEventListener('click', () => commitEditor(true));
+  toolbar.addEventListener('pointerdown', e => e.stopPropagation());
+
+  // 拖曳移動 / 調寬
+  const dragify = (handle, mode) => {
+    handle.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const startX = e.clientX, startY = e.clientY;
+      const orig = { left: parseFloat(wrap.style.left), top: parseFloat(wrap.style.top), width: wrap.offsetWidth };
+      const move = (ev) => {
+        if (mode === 'move') {
+          wrap.style.left = (orig.left + ev.clientX - startX) + 'px';
+          wrap.style.top = (orig.top + ev.clientY - startY) + 'px';
+        } else {
+          wrap.style.width = Math.max(60, orig.width + ev.clientX - startX) + 'px';
+        }
+        positionToolbar();
+      };
+      const up = () => {
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', up);
+        positionToolbar();
+      };
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+    });
+  };
+  dragify(moveHandle, 'move');
+  dragify(resizeHandle, 'resize');
+
+  el.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); commitEditor(true); }
+  });
+  el.addEventListener('input', positionToolbar);
+  applyStyle();
+  el.focus();
+  // 游標落在點選位置（比照 PDF-XChange 點哪裡就從哪裡改），不是跳回開頭
+  const sel = window.getSelection();
+  let placed = false;
+  if (sel && opts.clientX != null && document.caretRangeFromPoint) {
+    try {
+      const range = document.caretRangeFromPoint(opts.clientX, opts.clientY);
+      if (range && el.contains(range.startContainer)) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+        placed = true;
+      }
+    } catch (e) { /* ignore */ }
+  }
+  if (!placed && sel && el.firstChild) {
+    try { sel.collapse(el.firstChild, 0); } catch (e) { /* ignore */ }
+  }
+  B.status('原地編輯中：直接打字修改，文字自動換行；Esc 或點外面完成');
+  void pg;
+}
+
+/* ---------- 攔截 overlay 事件 ---------- */
+const overlay = $('#overlay');
+let textDrag = null;
+
+overlay.addEventListener('pointermove', async (e) => {
+  if (B.tool !== 'edittext' || editor || !B.pages.length) { hideHover(); return; }
+  await ensureBlocks();
+  const rect = overlay.getBoundingClientRect();
+  const [px, py] = B.viewToPdf(e.clientX - rect.left, e.clientY - rect.top);
+  showHover(blockAt(px, py));
+}, true);
+overlay.addEventListener('pointerleave', hideHover, true);
+
+overlay.addEventListener('pointerdown', async (e) => {
+  const tool = B.tool;
+  if (!['edittext', 'text', 'typewriter'].includes(tool)) {
+    if (editor) commitEditor(true);
+    return;
+  }
+  if (!B.pages.length) return;
+  e.stopPropagation();
+  e.preventDefault();
+  const rect = overlay.getBoundingClientRect();
+  const vx = e.clientX - rect.left, vy = e.clientY - rect.top;
+  const [px, py] = B.viewToPdf(vx, vy);
+  if (tool === 'edittext') {
+    await ensureBlocks();
+    const block = blockAt(px, py);
+    if (block) openEditor(block, { cover: true, clientX: e.clientX, clientY: e.clientY });
+    else B.status('這裡沒有文字區塊；要用「文字框」工具在空白處新增文字');
+    return;
+  }
+  // 新增文字：拖曳決定寬度，放開後原地打字
+  textDrag = { vx, vy, px, py, tool };
+}, true);
+overlay.addEventListener('pointerup', (e) => {
+  if (!textDrag) return;
+  e.stopPropagation();
+  const rect = overlay.getBoundingClientRect();
+  const vx2 = e.clientX - rect.left;
+  const dragW = Math.abs(vx2 - textDrag.vx);
+  const size = parseInt($('#opt-size').value, 10) || 16;
+  const widthPt = dragW > 30 ? dragW / B.scale : 320;
+  const block = {
+    x: textDrag.px, y: textDrag.py - size * 1.4, w: widthPt, h: size * 1.4,
+    text: '', fontSize: size, lineHeight: 1.3
+  };
+  textDrag = null;
+  openEditor(block, { cover: false });
+}, true);
+
+// 換頁/換工具時清快取與結束編輯
+document.addEventListener('click', (e) => {
+  const toolBtn = e.target.closest('[data-tool]');
+  if (toolBtn) {
+    if (editor && toolBtn.dataset.tool !== 'edittext') commitEditor(true);
+    if (toolBtn.dataset.tool === 'edittext') {
+      blocksPage = -1;
+      ensureBlocks().then(() => {
+        B.status('編輯文字：滑鼠移到文字上會框出區塊，點一下直接原地修改');
+      });
+    } else hideHover();
+  }
+  if (e.target.closest('[data-act="prev"], [data-act="next"]')) {
+    commitEditor(true);
+    blocksPage = -1;
+    hideHover();
+  }
+}, true);
+document.addEventListener('pointerdown', (e) => {
+  if (editor && !editor.wrap.contains(e.target) && !editor.toolbar.contains(e.target)) {
+    commitEditor(true);
+  }
+}, true);
+
+window.TextEdit = { ensureBlocks, blockAt, openEditor, commitEditor,
+  get blocks() { return blocks; } };

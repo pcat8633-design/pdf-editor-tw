@@ -1,0 +1,99 @@
+# 引擎架構（v5）：Electron 介面 + 逐步 Rust 核心
+
+wang 決策（2026-12-23）：介面不動（Electron UI 保留），底層引擎逐步換
+Rust 核心模組，不整支重寫 C++/Rust。
+
+## 現況（誠實標記）
+
+- **目前 v5 深水區功能由 JS 實作，尚未換 Rust**：文字內容真改寫
+  （`src/content-rewrite.js`）、圖片底層替換（`src/export-core.js`
+  trueRewritePage）、條碼/QR（`src/barcode.js`，QR 用 MIT 授權
+  qrcode-generator）。行為已由 `test/v5-test.js` 存檔重開驗證。
+- **卡點**：目前開發環境沒有 Rust 工具鏈（無 rustc/cargo/rustup，
+  無 mingw 交叉編譯器），無法在此編譯並驗證 Windows sidecar exe；
+  即使交叉編譯出 PE 檔，也無法在 Linux 環境實測 Windows 執行行為。
+  硬塞未驗證的原生模組進交付 ZIP 風險高於收益，故 v5 先 JS 實作、
+  預留介面，不假裝已換。
+- **介面已預留**：`src/engine.js` 為引擎抽象層，export-core 與
+  renderer 只呼叫 `Engine.rewriteContent / encodeBarcode /
+  parseVectorShapes`。Rust sidecar 協定（stdin/stdout JSON）定義在
+  engine.js 檔頭註解。
+
+## Rust 選型評估（下一期施工依據）
+
+| 選項 | 做法 | 打包 | 授權 | 風險 |
+|---|---|---|---|---|
+| sidecar exe（建議） | Rust + lopdf 編成單一 exe，Electron 以 child_process 呼叫，JSON 傳輸 | 放進 portable ZIP，離線可用，約 +2–5 MB | lopdf MIT | 需 Windows 實機驗證；大文件傳輸用暫存檔路徑而非 stdin 塞整份 PDF |
+| 原生模組 napi-rs | .node 模組載入 Electron | 需對 Electron ABI 編譯，版本綁定 | MIT | Electron 升級即重編，交叉編譯複雜 |
+| WASM | Rust 編 wasm 在 renderer 跑 | 免原生檔，跨平台 | MIT | 效能與記憶體上限，大手冊（200MB 級）吃力 |
+
+建議路線：sidecar exe（lopdf 做內容串流解析/改寫、圖片 XObject 替換、
+向量路徑解析），JS 保留介面、列印對話框、表單、註解等。
+施工前置：安裝 Rust 工具鏈 + x86_64-pc-windows-gnu/msvc target，
+並在 wang 的 Windows 電腦或 CI 上實測 sidecar 啟動與大檔處理。
+
+## 功能分工表
+
+| 功能 | 目前 | 目標 |
+|---|---|---|
+| 文字真改寫/搜尋真取代 | JS（content-rewrite） | Rust sidecar（lopdf） |
+| 圖片底層替換 | JS（export-core） | Rust sidecar |
+| 向量形狀解析 | 未實作（v8） | Rust sidecar 優先 |
+| 條碼/QR | JS（barcode.js） | 維持 JS（已夠快）或併入 Rust |
+| 列印對話框/介面/表單/註解/OCR 串接 | JS | 維持 JS |
+
+## 效能/正確性實測（JS 現況）
+
+見修復清單 v5 段：233 頁 X10 手冊全頁匯出計時與編輯頁舊字消失驗證
+（test/perf-manual-test.js，手動執行，不進 CI 套件以免拖慢）。
+
+## v6 Rust 工具鏈實測（2026-12-23）
+
+- 工具鏈裝在 `rust-core/toolchain/`（無 sudo）：rustup minimal →
+  rustc/cargo 1.100.1 stable；target `x86_64-pc-windows-gnu`。
+- 系統無 mingw/wine；改下載 llvm-mingw 20261215 ucrt tarball 解壓到
+  toolchain/，缺 libgcc/libgcc_eh 以空 libgcc.a + libunwind.a 複本補齊。
+- sidecar `rust-core/`（無外部 crate，離線可建）：op = ping /
+  encodeBarcode（code128、ean13；qr 明確回 error 維持 JS）/
+  countOperators。協定 stdin/stdout 一行一 JSON。
+- 驗證：cargo test --release 5/5；Linux binary 實跑三個 op 正常，
+  EAN-13 與 JS 逐位相同；Code128 對照發現 JS 版 Stop 尾端多 '11'
+  （已修 JS，現逐位一致）。Windows exe：PE32+ console x86-64，
+  948,736 bytes，import 僅 KERNEL32/WS2_32/ntdll/USERENV/
+  api-ms-win-crt-*/bcryptprimitives，無 libgcc/libwinpthread 相依。
+- 未驗證：本機無 wine，exe 未實際執行。整合方式因此設計為
+  「優先 Rust、失敗自動 fallback JS」：main.js 以 IPC `rust-engine`
+  spawn `resources/rust-core.exe`（extraResources 打包），
+  Engine.encodeBarcodeAsync 用於條碼加入流程，狀態列顯示引擎；
+  sidecar 啟動失敗/逾時（3 秒）/回傳異常一律回 null 走 JS。
+  待 wang 的 Windows 電腦確認狀態列顯示「Rust 核心」後，
+  再把 rewriteContent 等深水區逐步搬入（lopdf）。
+
+## v7 Rust 第二步（2026-12-23）
+
+- sidecar 新增 op `parseVectorShapes`：內容串流路徑解析
+  （m/l/c/v/y/h/re、繪製 S/f/B 等、CTM q/Q/cm、描邊/填色/線寬），
+  回傳 shapes[{bbox,points,closed,stroke,fill,lineWidth,paint}]。
+- JS fallback 同規格實作於 `src/engine.js` parseVectorShapesJs；
+  `Engine.parseVectorShapesAsync` 優先 Rust、失敗 fallback JS。
+  內容窗格以此列出原有向量形狀並可轉形狀註解編輯；
+  底層向量改寫仍未做（v8）。
+- 驗證：cargo test --release 6/6（含向量解析新測試）；Linux binary
+  實跑 parseVectorShapes 輸出正確；Windows PE32+ x86-64 建置成功
+  （963,584 bytes）並複製到 rust-core/dist/ 打包。
+- 未驗證：exe 未在真實 Windows 執行（本機無 wine）；整合維持
+  「優先 Rust、失敗自動 fallback JS」。
+
+## v8 Rust 第三步（2026-12-23）
+
+- sidecar 新增 op `rewriteVectorShapes`：內容串流向量路徑改寫
+  （刪除/改色/填色/線寬/移動，曲線控制點保留），與 JS
+  `src/v8-core.js` rewriteVectorShapes 同規格（JS 另支援改端點）。
+- `Engine.rewriteVectorShapesAsync` 優先 Rust、失敗 fallback JS；
+  偏好「進階」可關閉優先 Rust。匯出同步路徑（buildPdf）仍用 JS
+  改寫（已存檔重開驗證），Rust 路徑供非同步呼叫。
+- 驗證：cargo test --release 7/7（含改寫新測試）；Linux binary
+  實跑 rewriteVectorShapes 輸出正確；Windows PE32+ x86-64 建置成功
+  （1,006,080 bytes）並複製到 rust-core/dist/ 打包。
+- 未驗證：exe 未在真實 Windows 執行（本機無 wine）；整合維持
+  「優先 Rust、失敗自動 fallback JS」，sidecar 失敗不影響功能。

@@ -1,0 +1,346 @@
+const { app, BrowserWindow, dialog, ipcMain, shell, clipboard, nativeImage } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+let win = null;
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1500, height: 950, minWidth: 1024, minHeight: 640,
+    title: '繁中 PDF 編輯器 v8',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+}
+/* v3 命令列：--merge/--watermark/--pagenumbers/--rotate/--macro/--convert 直接執行後結束；
+   --open 檔案 --page N 則開啟視窗並跳頁；直接傳入 .pdf 路徑（檔案關聯/傳送到）也會開啟 */
+let pendingOpen = null;
+const cliArgs = process.argv.slice(app.isPackaged ? 1 : 2);
+const cliCommands = ['--merge', '--watermark', '--pagenumbers', '--rotate', '--macro', '--convert', '--help'];
+if (cliArgs.some(a => cliCommands.includes(a))) {
+  app.whenReady().then(async () => {
+    let code = 1;
+    try { code = await require('./cli.js').runCli(cliArgs, { log: m => console.log(m) }); }
+    catch (e) { console.error('命令列執行失敗：' + e.message); }
+    app.exit(code);
+  });
+} else {
+  const openIdx = cliArgs.indexOf('--open');
+  const pageIdx = cliArgs.indexOf('--page');
+  const pdfArg = cliArgs.find(a => /\.pdf$/i.test(a));
+  const target = openIdx >= 0 ? cliArgs[openIdx + 1] : pdfArg;
+  if (target && fs.existsSync(target)) {
+    pendingOpen = { path: target, page: pageIdx >= 0 ? parseInt(cliArgs[pageIdx + 1], 10) || 1 : 1 };
+  }
+  app.whenReady().then(createWindow);
+}
+app.on('window-all-closed', () => app.quit());
+app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+
+function readFiles(paths) {
+  return paths.map(p => ({ name: path.basename(p), path: p, bytes: new Uint8Array(fs.readFileSync(p)) }));
+}
+ipcMain.handle('open-pdf', async (_e, multi) => {
+  const r = await dialog.showOpenDialog(win, {
+    title: '開啟 PDF', properties: multi ? ['openFile', 'multiSelections'] : ['openFile'],
+    filters: [{ name: 'PDF 檔案', extensions: ['pdf'] }]
+  });
+  return r.canceled ? [] : readFiles(r.filePaths);
+});
+ipcMain.handle('open-files', async (_e, opts) => {
+  opts = opts || {};
+  const r = await dialog.showOpenDialog(win, {
+    title: opts.title || '開啟檔案',
+    properties: opts.multi ? ['openFile', 'multiSelections'] : ['openFile'],
+    filters: opts.filters || [{ name: '所有檔案', extensions: ['*'] }]
+  });
+  return r.canceled ? [] : readFiles(r.filePaths);
+});
+ipcMain.handle('read-file-path', async (_e, p) => {
+  if (!fs.existsSync(p)) return null;
+  return { name: path.basename(p), path: p, bytes: new Uint8Array(fs.readFileSync(p)) };
+});
+ipcMain.handle('open-image', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: '插入圖片', properties: ['openFile'],
+    filters: [{ name: '圖片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'] }]
+  });
+  if (r.canceled) return null;
+  const p = r.filePaths[0];
+  const ext = path.extname(p).toLowerCase().replace('.', '');
+  const mime = ext === 'jpg' ? 'image/jpeg' : 'image/' + ext;
+  return { name: path.basename(p), path: p, dataUrl: 'data:' + mime + ';base64,' + fs.readFileSync(p).toString('base64') };
+});
+async function saveDialog(bytes, defaultName, ext) {
+  const r = await dialog.showSaveDialog(win, {
+    title: '另存新檔', defaultPath: defaultName || '文件.pdf',
+    filters: [{ name: ext.toUpperCase() + ' 檔案', extensions: [ext] }, { name: '所有檔案', extensions: ['*'] }]
+  });
+  if (r.canceled) return null;
+  fs.writeFileSync(r.filePath, Buffer.from(bytes));
+  return r.filePath;
+}
+ipcMain.handle('save-pdf', async (_e, bytes, defaultName) => saveDialog(bytes, defaultName, 'pdf'));
+ipcMain.handle('save-file', async (_e, bytes, defaultName) => {
+  const ext = (String(defaultName || '').split('.').pop() || 'bin').toLowerCase();
+  return saveDialog(bytes, defaultName, ext);
+});
+/* v8 原地覆寫儲存：先備份 .bak，再寫暫存檔後 rename 原子取代。
+   只允許覆寫既有 .pdf 路徑；失敗時原檔不動。 */
+ipcMain.handle('save-overwrite', async (_e, filePath, bytes, makeBackup) => {
+  if (!filePath || !/\.pdf$/i.test(filePath)) throw new Error('原地覆寫只支援既有 PDF 路徑');
+  if (!fs.existsSync(filePath)) throw new Error('原檔案不存在：' + filePath);
+  const backup = makeBackup === false ? null : filePath + '.bak';
+  if (backup) fs.copyFileSync(filePath, backup);
+  const tmp = filePath + '.tmp-' + Date.now();
+  try {
+    fs.writeFileSync(tmp, Buffer.from(bytes));
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (e) { /* ignore */ }
+    throw err;
+  }
+  return { path: filePath, backup };
+});
+ipcMain.handle('choose-folder', async (_e, title) => {
+  const r = await dialog.showOpenDialog(win, { title: title || '選擇資料夾', properties: ['openDirectory', 'createDirectory'] });
+  return r.canceled ? null : r.filePaths[0];
+});
+ipcMain.handle('save-to-folder', async (_e, folder, files) => {
+  const saved = [];
+  for (const f of files) {
+    const safe = String(f.name).replace(/[\\/:*?"<>|]/g, '_');
+    const p = path.join(folder, safe);
+    fs.writeFileSync(p, Buffer.from(f.bytes));
+    saved.push(p);
+  }
+  return saved;
+});
+ipcMain.handle('print-pdf', async (_e, bytes) => {
+  const tmp = path.join(os.tmpdir(), 'pdf-editor-tw-print-' + Date.now() + '.pdf');
+  fs.writeFileSync(tmp, Buffer.from(bytes));
+  const err = await shell.openPath(tmp);
+  return err || tmp;
+});
+/* 寄送 Email：把目前文件寫成暫存附件檔，開啟系統預設郵件程式（mailto
+   帶收件者/主旨/內文），並在檔案總管顯示附件檔供拖入郵件。
+   限制：mailto 無法自動夾帶附件（需 MAPI/Outlook COM），故以顯示檔案替代。 */
+ipcMain.handle('email-document', async (_e, opts) => {
+  opts = opts || {};
+  const safe = String(opts.name || '文件.pdf').replace(/[\\/:*?"<>|]/g, '_');
+  const dir = path.join(os.tmpdir(), 'pdf-editor-tw-email');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, safe.endsWith('.pdf') ? safe : safe + '.pdf');
+  fs.writeFileSync(file, Buffer.from(opts.bytes || []));
+  if (opts.mailto) await shell.openExternal(String(opts.mailto));
+  shell.showItemInFolder(file);
+  return file;
+});
+ipcMain.handle('read-font', async () =>
+  new Uint8Array(fs.readFileSync(path.join(__dirname, '..', 'assets', 'NotoSansTC-Regular.otf'))));
+ipcMain.handle('open-external', async (_e, url) => { await shell.openExternal(url); return true; });
+ipcMain.handle('clipboard-write-text', async (_e, text) => { clipboard.writeText(String(text || '')); return true; });
+ipcMain.handle('clipboard-write-image', async (_e, dataUrl) => {
+  clipboard.writeImage(nativeImage.createFromDataURL(dataUrl));
+  return true;
+});
+function storePath() { return path.join(app.getPath('userData'), 'pdf-editor-tw-store.json'); }
+function readStore() {
+  try { return JSON.parse(fs.readFileSync(storePath(), 'utf8')); } catch (e) { return {}; }
+}
+ipcMain.handle('store-get', async () => readStore());
+ipcMain.handle('store-set', async (_e, data) => {
+  const merged = Object.assign({}, readStore(), data);
+  fs.writeFileSync(storePath(), JSON.stringify(merged, null, 2));
+  return merged;
+});
+ipcMain.handle('url-to-pdf', async (_e, url) => {
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+  try {
+    await w.loadURL(url);
+    await new Promise(r => setTimeout(r, 1200));
+    return new Uint8Array(await w.webContents.printToPDF({ printBackground: true, pageSize: 'A4' }));
+  } finally { w.destroy(); }
+});
+ipcMain.handle('html-to-pdf', async (_e, html) => {
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+  try {
+    await w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    return new Uint8Array(await w.webContents.printToPDF({ printBackground: true, pageSize: 'A4' }));
+  } finally { w.destroy(); }
+});
+let ocrWorker = null, ocrCancelled = false;
+ipcMain.handle('ocr-start', async () => {
+  ocrCancelled = false;
+  if (!ocrWorker) {
+    const ocr = require('./ocr.js');
+    ocrWorker = await ocr.createOcrWorker(progress => {
+      if (win && !win.isDestroyed()) win.webContents.send('ocr-progress', progress);
+    }, app.getPath('userData'));
+  }
+  return true;
+});
+ipcMain.handle('ocr-recognize', async (_e, dataUrl) => {
+  if (ocrCancelled) throw new Error('已取消');
+  if (!ocrWorker) throw new Error('OCR 尚未啟動');
+  return require('./ocr.js').recognize(ocrWorker, dataUrl);
+});
+ipcMain.handle('ocr-cancel', async () => {
+  ocrCancelled = true;
+  if (ocrWorker) { try { await ocrWorker.terminate(); } catch (e) { /* ignore */ } ocrWorker = null; }
+  return true;
+});
+ipcMain.handle('encrypt-pdf', async (_e, bytes, opts) =>
+  require('./protect.js').encryptPdf(new Uint8Array(bytes), opts));
+ipcMain.handle('sign-pdf', async (_e, bytes, opts) =>
+  require('./protect.js').signPdfBytes(new Uint8Array(bytes), opts));
+
+/* ---------- v3 主程序功能 ---------- */
+ipcMain.handle('pending-open', async () => {
+  if (!pendingOpen) return null;
+  const f = readFiles([pendingOpen.path])[0];
+  return { name: f.name, path: f.path, bytes: f.bytes, page: pendingOpen.page };
+});
+/* v6 Rust 核心 sidecar：stdin/stdout JSON 一行一請求；任何失敗回 null，
+   renderer 端 Engine 自動 fallback JS，不影響功能。 */
+let rustProc = null, rustQueue = [], rustBuf = '';
+function rustExePath() {
+  const cands = app.isPackaged
+    ? [path.join(process.resourcesPath, 'rust-core.exe')]
+    : [path.join(__dirname, '..', 'rust-core', 'dist', 'pdf-editor-rust-core.exe'),
+       path.join(__dirname, '..', 'rust-core', 'target', 'release', 'pdf-editor-rust-core')];
+  return cands.find(c => fs.existsSync(c)) || null;
+}
+function rustRequest(req) {
+  return new Promise(resolve => {
+    const exe = rustExePath();
+    if (!exe) return resolve(null);
+    try {
+      if (!rustProc) {
+        rustProc = require('child_process').spawn(exe, [], { windowsHide: true });
+        rustProc.stdout.on('data', d => {
+          rustBuf += d.toString('utf8');
+          let i;
+          while ((i = rustBuf.indexOf('\n')) >= 0) {
+            const line = rustBuf.slice(0, i); rustBuf = rustBuf.slice(i + 1);
+            const cb = rustQueue.shift();
+            if (cb) { try { cb(JSON.parse(line)); } catch (e) { cb(null); } }
+          }
+        });
+        rustProc.on('error', () => { rustProc = null; rustQueue.splice(0).forEach(cb => cb(null)); });
+        rustProc.on('exit', () => { rustProc = null; rustQueue.splice(0).forEach(cb => cb(null)); });
+      }
+      const timer = setTimeout(() => resolve(null), 3000);
+      rustQueue.push(v => { clearTimeout(timer); resolve(v); });
+      rustProc.stdin.write(JSON.stringify(req) + '\n');
+    } catch (e) { resolve(null); }
+  });
+}
+ipcMain.handle('rust-engine', async (_e, req) => rustRequest(req || { op: 'ping' }));
+ipcMain.handle('app-version', async () => app.getVersion());
+ipcMain.handle('read-icc', async () =>
+  new Uint8Array(fs.readFileSync(path.join(__dirname, '..', 'assets', 'sRGB.icc'))));
+ipcMain.handle('check-update', async (_e, url) => {
+  // 僅在使用者按「檢查更新」時連網，讀取使用者自訂的 JSON 網址
+  const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+  if (!res.ok) throw new Error('更新伺服器回應 ' + res.status);
+  return res.json();
+});
+ipcMain.handle('clipboard-read', async () => {
+  const img = clipboard.readImage();
+  return {
+    hasImage: !img.isEmpty(),
+    imageDataUrl: img.isEmpty() ? null : img.toDataURL(),
+    text: clipboard.readText() || ''
+  };
+});
+async function htmlToPdfBytes(html) {
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+  try {
+    await w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    await new Promise(r => setTimeout(r, 300));
+    return new Uint8Array(await w.webContents.printToPDF({ printBackground: true, pageSize: 'A4' }));
+  } finally { w.destroy(); }
+}
+ipcMain.handle('office-to-pdf', async (_e, name, bytes) => {
+  const office = require('./office.js');
+  const { html, title } = await office.officeFileToHtml(name, Buffer.from(bytes));
+  return { bytes: await htmlToPdfBytes(html), title: title || name.replace(/\.[^.]+$/, '') };
+});
+ipcMain.handle('scanner-list', async () => require('./scanner.js').listScanners());
+ipcMain.handle('scanner-scan', async (_e, opts) => {
+  const r = await require('./scanner.js').scanPage(opts || {});
+  return { name: path.basename(r.path), bytes: new Uint8Array(r.bytes) };
+});
+ipcMain.handle('verify-signatures', async (_e, bytes) =>
+  require('./protect3.js').verifySignatures(new Uint8Array(bytes)));
+ipcMain.handle('tsa-request', async (_e, url, hashHex) => {
+  const r = await require('./protect3.js').requestTimestamp(url, hashHex);
+  return { status: r.status, granted: r.granted, genTime: r.genTime,
+    tokenBytes: r.tokenBytes ? new Uint8Array(r.tokenBytes) : null };
+});
+ipcMain.handle('open-app-folder', async () => {
+  const dir = app.isPackaged ? path.dirname(app.getPath('exe')) : path.join(__dirname, '..');
+  await shell.openPath(dir);
+  return dir;
+});
+
+/* 監看資料夾：放入圖片/文字/Office 檔自動轉 PDF 到「已轉換」子資料夾 */
+let watchState = null;
+async function convertDroppedFile(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  const base = path.basename(filePath, ext);
+  const outDir = path.join(path.dirname(filePath), '已轉換');
+  fs.mkdirSync(outDir, { recursive: true });
+  const outPath = path.join(outDir, base + '.pdf');
+  const data = fs.readFileSync(filePath);
+  if (['.png', '.jpg', '.jpeg'].includes(ext)) {
+    const { PDFDocument } = require('@cantoo/pdf-lib');
+    const doc = await PDFDocument.create();
+    const img = ext === '.png' ? await doc.embedPng(data) : await doc.embedJpg(data);
+    const w = 595, h = Math.min(1684, Math.round(595 * img.height / img.width));
+    const page = doc.addPage([w, h]);
+    page.drawImage(img, { x: 0, y: 0, width: w, height: h });
+    fs.writeFileSync(outPath, await doc.save());
+  } else if (['.docx', '.xlsx', '.csv', '.pptx', '.md', '.txt'].includes(ext)) {
+    const office = require('./office.js');
+    const { html } = await office.officeFileToHtml(path.basename(filePath), data);
+    fs.writeFileSync(outPath, await htmlToPdfBytes(html));
+  } else {
+    return null;
+  }
+  return outPath;
+}
+ipcMain.handle('watch-folder-start', async (_e, folder) => {
+  if (watchState) { watchState.watcher.close(); watchState = null; }
+  const seen = new Set();
+  const watcher = fs.watch(folder, async (_event, filename) => {
+    if (!filename || seen.has(filename)) return;
+    const fp = path.join(folder, filename);
+    if (!fs.existsSync(fp) || fs.statSync(fp).isDirectory()) return;
+    seen.add(filename);
+    setTimeout(async () => {
+      try {
+        const out = await convertDroppedFile(fp);
+        if (out && win && !win.isDestroyed()) {
+          win.webContents.send('watch-converted', { input: fp, output: out });
+        }
+      } catch (err) {
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('watch-converted', { input: fp, error: err.message });
+        }
+      } finally { seen.delete(filename); }
+    }, 800);
+  });
+  watchState = { watcher, folder };
+  return folder;
+});
+ipcMain.handle('watch-folder-stop', async () => {
+  if (watchState) { watchState.watcher.close(); watchState = null; }
+  return true;
+});

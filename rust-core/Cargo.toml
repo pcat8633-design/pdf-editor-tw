@@ -1,0 +1,16 @@
+[package]
+name = "pdf-editor-rust-core"
+version = "0.2.0"
+edition = "2021"
+
+# Sidecar for the PDF editor (see ../ENGINE.md, ../src/engine.js).
+# No external crates on purpose: builds offline, nothing to audit/vendor.
+[dependencies]
+
+[[bin]]
+name = "pdf-editor-rust-core"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+strip = true

@@ -1,0 +1,146 @@
+{
+  "name": "pdf-editor-tw",
+  "version": "9.0.0",
+  "description": "繁中 PDF 編輯器 v9（離線 Windows 桌面版，校對/自由螢光/混色/Email/ICC/快捷鍵/順序標籤3D拼字窗格）",
+  "main": "src/main.js",
+  "author": "wang and PDF Editor TW contributors",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win zip --x64",
+    "test": "node test/export-test.js && node test/v2-test.js && node test/v3-test.js && node test/protect3-test.js && node test/office-cli-test.js && node test/qa-regression-test.js && node test/v5-test.js && node test/v6-test.js && node test/v7-test.js && node test/v8-test.js && node test/v9-test.js",
+    "test:ui": "electron --no-sandbox test/ui-zoom-selection-test.js",
+    "test:ui:core": "electron --no-sandbox test/ui-core-edit-test.js",
+    "test:ui:shell": "electron --no-sandbox test/ui-shell-test.js",
+    "test:ui:v6": "electron --no-sandbox test/ui-v6-test.js",
+    "test:ui:v7": "electron --no-sandbox test/ui-v7-test.js",
+    "test:ui:v8": "electron --no-sandbox test/ui-v8-test.js",
+    "test:ui:v9": "electron --no-sandbox test/ui-v9-test.js",
+    "test:ui:zoom-roundtrip": "xvfb-run -a npx electron --no-sandbox test/ui-zoom-roundtrip-test.js"
+  },
+  "dependencies": {
+    "@cantoo/fontkit": "^2.0.12",
+    "@cantoo/pdf-lib": "^2.11.1",
+    "@pdf-lib/fontkit": "^1.1.1",
+    "@signpdf/placeholder-pdf-lib": "^4.1.0",
+    "@signpdf/signer-p12": "^4.1.0",
+    "@signpdf/signpdf": "^4.1.0",
+    "@tesseract.js-data/chi_tra": "^1.0.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "jszip": "^3.10.1",
+    "mammoth": "^1.8.0",
+    "node-forge": "^1.4.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "4.2.67",
+    "qrcode-generator": "^2.0.4",
+    "tesseract.js": "^7.0.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "electron": "^31.7.0",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "tw.pdfeditor.app",
+    "productName": "PDF-Editor-TW",
+    "asar": false,
+    "files": [
+      "src/**",
+      "assets/**",
+      "package.json",
+      "node_modules/pdf-lib/cjs/**",
+      "node_modules/pdf-lib/package.json",
+      "node_modules/@cantoo/pdf-lib/dist/pdf-lib.min.js",
+      "node_modules/@cantoo/pdf-lib/cjs/**",
+      "node_modules/@cantoo/pdf-lib/package.json",
+      "node_modules/@cantoo/pdf-lib/node_modules/**",
+      "node_modules/@cantoo/fontkit/dist/fontkit.umd.min.js",
+      "node_modules/@cantoo/fontkit/dist/main.cjs",
+      "node_modules/@cantoo/fontkit/dist/unicode-properties/**",
+      "node_modules/@cantoo/fontkit/dist/unicode-trie/**",
+      "node_modules/@cantoo/fontkit/package.json",
+      "node_modules/pdfjs-dist/build/**",
+      "node_modules/pdfjs-dist/legacy/build/**",
+      "node_modules/pdfjs-dist/cmaps/**",
+      "node_modules/pdfjs-dist/standard_fonts/**",
+      "node_modules/jszip/dist/jszip.min.js",
+      "node_modules/jszip/package.json",
+      "node_modules/tesseract.js/src/**",
+      "node_modules/tesseract.js/package.json",
+      "node_modules/tesseract.js-core/*.js",
+      "node_modules/tesseract.js-core/*.wasm",
+      "node_modules/tesseract.js-core/package.json",
+      "node_modules/tesseract.js-core/index.js",
+      "node_modules/@tesseract.js-data/chi_tra/index.js",
+      "node_modules/@tesseract.js-data/chi_tra/package.json",
+      "node_modules/@tesseract.js-data/chi_tra/4.0.0/**",
+      "node_modules/@tesseract.js-data/eng/index.js",
+      "node_modules/@tesseract.js-data/eng/package.json",
+      "node_modules/@tesseract.js-data/eng/4.0.0/**",
+      "node_modules/bmp-js/**",
+      "node_modules/idb-keyval/**",
+      "node_modules/is-url/**",
+      "node_modules/node-fetch/**",
+      "node_modules/regenerator-runtime/**",
+      "node_modules/wasm-feature-detect/**",
+      "node_modules/zlibjs/**",
+      "node_modules/@signpdf/**",
+      "node_modules/node-forge/lib/**",
+      "node_modules/node-forge/package.json",
+      "node_modules/tslib/**",
+      "node_modules/culori/**",
+      "node_modules/fflate/**",
+      "node_modules/html-entities/**",
+      "node_modules/brotli/**",
+      "node_modules/dfa/**",
+      "node_modules/restructure/**",
+      "node_modules/mammoth/**",
+      "node_modules/xlsx/**",
+      "node_modules/underscore/**",
+      "node_modules/bluebird/**",
+      "node_modules/lop/**",
+      "node_modules/option/**",
+      "node_modules/codepage/**",
+      "node_modules/cfb/**",
+      "node_modules/ssf/**",
+      "node_modules/wmf/**",
+      "node_modules/word/**",
+      "node_modules/crc-32/**",
+      "node_modules/frac/**",
+      "node_modules/adm-zip/**",
+      "!**/*.map",
+      "node_modules/qrcode-generator/dist/qrcode.js",
+      "node_modules/qrcode-generator/package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signAndEditExecutable": false
+    },
+    "directories": {
+      "output": "dist"
+    },
+    "electronLanguages": [
+      "zh-TW",
+      "en-US"
+    ],
+    "extraFiles": [
+      {
+        "from": "scripts",
+        "to": "scripts"
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "rust-core/dist/pdf-editor-rust-core.exe",
+        "to": "rust-core.exe"
+      }
+    ]
+  }
+}
