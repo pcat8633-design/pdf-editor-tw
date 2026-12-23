@@ -151,6 +151,51 @@ app.whenReady().then(async () => {
       `!document.querySelector('#modal-back').hidden && !!document.querySelector('.v8-prefs-cats')`));
     const catCount = await ev(`document.querySelectorAll('[data-cat]').length`);
     check('偏好 37 類別樹（含 AI）', catCount === 37, String(catCount));
+    /* #51：1280x720 對話框放大、AI 欄位完整顯示 */
+    win.setSize(1280, 720); await sleep(500);
+    await clickSel('[data-cat="ai"]');
+    const prefLayout = await ev(`(() => {
+      const modal = document.querySelector('#modal').getBoundingClientRect();
+      const main = document.querySelector('.v8-prefs-main');
+      const model = document.querySelector('#pref-llmLlamaModel');
+      model.value = 'gemma-4-E2B-it-Q3_K_M.gguf';
+      const label = model.closest('.row').querySelector('label').getBoundingClientRect();
+      const input = model.getBoundingClientRect();
+      return { modalW: modal.width, modalH: modal.height,
+        vw: window.innerWidth, vh: window.innerHeight,
+        labelW: label.width, inputW: input.width,
+        mainScrollW: main.scrollWidth, mainClientW: main.clientWidth };
+    })()`);
+    check('偏好對話框放大至 min(1100,92vw)x88vh 內',
+      prefLayout.modalW >= Math.min(1100, prefLayout.vw * 0.92) - 2 &&
+      prefLayout.modalH <= prefLayout.vh * 0.88 + 2,
+      JSON.stringify(prefLayout));
+    check('偏好 AI 標籤不擠壓、模型名輸入框完整寬',
+      prefLayout.labelW >= 200 && prefLayout.inputW >= 380 &&
+      prefLayout.mainScrollW <= prefLayout.mainClientW + 1,
+      JSON.stringify(prefLayout));
+    if (process.env.PREFS_SCREENSHOT === '1') {
+      const img = await win.webContents.capturePage();
+      fs.writeFileSync('/tmp/prefs-1280x720.png', img.toPNG());
+      console.log('prefs screenshot saved /tmp/prefs-1280x720.png');
+    }
+    /* #51：小視窗仍在畫面內且內容可捲動 */
+    win.setSize(800, 600); await sleep(500);
+    const prefSmall = await ev(`(() => {
+      const modal = document.querySelector('#modal').getBoundingClientRect();
+      const main = document.querySelector('.v8-prefs-main');
+      const cats = document.querySelector('.v8-prefs-cats');
+      return { modalW: modal.width, modalH: modal.height,
+        vw: window.innerWidth, vh: window.innerHeight,
+        mainScrollable: main.scrollHeight > main.clientHeight,
+        catsScrollable: cats.scrollHeight > cats.clientHeight };
+    })()`);
+    check('偏好小視窗不超出畫面且可捲動',
+      prefSmall.modalW <= prefSmall.vw && prefSmall.modalH <= prefSmall.vh &&
+      prefSmall.mainScrollable && prefSmall.catsScrollable,
+      JSON.stringify(prefSmall));
+    win.setSize(1500, 950); await sleep(500);
+    await clickSel('[data-cat="general"]');
     await clickSel('#pref-author');
     await typeText('wang');
     await clickSel('[data-cat="editing"]');
