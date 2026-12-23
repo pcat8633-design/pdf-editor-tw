@@ -259,13 +259,16 @@ async function outlineToBookmarks(src) {
   const out = [];
   const walk = async (items, depth) => {
     for (const item of items) {
-      let page = 0;
+      let page = 0, y = null;
       try {
         let dest = item.dest;
         if (typeof dest === 'string') dest = await src.doc.getDestination(dest);
-        if (dest) page = await src.doc.getPageIndex(dest[0]);
+        if (dest) {
+          page = await src.doc.getPageIndex(dest[0]);
+          if (dest[1] && dest[1].name === 'XYZ' && typeof dest[3] === 'number') y = dest[3];
+        }
       } catch (e) { /* ignore */ }
-      out.push({ title: item.title, page, depth });
+      out.push(y != null ? { title: item.title, page, depth, y } : { title: item.title, page, depth });
       if (item.items && item.items.length) await walk(item.items, depth + 1);
     }
   };
@@ -1324,7 +1327,15 @@ function renderOutline() {
     });
     div.appendChild(toggle);
     div.appendChild(document.createTextNode(bm.title + '　（第 ' + (bm.page + 1) + ' 頁）' + (bm.actionUrl ? ' 🔗' : '')));
-    div.addEventListener('click', () => { selectedBookmark = i; renderOutline(); goPage(bm.page); });
+    div.addEventListener('click', async () => {
+      selectedBookmark = i; renderOutline();
+      await goPage(bm.page);
+      if (bm.y != null && viewMode === 'single') {
+        const wrap = $('#viewer-wrap');
+        const vy = pdfToView(0, bm.y)[1];
+        if (wrap) wrap.scrollTop = Math.max(0, vy - 40);
+      }
+    });
     box.appendChild(div);
   });
 }
@@ -4214,6 +4225,30 @@ Object.assign(actions, {
     renderOutline();
     showSide('outline');
     status('書籤已新增，另存時寫入 PDF 大綱');
+  },
+  // #43 右鍵「加入書籤」：選取文字為標題（截斷 60 字）、指向選取頁與位置；無選取則第 N 頁
+  addBookmarkFromSelection: () => {
+    if (!needDoc()) return;
+    const sel = selection && selection.text && selection.text.trim() ? selection : null;
+    let title, page, y = null;
+    if (sel) {
+      title = sel.text.replace(/\s+/g, ' ').trim();
+      if (title.length > 60) title = title.slice(0, 60) + '…';
+      page = sel.page;
+      if (sel.rects && sel.rects.length) y = sel.rects[0].y + sel.rects[0].h;
+    } else {
+      page = current;
+      title = '第 ' + (page + 1) + ' 頁';
+    }
+    pushHistory();
+    extras.bookmarks = extras.bookmarks || [];
+    const bm = y != null ? { title, page, depth: 0, y } : { title, page, depth: 0 };
+    extras.bookmarks.push(bm);
+    extras.bookmarks.sort((a, b) => (a.page - b.page) || ((b.y || 0) - (a.y || 0)));
+    selectedBookmark = extras.bookmarks.indexOf(bm);
+    renderOutline();
+    showSide('outline');
+    status('書籤已加入：「' + title + '」（第 ' + (page + 1) + ' 頁），另存時寫入 PDF 大綱');
   },
   renameBookmark: async () => {
     const bm = (extras.bookmarks || [])[selectedBookmark];

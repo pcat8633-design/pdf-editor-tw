@@ -92,7 +92,7 @@ function check(name, ok, detail) {
     ],
     formValues: {}, metadata: {}, flattenForms: true,
     bookmarks: [
-      { title: '第一章', page: 0, depth: 0, zoom: 1.5 },
+      { title: '第一章', page: 0, depth: 0, zoom: 1.5, y: 520 },
       { title: '官方網站', page: 1, depth: 0, actionUrl: 'https://example.com' }
     ]
   });
@@ -118,6 +118,11 @@ function check(name, ok, detail) {
   const outline = await doc.getOutline();
   check('大綱可讀回', outline && outline.length === 2 && outline[0].title === '第一章',
     outline && outline.map(o => o.title).join(','));
+  const yVal = destArr.get(3);
+  check('#43 書籤目的地位置 y 寫入', yVal && Math.abs(parseFloat(yVal.toString()) - 520) < 0.01,
+    yVal && yVal.toString());
+  check('#43 大綱 dest 帶 XYZ 位置', !!(outline && outline[0].dest && outline[0].dest[3] === 520),
+    JSON.stringify(outline && outline[0].dest && outline[0].dest.slice(1)));
 
   console.log('\nv6 測試結果：' + pass + '/' + (pass + fail) + ' 通過');
   process.exit(fail ? 1 : 0);
