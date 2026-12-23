@@ -10,6 +10,16 @@
 所有程式碼與圖示皆為原創（見下方免責聲明）。
 
 
+## 截圖
+
+![主介面：開啟文件與縮圖窗格](docs/screenshots/main.png)
+
+![AI 面板：內建 llama.cpp 本機模型總結](docs/screenshots/ai.png)
+
+![註解工具列](docs/screenshots/annotate.png)
+
+![偏好設定：AI / LLM 與模型管理](docs/screenshots/preferences.png)
+
 ## 功能概覽
 
 - **檢視導覽**：多分頁、縮圖/書籤/註解/附件/搜尋/圖層等窗格、連續捲動、雙頁、分割檢視、滑鼠錨點縮放、流動文字選取
@@ -24,7 +34,7 @@
 功能逐項對照與誠實狀態見 [FEATURE_PARITY.md](FEATURE_PARITY.md) 與 [UI_PARITY.md](UI_PARITY.md)；
 使用說明見 [docs/使用說明.txt](docs/使用說明.txt)。
 
-## 對齊現況（v12.1.0）
+## 對齊現況（v12.0.0）
 
 以 188 項功能對照表計（v10 依官方手冊重新稽核修正）：**完成 92、部分完成 81、未完成 6、不做 6、無法等效 3**。
 完成率 49%，完成＋部分 92%；落差在深度與操作習慣，逐項限制寫在對照表內。
@@ -48,10 +58,9 @@ v10 新增：AI 分頁 LLM 總結/翻譯（OpenAI 相容 API＋本機 Ollama 雙
 npm install          # 安裝相依套件
 node scripts/fetch-llama-server.js # 取得內建 llama.cpp（vendor/，repo 不含二進位）
 npm start            # 啟動 Electron 開發版
-node scripts/download-assets.js  # 下載字型與 sRGB ICC（未隨 repo 附帶，測試/執行必要）
-npm test             # Node 核心測試（v12.1 全套 + barcode/issues-core）
+npm test             # Node 核心測試（642 項）
 npm run test:ui      # UI 模擬真實輸入測試（縮放/選字，需 Electron；Linux 加 xvfb-run）
-npm run build:win    # 打包 Windows x64 ZIP（輸出 dist/；需先以 rust-core/build.sh 產生 rust-core/dist/pdf-editor-rust-core.exe）
+npm run build:win    # 打包 Windows x64 ZIP（輸出 dist/）
 ```
 
 UI 測試可選環境變數：`TEST_PDF`（測試用 PDF 路徑）、`MANUAL_PDF`（大型真實文件，選配）、`UI_DPR=1.5`（模擬高 DPI）。
@@ -77,4 +86,4 @@ MIT，見 [LICENSE](LICENSE)。第三方套件授權見 [NOTICE.md](NOTICE.md)�
 介面版面與操作方式的設計，僅為相容性與使用者習慣考量（interoperability）。
 本軟體以「現況」提供，不附任何擔保；重要文件請先備份再編輯。
 
-> 注意：字型（assets/NotoSansTC-Regular.otf，Noto Sans TC，OFL 授權）與 ICC（assets/sRGB.icc，ICC sRGB2014）未隨 repo 附帶，clone 後請先執行 `node scripts/download-assets.js` 下載（ICC 附 SHA-256 驗證）。AI 本機推論已內建 llama.cpp server（v12，issue #18）：發行 zip 隨附官方 b13642（Windows CPU x64，MIT 授權），下載 GGUF 後一鍵啟動，不需另外安裝；但二進位不進 repo，clone 後開發/打包前需先執行 `node scripts/fetch-llama-server.js` 取得到 `vendor/llama.cpp/`（驗 SHA-256，`--check` 只驗證不連網）。注意官方包相依 Microsoft VC++ x64 執行期（未隨附）：多數 Windows 已安裝，若啟動提示缺 DLL，請安裝 Microsoft VC++ 2015-2022 x64 Redistributable，或改用 Ollama。詳見 [RELEASE-v12.md](RELEASE-v12.md)。
+> 注意：字型檔（assets/NotoSansTC-Regular.otf）未隨 repo 附帶，clone 後請先執行 `node scripts/download-assets.js` 下載（Noto Sans TC，OFL 授權）。
