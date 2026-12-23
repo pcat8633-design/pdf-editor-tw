@@ -334,6 +334,21 @@ app.whenReady().then(async () => {
     const menuText = await ev(`(() => { const m = document.querySelector('.ux-menu'); return m ? m.textContent : ''; })()`);
     check('選取文字右鍵選單', menuText.includes('複製選取文字') && menuText.includes('螢光筆'),
       menuText.slice(0, 60));
+    check('#43 右鍵選單有加入書籤', menuText.includes('加入書籤'), menuText.slice(0, 80));
+    const bmPt = await ev(`(() => { const items = [...document.querySelectorAll('.ux-menu > div')];
+      const it = items.find(i => i.textContent.trim() === '加入書籤');
+      if (!it) return null; const r = it.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    if (bmPt) { mouse('mouseDown', bmPt.x, bmPt.y); await sleep(60); mouse('mouseUp', bmPt.x, bmPt.y); }
+    await sleep(500);
+    const bmState = await ev(`(() => { const bms = window.AppBridge.extras.bookmarks || [];
+      const panel = document.querySelector('#side-outline');
+      return { count: bms.length, last: bms[bms.length - 1] || null,
+        panelText: panel ? panel.textContent : '' }; })()`);
+    check('#43 加入書籤以選取文字為標題', bmState.count >= 1 && bmState.last &&
+      bmState.last.title.includes('第二段') && bmState.last.page === 0 &&
+      typeof bmState.last.y === 'number', JSON.stringify(bmState.last));
+    check('#43 書籤面板可見', bmState.panelText.includes('第二段'), bmState.panelText.slice(0, 60));
     await key('Escape');
     await ev(`document.querySelector('#overlay').dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
 
