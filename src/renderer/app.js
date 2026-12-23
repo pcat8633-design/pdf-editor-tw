@@ -228,7 +228,10 @@ async function openDocument(name, bytes, path, newTab) {
     }
     if (path) addRecent(name, path);
     fitWidth();
+    // v12.1：開檔時窗格/捲軸/WebView2 視窗尺寸可能尚未定案，
+    // 版面穩定後再 fit 一次並歸零捲動，避免一打開就裁切。
     requestAnimationFrame(() => requestAnimationFrame(() => { if (fitMode === 'width') fitWidth(); }));
+    setTimeout(() => { if (fitMode === 'width') fitWidth(); }, 160);
     status('已開啟 ' + name + '（' + src.pageCount + ' 頁）');
   } catch (err) {
     console.error(err);
@@ -398,9 +401,11 @@ function secondPageIndex() {
   }
   return -1;
 }
-let secondRenderTask = null;
+let secondRenderTask = null, secondRenderSeq = 0;
 async function renderSecondPage() {
   const myToken = renderToken;
+  const mySeq = ++secondRenderSeq;
+  const scaleUsed = scale; // v12.1：與主頁同一 scale 來源，途中變倍率就重畫
   const idx = secondPageIndex();
   const holder = $('#page-holder2');
   if (idx < 0 || idx >= pages.length || idx === current && viewMode === 'two') { holder.hidden = true; return; }
@@ -425,8 +430,9 @@ async function renderSecondPage() {
     ctx.drawImage(img, 0, 0, cssW, cssH);
   } else if (!pg.blank) {
     const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
-    if (myToken !== renderToken) return;
-    const vp = page.getViewport({ scale, rotation: vs.rot });
+    if (mySeq !== secondRenderSeq) return;
+    if (scale !== scaleUsed) { renderSecondPage(); return; }
+    const vp = page.getViewport({ scale: scaleUsed, rotation: vs.rot });
     if (secondRenderTask) { try { secondRenderTask.cancel(); } catch (e) { /* ignore */ } }
     secondRenderTask = page.render({ canvasContext: ctx, viewport: vp });
     try { await secondRenderTask.promise; } catch (e) { return; }
@@ -2427,7 +2433,10 @@ async function goPage(i) {
   if (fitMode) refitIfFitMode(); // 換頁尺寸不同時維持符合寬度/頁面
   window.dispatchEvent(new CustomEvent('pdf-nav', { detail: { page: current, doc: activeDoc } }));
   const thumb = $$('.thumb')[current];
-  if (thumb) thumb.scrollIntoView({ block: 'nearest' });
+  if (thumb) { // 只捲縮圖窗格本身，scrollIntoView 會連帶捲動工作區造成頁頂被切
+    const box = $('#side-thumbs');
+    if (box) box.scrollTop = Math.max(0, thumb.offsetTop - box.clientHeight / 2);
+  }
   updateProps();
 }
 /* ---------- 縮放（v3.1 重做：錨點不跳、滾輪預覽防閃爍/競態） ----------
@@ -2589,6 +2598,9 @@ function fitWidth() {
   renderPage();
   wrap.scrollLeft = 0; wrap.scrollTop = 0;
   if (viewMode === 'split') { $('#viewer').scrollLeft = 0; $('#viewer').scrollTop = 0; }
+  requestAnimationFrame(() => { // 捲軸出現造成版面微移後再歸零
+    if (fitMode === 'width') { wrap.scrollLeft = 0; wrap.scrollTop = 0; }
+  });
 }
 function fitPage() {
   if (!pages.length) return;
@@ -2767,12 +2779,14 @@ function setViewMode(mode) {
   if (coverBtn) coverBtn.classList.toggle('active', coverAlone);
   /* 倍率：符合模式直接重算；手動倍率下若並排/半寬放不下也符合寬度，
      確保第二頁/分割區真的看得到（舊版落在視窗外＝看似沒作用）。 */
-  const vs = pages.length ? pageViewSize(curPage()) : null;
-  const avail = paneAvail();
-  const needW = vs ? vs.w * scale * pagesAcross() + 44 +
-    (pagesAcross() > 1 ? 18 : 0) : 0;
-  if (fitMode || (vs && needW > avail.w + 2)) fitWidth();
-  else renderPage();
+  // v12.1：模式切換強制全頁重排重繪 + 符合寬度 + 捲動歸零。
+  // 舊行為保留手動倍率與殘留捲動，實機出現雙頁左右縮放不一致/裁切。
+  resetZoomPadding();
+  wrap.scrollLeft = 0; wrap.scrollTop = 0;
+  const viewerEl = $('#viewer'); viewerEl.scrollLeft = 0; viewerEl.scrollTop = 0;
+  const ss = $('#split-scroll'); if (ss) { ss.scrollLeft = 0; ss.scrollTop = 0; }
+  if (pages.length) fitWidth(); else renderPage();
+  requestAnimationFrame(() => { if (fitMode === 'width') fitWidth(); });
   status(mode === 'two'
     ? '雙頁檢視：第 ' + (current + 1) + (secondPageIndex() >= 0
         ? '、' + (secondPageIndex() + 1) + ' 頁並排' : ' 頁（封面單獨）')
@@ -2784,6 +2798,21 @@ function setViewMode(mode) {
 }
 
 function refreshAll() { buildThumbs(); renderPage(); }
+/* v12.1 工作階段還原：舊版直接套用儲存倍率（103%）且不歸零捲動，
+   實機一打開頁頂/右側被切。還原只保留頁碼，倍率一律重新符合寬度。 */
+function restoreView(page, storedScale) {
+  if (!pages.length) return;
+  current = Math.max(0, Math.min(pages.length - 1, page || 0));
+  resetZoomPadding();
+  const wrap = $('#viewer-wrap');
+  wrap.scrollLeft = 0; wrap.scrollTop = 0;
+  fitWidth();
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (fitMode === 'width') fitWidth();
+    wrap.scrollLeft = 0; wrap.scrollTop = 0;
+  }));
+  void storedScale;
+}
 const TOOL_LABEL = { select: '選取工具', editannot: '編輯註解工具（點選註解編輯）', hand: '手形（拖曳平移）', zoomtool: '縮放（框選放大，Alt 縮小）', editobjects: '編輯物件（點既有圖片）', textsel: '選取文字（拖曳流動選取，雙擊選詞）', edittext: '編輯文字（點文字區塊原地編輯）',
   typewriter: '打字機', text: '文字框', cover: '覆蓋改字（拖曳框選）', highlight: '螢光筆（拖曳選字標記）', underline: '底線（拖曳選字標記）', strikethrough: '刪除線（拖曳選字標記）', freehand: '手繪',
   rect: '矩形', ellipse: '橢圓', line: '直線', arrow: '箭頭', polygon: '多邊形（逐點點擊，雙擊完成）',
@@ -4761,7 +4790,8 @@ window.AppBridge = {
   updateProps, showSide, renderPageToCanvas, pageViewSize, loadImage,
   get selectedBookmark() { return selectedBookmark; },
   set selectedBookmark(v) { selectedBookmark = v; },
-  setScaleValue: (v) => { scale = v; },
+  setScaleValue: (v) => { scale = v; fitMode = null; },
+  restoreView, fitW: fitWidth, fitP: fitPage,
   setExtrasBookmarks: (bms) => { extras.bookmarks = bms; },
   loadSource, markDirty, showProgress, setProgress, hideProgress,
   get viewMode() { return viewMode; },

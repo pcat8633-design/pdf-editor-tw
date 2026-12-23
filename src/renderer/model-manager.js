@@ -309,6 +309,14 @@ async function refreshLocal() {
   }
 }
 
+/* 資料夾名還原 repo：新格式 owner__repo；舊 Tauri 單底線 owner_repo 也相容 */
+function decodeRepoFolder(folder) {
+  const f = String(folder || '');
+  if (f.includes('__')) return f.replace('__', '/');
+  if (f.includes('_')) return f.replace('_', '/');
+  return '';
+}
+let downloadingFile = null;
 function isDownloaded(fileName) {
   return localModels.some(m => !m.partial && m.name === fileName);
 }
@@ -342,14 +350,17 @@ function renderLocal() {
   }
   box.innerHTML = localModels.map((m, i) =>
     '<div class="mm-item"><div class="mm-item-main"><b>' + esc(m.name) + '</b>' +
-    (m.repoFolder ? ' <span class="hint">' + esc(m.repoFolder.replace('__', '/')) + '</span>' : '') +
+    ((m.repoId || m.repoFolder) ? ' <span class="hint">' + esc(m.repoId || decodeRepoFolder(m.repoFolder)) + '</span>' : '') +
     '<br><span class="hint">' +
     (m.partial
-      ? '未完成（已下載 ' + fmtBytes(m.partSize) + '，可續傳）'
+      ? (downloadingFile === m.name
+        ? '下載中（已下載 ' + fmtBytes(m.partSize) + '）'
+        : '未完成（已下載 ' + fmtBytes(m.partSize) + '，可續傳）')
       : fmtBytes(m.size) + '・' + esc(m.path)) +
     '</span></div>' +
     (m.partial
-      ? '<button data-resume="' + i + '">續傳下載</button>'
+      ? '<button data-resume="' + i + '"' +
+        (downloadingFile === m.name ? ' disabled' : '') + '>續傳下載</button>'
       : '<button data-start="' + i + '">啟動（llama-server）</button>') +
     '</div>').join('');
   box.querySelectorAll('[data-start]').forEach(btn => {
@@ -358,7 +369,7 @@ function renderLocal() {
   box.querySelectorAll('[data-resume]').forEach(btn => {
     btn.addEventListener('click', () => {
       const m = localModels[Number(btn.dataset.resume)];
-      const repoId = m.repoFolder ? m.repoFolder.replace('__', '/') : '';
+      const repoId = m.repoId || decodeRepoFolder(m.repoFolder);
       if (!repoId) { msg('無法從資料夾名還原 repo，請用搜尋重新下載同檔（會自動續傳）。'); return; }
       downloadWithConfirm(repoId, m.name, null);
     });
@@ -453,6 +464,7 @@ async function downloadWithConfirm(repoId, fileName, known) {
 
 async function runDownload(repoId, fileName) {
   busy = true;
+  downloadingFile = fileName;
   activeId = 'dl-' + Date.now();
   showProgress('準備下載 ' + fileName + '…', null);
   try {
@@ -469,6 +481,7 @@ async function runDownload(repoId, fileName) {
     msg(/取消/.test(e.message) ? e.message : '下載失敗：' + e.message);
   } finally {
     busy = false;
+    downloadingFile = null;
     activeId = null;
     hideProgress();
     await refreshLocal();
@@ -500,6 +513,16 @@ function onProgress(p) {
       (p.total ? '（' + fmtBytes(p.completed) + ' / ' + fmtBytes(p.total) + '）' : ''),
       p.percent);
     return;
+  }
+  // 清單已下載大小與進度同步（舊版清單停在開啟當下數字，與進度不一致）
+  const entry = localModels.find(m => m.partial && m.name === downloadingFile);
+  if (entry && entry.partSize !== p.received) {
+    entry.partSize = p.received;
+    const now = Date.now();
+    if (!onProgress._lastRender || now - onProgress._lastRender > 500) {
+      onProgress._lastRender = now;
+      renderLocal();
+    }
   }
   showProgress(
     fmtBytes(p.received) + (p.total ? ' / ' + fmtBytes(p.total) : '') +

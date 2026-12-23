@@ -462,9 +462,9 @@ async function restoreSession(session) {
     const f = await window.api.readFilePath(d.path);
     if (!f) { B.status('找不到檔案：' + d.path); continue; }
     await B.openDocument(f.name, f.bytes, f.path, true);
-    B.setCurrent(Math.min(d.page, B.pages.length - 1));
-    B.setScaleValue(d.scale);
-    B.renderPage();
+    // v12.1：還原不套用舊倍率/殘留捲動，重新符合寬度完整顯示
+    if (B.restoreView) B.restoreView(d.page, d.scale);
+    else { B.setCurrent(Math.min(d.page, B.pages.length - 1)); B.renderPage(); }
     opened++;
   }
   if (opened && valid.active < B.docs.length) {

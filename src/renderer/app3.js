@@ -76,6 +76,7 @@ const scrollPool = new Map();
 let scrollAnnTimer = null, scrollAnnHash = '';
 function exitScroll() {
   scrollMode = false;
+  const wrap0 = $('#viewer-wrap'); wrap0.scrollLeft = 0; wrap0.scrollTop = 0;
   if (scrollAnnTimer) { clearInterval(scrollAnnTimer); scrollAnnTimer = null; }
   delete window.ScrollView;
   const sv = $('#scroll-view');
@@ -83,11 +84,13 @@ function exitScroll() {
   $('#viewer').hidden = false;
   $('#btn-scroll').classList.remove('active');
   B.goPage(B.current);
+  if (B.fitW) B.fitW(); // 回單頁重新 fit，版面正確
 }
 async function renderScrollPage(idx, holder) {
   const pg = B.pages[idx];
   if (!pg) return;
   const size = pageSizeOf(pg);
+  const scaleUsed = scrollScale;
   const canvas = holder.querySelector('canvas.page');
   const overlay = holder.querySelector('canvas.ann');
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -107,12 +110,13 @@ async function renderScrollPage(idx, holder) {
     } else if (!pg.blank) {
       const src = B.sources[pg.src];
       const page = await src.doc.getPage(pg.srcIndex + 1);
-      const viewport = page.getViewport({ scale: scrollScale * dpr, rotation: (page.rotate + (pg.rot || 0)) % 360 });
+      const viewport = page.getViewport({ scale: scaleUsed * dpr, rotation: (page.rotate + (pg.rot || 0)) % 360 });
       await page.render({ canvasContext: ctx, viewport }).promise;
+      if (scrollScale !== scaleUsed) { holder.dataset.dirty = '1'; updateScrollVisible(); return; }
     }
   } catch (e) { /* 渲染取消或失敗時留白，捲動回來會重畫 */ }
   // 註解完整繪製（與單頁同一套 drawAnn，含填滿/箭頭形式/圖片/表單）
-  if (B.drawAnnsToCanvas) B.drawAnnsToCanvas(overlay, idx, scrollScale);
+  if (B.drawAnnsToCanvas) B.drawAnnsToCanvas(overlay, idx, scaleUsed);
   holder.querySelector('.scroll-pnum').textContent =
     '第 ' + (idx + 1) + ' / ' + B.pages.length + ' 頁（可直接編輯：點哪頁改哪頁）';
   holder.classList.toggle('active', idx === B.current);
@@ -120,12 +124,15 @@ async function renderScrollPage(idx, holder) {
 function layoutScroll() {
   const sv = $('#scroll-view');
   const sizes = B.pages.map(pageSizeOf);
-  scrollLayout = Core3.computeScrollLayout(sizes, scrollScale, 16);
+  // gap 44 = 頁間距 16 + 頁碼列 28，holder 高度含頁碼列，頁面不重疊
+  scrollLayout = Core3.computeScrollLayout(sizes, scrollScale, 44);
   const spacer = sv.querySelector('.scroll-spacer');
   spacer.style.height = scrollLayout.totalHeight + 'px';
+  spacer.style.width = Math.max(...scrollLayout.widths, 0) + 'px';
   scrollPool.forEach((holder, idx) => {
     holder.style.top = scrollLayout.offsets[idx] + 'px';
     holder.style.width = scrollLayout.widths[idx] + 'px';
+    holder.style.height = (scrollLayout.heights[idx] + 28) + 'px';
     holder.dataset.dirty = '1';
   });
   updateScrollVisible();
@@ -156,6 +163,7 @@ function updateScrollVisible() {
       scrollPool.set(i, holder);
       holder.style.top = scrollLayout.offsets[i] + 'px';
       holder.style.width = scrollLayout.widths[i] + 'px';
+      holder.style.height = (scrollLayout.heights[i] + 28) + 'px';
       holder.dataset.dirty = '1';
     }
     if (holder.dataset.dirty) {
@@ -291,6 +299,8 @@ function enterScroll() {
   if (B.viewMode && B.viewMode !== 'single' && B.setViewMode) B.setViewMode('single');
   scrollMode = true;
   scrollPool.clear();
+  const wrap = $('#viewer-wrap');
+  wrap.scrollLeft = 0; wrap.scrollTop = 0; // 殘留捲動會讓 absolute scroll-view 偏移露出底層
   $('#viewer').hidden = true;
   $('#btn-scroll').classList.add('active');
   const sv = document.createElement('div');
@@ -300,6 +310,9 @@ function enterScroll() {
     '<button id="scroll-zoom-in">＋</button><span class="hint">捲動閱讀，可直接用目前工具編輯任一頁（文字/註解/形狀/圖片/表單）</span></div>' +
     '<div class="scroll-spacer"></div>';
   $('#viewer-wrap').appendChild(sv);
+  // 與單頁同一 scale 來源：以實際工作區寬度符合寬度，所有頁同縮放
+  const curSize = pageSizeOf(B.pages[B.current]);
+  scrollScale = Math.max(0.3, Math.min(3, (sv.clientWidth - 44) / curSize.w));
   const setLabel = () => { $('#scroll-zoom-label').textContent = Math.round(scrollScale * 100) + '%'; };
   setLabel();
   $('#scroll-exit').addEventListener('click', exitScroll);
@@ -341,7 +354,8 @@ function enterScroll() {
     requestAnimationFrame(() => { ticking = false; updateScrollVisible(); });
   });
   layoutScroll();
-  sv.scrollTop = scrollLayout.offsets[B.current] - 50;
+  sv.scrollLeft = 0;
+  sv.scrollTop = Math.max(0, scrollLayout.offsets[B.current] - 50);
   updateScrollVisible();
   /* 屬性面板/刪除等外部修改後，同步重繪可見頁註解 */
   scrollAnnHash = '';

@@ -45,6 +45,22 @@ aiPane.innerHTML =
   '<button id="ai-to-txt">存成新文件（.txt）</button>' +
   '</div>' +
   '<p class="hint">存成新文件為純文字 .txt（保留段落）；需要 PDF 時可把 .txt 拖回視窗轉換，或存成註解後另存 PDF。</p>' +
+  '<hr><h3 style="margin:8px 0">AI 對話</h3>' +
+  '<label class="row" style="gap:6px"><input type="checkbox" id="ai-chat-ctx" checked>' +
+  '<span>帶入文件內容作上下文</span></label>' +
+  '<div class="row"><label>上下文範圍</label><select id="ai-chat-scope">' +
+  '<option value="page">目前頁</option><option value="selection">選取文字</option>' +
+  '<option value="doc">整份文件（過長截斷）</option></select></div>' +
+  '<div id="ai-chat-log" style="border:1px solid var(--border);border-radius:8px;' +
+  'padding:8px;min-height:140px;max-height:320px;overflow:auto;white-space:pre-wrap"></div>' +
+  '<textarea id="ai-chat-input" rows="3" style="width:100%" ' +
+  'placeholder="輸入問題，Enter 送出（Shift+Enter 換行）。例如：這頁的重點是什麼？"></textarea>' +
+  '<div class="row" style="flex-wrap:wrap;gap:6px">' +
+  '<button id="ai-chat-send">送出</button>' +
+  '<button id="ai-chat-stop" disabled>停止生成</button>' +
+  '<button id="ai-chat-clear">清除對話</button>' +
+  '<button id="ai-chat-copy">複製回覆</button></div>' +
+  '<p class="hint" id="ai-chat-status"></p>' +
   '</div>';
 sideBody.appendChild(aiPane);
 
@@ -210,6 +226,99 @@ async function runAi(kind, scopeLabel, getText) {
   }
 }
 
+/* ---------- AI 對話（v12.1） ---------- */
+const chatHistory = [];
+let chatBusy = false, chatStopFlag = false;
+function renderChatLog(streamingText) {
+  const log = $('#ai-chat-log');
+  if (!log) return;
+  const lines = chatHistory.map(m =>
+    (m.role === 'user' ? '你：' : 'AI：') + m.content);
+  if (streamingText !== undefined) lines.push('AI：' + streamingText);
+  log.textContent = lines.length ? lines.join('\n\n')
+    : '尚無對話。勾選上下文後可直接問文件內容。';
+  log.scrollTop = log.scrollHeight;
+}
+async function chatContextText() {
+  if (!$('#ai-chat-ctx').checked) return '';
+  const scope = $('#ai-chat-scope').value;
+  if (scope === 'selection') {
+    if (!B.selection || !B.selection.text) throw new Error('尚未選取文字，請先拖曳選取，或改選「目前頁」。');
+    return B.selection.text;
+  }
+  if (!B.needDoc()) return '';
+  return scope === 'doc'
+    ? pagesText(0, B.pages.length - 1)
+    : pagesText(B.current, B.current);
+}
+async function sendChat() {
+  if (chatBusy) return;
+  const input = $('#ai-chat-input');
+  const q = input.value.trim();
+  if (!q) return;
+  const cfg = llmConfig();
+  const invalid = Llm.validateConfig(cfg);
+  const statusEl = $('#ai-chat-status');
+  if (invalid) { statusEl.textContent = invalid; return; }
+  chatBusy = true; chatStopFlag = false;
+  $('#ai-chat-send').disabled = true;
+  $('#ai-chat-stop').disabled = false;
+  input.value = '';
+  chatHistory.push({ role: 'user', content: q });
+  renderChatLog('');
+  try {
+    const ctx = await chatContextText();
+    const built = Llm.buildChatMessages(chatHistory, ctx, cfg.targetLang,
+      Math.max(4000, cfg.chunkChars * 2));
+    statusEl.textContent = '生成中（' + engineDescription(cfg) + '）' +
+      (built.contextChars ? '，上下文 ' + built.contextChars + ' 字' +
+        (built.truncated ? '（已截斷）' : '') : '，未帶文件上下文') + '…';
+    let streamed = '';
+    const onDelta = cfg.stream ? (delta) => {
+      if (chatStopFlag) return;
+      streamed += delta;
+      renderChatLog(streamed);
+    } : null;
+    const r = await chatFn(cfg, built.messages, { onDelta });
+    const reply = (chatStopFlag ? streamed : (r.text || streamed)).trim();
+    chatHistory.push({ role: 'assistant',
+      content: reply + (chatStopFlag ? '\n（已停止生成）' : '') });
+    renderChatLog();
+    statusEl.textContent = chatStopFlag ? '已停止生成。' :
+      '完成（' + engineDescription(cfg) + '）。';
+    updateEngineLabel(r.backend);
+  } catch (e) {
+    chatHistory.push({ role: 'assistant',
+      content: '（失敗：' + Llm.redactKey(e.message, cfg.apiKey) + '）' });
+    renderChatLog();
+    statusEl.textContent = '對話失敗，請確認引擎設定與模型是否已啟動。';
+  } finally {
+    chatBusy = false;
+    $('#ai-chat-send').disabled = false;
+    $('#ai-chat-stop').disabled = true;
+  }
+}
+$('#ai-chat-send').addEventListener('click', sendChat);
+$('#ai-chat-stop').addEventListener('click', () => {
+  chatStopFlag = true;
+  $('#ai-chat-status').textContent = '停止中…（已生成的內容會保留）';
+});
+$('#ai-chat-clear').addEventListener('click', () => {
+  chatHistory.length = 0;
+  renderChatLog();
+  $('#ai-chat-status').textContent = '對話已清除。';
+});
+$('#ai-chat-copy').addEventListener('click', async () => {
+  const last = [...chatHistory].reverse().find(m => m.role === 'assistant');
+  if (!last) { B.status('尚無 AI 回覆可複製'); return; }
+  await window.api.clipboardText(last.content);
+  B.status('已複製 AI 回覆到剪貼簿');
+});
+$('#ai-chat-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
+});
+renderChatLog();
+
 /* ---------- 引擎狀態列 ---------- */
 function updateEngineLabel(backend) {
   const el = $('#engine-label');
@@ -294,4 +403,4 @@ Object.assign(B.actions, {
 
 refreshPrivacyNote();
 setTimeout(refreshEngineLabel, 600);
-window.V10UI = { openAiPane, runAi, llmConfig, refreshEngineLabel };
+window.V10UI = { openAiPane, runAi, llmConfig, refreshEngineLabel, sendChat, chatHistory };

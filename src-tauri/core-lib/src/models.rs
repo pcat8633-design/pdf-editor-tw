@@ -345,16 +345,76 @@ pub fn valid_file_name(file_name: &str) -> bool {
             .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
-pub fn local_model_path(dir: &Path, repo_id: &str, file_name: &str) -> PathBuf {
-    let folder: String = repo_id
+pub fn repo_folder_name(repo_id: &str) -> String {
+    // 與 JS 版一致：owner__repo（v12.1 前 Rust 誤用單底線，清單還原 repo 失敗）
+    repo_id
         .chars()
-        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
-        .collect();
+        .map(|c| {
+            if "\\/:*?\"<>|".contains(c) {
+                "__".to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+pub fn decode_repo_folder(folder: &str) -> String {
+    let repo_id = if folder.contains("__") {
+        folder.replacen("__", "/", 1)
+    } else if folder.contains('_') {
+        folder.replacen('_', "/", 1) // 舊單底線格式
+    } else {
+        String::new()
+    };
+    if valid_repo_id(&repo_id) {
+        repo_id
+    } else {
+        String::new()
+    }
+}
+
+pub fn local_model_path(dir: &Path, repo_id: &str, file_name: &str) -> PathBuf {
     let base = Path::new(file_name)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| file_name.to_string());
-    dir.join(folder).join(base)
+    let dest = dir.join(repo_folder_name(repo_id)).join(&base);
+    // 舊單底線資料夾已有 .part/完成檔時沿用，續傳不遺失已下載部分
+    let legacy_folder: String = repo_id
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    let legacy = dir.join(legacy_folder).join(&base);
+    let part_of = |p: &PathBuf| PathBuf::from(format!("{}.part", p.to_string_lossy()));
+    if legacy != dest
+        && !dest.exists()
+        && !part_of(&dest).exists()
+        && (legacy.exists() || part_of(&legacy).exists())
+    {
+        return legacy;
+    }
+    dest
+}
+
+fn write_model_sidecar(dest: &Path, repo_id: &str, file_name: &str) {
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::write(
+            parent.join(".model.json"),
+            json!({ "repoId": repo_id, "fileName": file_name }).to_string(),
+        );
+    }
+}
+
+fn read_model_sidecar(folder: &Path) -> String {
+    let text = std::fs::read_to_string(folder.join(".model.json")).unwrap_or_default();
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let repo_id = v.get("repoId").and_then(|x| x.as_str()).unwrap_or("");
+    if valid_repo_id(repo_id) {
+        repo_id.to_string()
+    } else {
+        String::new()
+    }
 }
 
 pub fn redact_token(text: &str, token: &str) -> String {
@@ -600,6 +660,7 @@ pub fn download_model(
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("建立模型資料夾失敗：{}", e))?;
     }
+    write_model_sidecar(&dest, repo_id, file_name);
     let mut resumed_from = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     if resumed_from == 0 && dest.exists() {
         let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
@@ -755,6 +816,16 @@ fn download_inner(
 pub fn list_local_models(dir: &Path) -> Value {
     let mut out: Vec<Value> = Vec::new();
     fn scan(folder: &Path, repo_folder: &str, out: &mut Vec<Value>) {
+        let repo_id = if repo_folder.is_empty() {
+            String::new()
+        } else {
+            let from_sidecar = read_model_sidecar(folder);
+            if from_sidecar.is_empty() {
+                decode_repo_folder(repo_folder)
+            } else {
+                from_sidecar
+            }
+        };
         let entries = match std::fs::read_dir(folder) {
             Ok(e) => e,
             Err(_) => return,
@@ -774,7 +845,7 @@ pub fn list_local_models(dir: &Path) -> Value {
             if lower.ends_with(".gguf") {
                 out.push(json!({
                     "name": name, "path": path.to_string_lossy(),
-                    "repoFolder": repo_folder, "size": size,
+                    "repoFolder": repo_folder, "repoId": repo_id, "size": size,
                     "partial": false, "partSize": 0
                 }));
             } else if lower.ends_with(".gguf.part") {
@@ -782,7 +853,7 @@ pub fn list_local_models(dir: &Path) -> Value {
                 out.push(json!({
                     "name": name.trim_end_matches(".part"),
                     "path": full.trim_end_matches(".part"),
-                    "repoFolder": repo_folder, "size": 0,
+                    "repoFolder": repo_folder, "repoId": repo_id, "size": 0,
                     "partial": true, "partSize": size
                 }));
             }
