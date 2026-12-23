@@ -44,15 +44,15 @@ pub fn recommended_json() -> Value {
             "note": "速度與品質平衡，繁中表現不錯；授權為 Qwen Research（非商用條款，下載前請確認）。"
         },
         {
-            "repoId": "Qwen/Qwen2.5-7B-Instruct-GGUF",
-            "fileName": "qwen2.5-7b-instruct-q4_k_m.gguf",
+            "repoId": "bartowski/Qwen2.5-7B-Instruct-GGUF",
+            "fileName": "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
             "label": "Qwen2.5 7B Instruct（Q4_K_M）",
             "sizeBytesApprox": 4_700_000_000u64, "ramGb": 16, "license": "apache-2.0",
             "ollamaModel": "qwen2.5:7b",
             "note": "推薦主力：繁中總結/翻譯品質明顯較好；8GB 記憶體可跑但較慢。"
         },
         {
-            "repoId": "microsoft/Phi-3.5-mini-instruct-gguf",
+            "repoId": "bartowski/Phi-3.5-mini-instruct-GGUF",
             "fileName": "Phi-3.5-mini-instruct-Q4_K_M.gguf",
             "label": "Phi-3.5 mini Instruct（Q4_K_M）",
             "sizeBytesApprox": 2_400_000_000u64, "ramGb": 8, "license": "mit",
@@ -1259,7 +1259,7 @@ mod tests {
     #[test]
     fn parse_and_format() {
         let parsed = parse_search_results(&json!([
-            {"id": "Qwen/Qwen2.5-7B-Instruct-GGUF", "downloads": 123, "likes": 4,
+            {"id": "bartowski/Qwen2.5-7B-Instruct-GGUF", "downloads": 123, "likes": 4,
              "gated": false, "cardData": {"license": "apache-2.0"}},
             {"id": "meta-llama/X-GGUF", "downloads": 1, "likes": 0,
              "gated": "manual", "tags": ["license:llama3.1"]}
@@ -1269,19 +1269,19 @@ mod tests {
         assert_eq!(parsed[1]["license"], "llama3.1");
 
         let files = parse_model_files(&json!({
-            "id": "Qwen/Qwen2.5-7B-Instruct-GGUF",
+            "id": "bartowski/Qwen2.5-7B-Instruct-GGUF",
             "cardData": {"license": "apache-2.0"},
             "siblings": [
                 {"rfilename": "README.md", "size": 10},
                 {"rfilename": "qwen2.5-7b-instruct-q8_0.gguf", "size": 200},
-                {"rfilename": "qwen2.5-7b-instruct-q4_k_m.gguf", "size": 100}
+                {"rfilename": "Qwen2.5-7B-Instruct-Q4_K_M.gguf", "size": 100}
             ]
         }));
         assert_eq!(files["files"].as_array().unwrap().len(), 2);
         assert_eq!(files["files"][0]["quant"], "Q4_K_M");
 
         assert_eq!(format_bytes(Some(4_683_074_240)), "4.4 GB");
-        assert!(valid_repo_id("Qwen/Qwen2.5-7B-Instruct-GGUF"));
+        assert!(valid_repo_id("bartowski/Qwen2.5-7B-Instruct-GGUF"));
         assert!(!valid_repo_id("../etc/passwd"));
         assert!(valid_file_name("a/b-q4_k_m.gguf"));
         assert!(!valid_file_name("../x.gguf"));
@@ -1293,9 +1293,9 @@ mod tests {
     fn search_and_files_via_mock() {
         let (base, requests) = mock_server(|req| {
             if req.starts_with("GET /api/models?") {
-                http_json(r#"[{"id":"Qwen/Qwen2.5-7B-Instruct-GGUF","downloads":9,"likes":1,"gated":false,"cardData":{"license":"apache-2.0"}}]"#)
+                http_json(r#"[{"id":"bartowski/Qwen2.5-7B-Instruct-GGUF","downloads":9,"likes":1,"gated":false,"cardData":{"license":"apache-2.0"}}]"#)
             } else if req.contains("blobs=true") {
-                http_json(r#"{"id":"Qwen/Qwen2.5-7B-Instruct-GGUF","gated":false,"cardData":{"license":"apache-2.0"},"siblings":[{"rfilename":"m-q4_k_m.gguf","size":42}]}"#)
+                http_json(r#"{"id":"bartowski/Qwen2.5-7B-Instruct-GGUF","gated":false,"cardData":{"license":"apache-2.0"},"siblings":[{"rfilename":"m-q4_k_m.gguf","size":42}]}"#)
             } else {
                 "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}".into()
             }
@@ -1305,7 +1305,7 @@ mod tests {
             "apiBase": base
         }))
         .unwrap();
-        assert_eq!(found[0]["id"], "Qwen/Qwen2.5-7B-Instruct-GGUF");
+        assert_eq!(found[0]["id"], "bartowski/Qwen2.5-7B-Instruct-GGUF");
         let reqs = requests.lock().unwrap().clone();
         assert!(reqs[0].contains("filter=gguf"), "{}", reqs[0]);
         assert!(reqs[0].contains("direction=-1"), "{}", reqs[0]);
@@ -1315,7 +1315,7 @@ mod tests {
         );
         drop(reqs);
         let detail = hf_files(&json!({
-            "repoId": "Qwen/Qwen2.5-7B-Instruct-GGUF", "apiBase": base
+            "repoId": "bartowski/Qwen2.5-7B-Instruct-GGUF", "apiBase": base
         }))
         .unwrap();
         assert_eq!(detail["files"][0]["size"], 42);
@@ -1357,7 +1357,7 @@ mod tests {
         let mut progress = Vec::new();
         let r = download_model(
             &json!({
-                "id": "dl-rust-1", "repoId": "Qwen/Qwen2.5-7B-Instruct-GGUF",
+                "id": "dl-rust-1", "repoId": "bartowski/Qwen2.5-7B-Instruct-GGUF",
                 "fileName": "m-q4_k_m.gguf", "dir": dir.to_string_lossy(),
                 "apiBase": base
             }),
@@ -1371,13 +1371,13 @@ mod tests {
         // 續傳：預置 .part 半檔
         let dir2 = std::env::temp_dir().join(format!("v11-rust-resume-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir2);
-        let dest = local_model_path(&dir2, "Qwen/Qwen2.5-7B-Instruct-GGUF", "m-q4_k_m.gguf");
+        let dest = local_model_path(&dir2, "bartowski/Qwen2.5-7B-Instruct-GGUF", "m-q4_k_m.gguf");
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
         let half = bytes.len() / 2;
         std::fs::write(format!("{}.part", dest.to_string_lossy()), &bytes[..half]).unwrap();
         let r2 = download_model(
             &json!({
-                "id": "dl-rust-2", "repoId": "Qwen/Qwen2.5-7B-Instruct-GGUF",
+                "id": "dl-rust-2", "repoId": "bartowski/Qwen2.5-7B-Instruct-GGUF",
                 "fileName": "m-q4_k_m.gguf", "dir": dir2.to_string_lossy(),
                 "apiBase": base
             }),

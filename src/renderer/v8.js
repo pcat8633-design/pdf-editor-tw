@@ -94,7 +94,7 @@ async function openPrefs() {
   const exp = $('#v8-prefs-export');
   if (exp) exp.addEventListener('click', async () => {
     const exportPrefs = readForm();
-    delete exportPrefs.llmApiKey; /* 金鑰不進匯出檔，避免外流 */
+    delete exportPrefs.llmApiKey; delete exportPrefs.hfToken; /* 金鑰/token 不進匯出檔 */
     const data = JSON.stringify({ app: 'pdf-editor-tw', kind: 'settings', version: 10,
       prefs: exportPrefs }, null, 2);
     const saved = await window.api.saveFile(new TextEncoder().encode(data), 'pdf-editor-tw-設定.json');

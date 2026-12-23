@@ -40,15 +40,15 @@ const RECOMMENDED = [
     note: '速度與品質平衡，繁中表現不錯；授權為 Qwen Research（非商用條款，下載前請確認）。'
   },
   {
-    repoId: 'Qwen/Qwen2.5-7B-Instruct-GGUF',
-    fileName: 'qwen2.5-7b-instruct-q4_k_m.gguf',
+    repoId: 'bartowski/Qwen2.5-7B-Instruct-GGUF',
+    fileName: 'Qwen2.5-7B-Instruct-Q4_K_M.gguf',
     label: 'Qwen2.5 7B Instruct（Q4_K_M）',
     sizeBytesApprox: 4.7e9, ramGb: 16, license: 'apache-2.0',
     ollamaModel: 'qwen2.5:7b',
     note: '推薦主力：繁中總結/翻譯品質明顯較好；8GB 記憶體可跑但較慢。'
   },
   {
-    repoId: 'microsoft/Phi-3.5-mini-instruct-gguf',
+    repoId: 'bartowski/Phi-3.5-mini-instruct-GGUF',
     fileName: 'Phi-3.5-mini-instruct-Q4_K_M.gguf',
     label: 'Phi-3.5 mini Instruct（Q4_K_M）',
     sizeBytesApprox: 2.4e9, ramGb: 8, license: 'mit',
