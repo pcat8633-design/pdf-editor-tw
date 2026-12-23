@@ -40,6 +40,7 @@ let effectiveDir = '';
 let currentRepo = null; /* {id, license, gated, files} */
 let activeId = null;    /* 進行中的下載/pull id（取消用） */
 let busy = false;
+let runningInf = null; /* {kind,model,port} 啟停狀態機 */
 
 function injectButton() {
   const body = $('#ai-pane-body');
@@ -76,11 +77,14 @@ function buildPanel() {
     '<p class="hint">從 HuggingFace 下載 GGUF 模型到本機，以 llama-server（llama.cpp）' +
     '或 Ollama 啟動推論；文件內容只在本機處理。搜尋/下載只在你按下按鈕時連網。</p>' +
 
-    '<h4>推論狀態</h4>' +
+    '<h4>目前狀態</h4>' +
     '<div id="mm-status" class="mm-box">尚未查詢…</div>' +
     '<div class="row"><button id="mm-refresh">重新整理狀態</button>' +
     '<button id="mm-stop" disabled>停止推論</button></div>' +
 
+    '<h4>已下載模型（啟動/停止）</h4>' +
+    '<div id="mm-local" class="mm-box">載入中…</div>' +
+    '<details><summary><b>搜尋下載新模型</b>（推薦 / HuggingFace）</summary>' +
     '<h4>推薦模型（一鍵下載）</h4>' +
     '<div id="mm-recommended" class="mm-box">載入中…</div>' +
 
@@ -100,16 +104,15 @@ function buildPanel() {
     '<div class="row"><span id="mm-progress-text" class="hint"></span>' +
     '<button id="mm-cancel">取消</button></div></div>' +
 
-    '<h4>已下載模型</h4>' +
-    '<div id="mm-local" class="mm-box">載入中…</div>' +
-
+    '</details>' +
+    '<details><summary><b>進階設定</b>（Ollama / 路徑 / token / port）</summary>' +
     '<h4>Ollama 模型</h4>' +
     '<div class="row"><label>Ollama 模型名</label>' +
     '<input id="mm-ollama-model" type="text" placeholder="例如 qwen2.5:7b">' +
     '<button id="mm-ollama-start">pull / 啟動</button></div>' +
     '<p class="hint" id="mm-ollama-hint"></p>' +
 
-    '<h4>設定</h4>' +
+    '<h4>路徑與連線</h4>' +
     '<div class="row"><label>模型資料夾</label>' +
     '<span id="mm-dir" class="mm-path"></span>' +
     '<button id="mm-dir-change">更改…</button>' +
@@ -131,6 +134,7 @@ function buildPanel() {
     '程式會從 llama.cpp 官方 GitHub Releases（ggml-org/llama.cpp，MIT 授權）下載固定版本 ' +
     'Windows CPU x64 包、驗證 SHA-256 後自動設定路徑，下載完就能按模型的「啟動」。' +
     '也可以手動指定路徑，或改用 Ollama（https://ollama.com）。</p>' +
+    '</details>' +
     '<p class="hint" id="mm-msg"></p>' +
     '</div>';
   document.body.appendChild(back);
@@ -233,6 +237,8 @@ async function refreshStatus() {
     effectiveDir = s.dir || effectiveDir;
     renderDir();
     const inf = s.inference || {};
+    runningInf = inf.running ? inf : null;
+    if (localModels.length) renderLocal();
     const llama = s.llamaServer || {};
     const ollama = s.ollama || {};
     let html = '';
@@ -363,10 +369,17 @@ function renderLocal() {
     (m.partial
       ? '<button data-resume="' + i + '"' +
         (downloadingFile === m.name ? ' disabled' : '') + '>續傳下載</button>'
-      : '<button data-start="' + i + '">啟動（llama-server）</button>') +
+      : (runningInf && runningInf.kind === 'llama' && runningInf.model === m.name
+          ? '<span class="hint">運行中・埠 ' + runningInf.port + '</span>' +
+            '<button data-stop-model="' + i + '">停止</button>'
+          : '<button data-start="' + i + '">' +
+            (runningInf ? '切換啟動（先停舊）' : '啟動（llama-server）') + '</button>')) +
     '</div>').join('');
   box.querySelectorAll('[data-start]').forEach(btn => {
     btn.addEventListener('click', () => startLlama(localModels[Number(btn.dataset.start)]));
+  });
+  box.querySelectorAll('[data-stop-model]').forEach(btn => {
+    btn.addEventListener('click', stopInference);
   });
   box.querySelectorAll('[data-resume]').forEach(btn => {
     btn.addEventListener('click', () => {

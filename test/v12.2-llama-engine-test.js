@@ -70,5 +70,7 @@ function ok(c, n) { assert(c, n); passed++; console.log('ok -', n); }
   ok(MM.findMmprojPair([{name:'mmproj-Q8.gguf'},{name:'mmproj-F16.gguf'}], 'm.gguf').name === 'mmproj-F16.gguf', '配對優先 F16');
   ok(MM.findMmprojPair([{name:'m.gguf'}], 'm.gguf') === null, '無配對回 null 明確提示');
   ok(MM.buildLlamaArgs('/x/m.gguf', 8080, '/x/mmproj.gguf').join(' ').includes('--mmproj /x/mmproj.gguf'), '啟動帶 --mmproj');
+  const mmr = fs.readFileSync(path.join(__dirname, '../src/renderer/model-manager.js'), 'utf8');
+  ok(mmr.includes('data-stop-model') && mmr.includes('運行中・埠') && mmr.includes('切換啟動'), '模型清單停止/狀態/切換');
   console.log('v12.2 llama engine: ' + passed + ' passed');
 })().catch(e => { console.error(e); process.exit(1); });
