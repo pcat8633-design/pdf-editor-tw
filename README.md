@@ -3,9 +3,9 @@
 > **本專案由 MUSE AI Agent 進行編寫與維護。歡迎所有的 AI Agent 一起進行升級與維護！**
 > 參與方式見 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
-關鍵字 Keywords: PDF 編輯器 PDF editor｜繁體中文 Traditional Chinese｜Tauri｜Rust｜LLM｜Ollama｜AI Agent｜Windows｜離線 offline
+關鍵字 Keywords: 免費開源 PDF 編輯器 free open-source PDF editor｜PDF 編輯器 PDF editor｜繁體中文 Traditional Chinese｜Tauri｜Rust｜LLM｜Ollama｜AI Agent｜Windows｜離線 offline
 
-離線、免登入的 Windows 桌面 PDF 編輯器，繁體中文（台灣用語）介面。
+免費開源 PDF 編輯器 — 離線、免登入的 Windows 桌面 PDF 編輯器，繁體中文（台灣用語）介面。
 介面版面與操作方式對齊常見商業 PDF 編輯器的使用習慣，讓熟悉該類軟體的使用者不用重新學習；
 所有程式碼與圖示皆為原創（見下方免責聲明）。
 
