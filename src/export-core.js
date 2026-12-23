@@ -123,8 +123,12 @@
         drawTextBlock(page, font, PDFLib, ann.text, ann.x + 2, ann.y + ann.h - 2, ann.size || 14, ann.color || '#000000', ann.w - 4, { bold: ann.bold });
         break;
       case 'textblock': {
-        // 原地編輯區塊：先遮蓋原文，再以區塊寬度換行寫回
+        // 原地編輯區塊：先遮蓋原文，再以區塊寬度換行寫回。
+        // 區塊被拖移時原文在 eraseRect 處，也要遮（#53）
         if (ann.cover !== false && !ctx.erased) {
+          if (ann.eraseRect) page.drawRectangle({ x: ann.eraseRect.x, y: ann.eraseRect.y,
+            width: ann.eraseRect.w, height: ann.eraseRect.h,
+            color: hexToRgb(PDFLib, ann.bg || '#ffffff') });
           page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
             color: hexToRgb(PDFLib, ann.bg || '#ffffff') });
         }
@@ -890,11 +894,16 @@
     var refs = [];
     if (contents.asArray) contents.asArray().forEach(function (r) { refs.push(r); });
     else refs.push(contents);
-    var eraseRects = eraseAnns.map(function (a) { return a.eraseRect || { x: a.x, y: a.y, w: a.w, h: a.h }; });
+    // 每個編輯區塊同時擦原文處（eraseRect）與目前位置，避免拖移後原文殘留（#53）
+    var eraseRects = [], eraseRectAnn = [];
+    eraseAnns.forEach(function (a, ai) {
+      if (a.eraseRect) { eraseRects.push(a.eraseRect); eraseRectAnn.push(ai); }
+      eraseRects.push({ x: a.x, y: a.y, w: a.w, h: a.h }); eraseRectAnn.push(ai);
+    });
     var adjusts = imageAnns.map(function (a) {
       return { ann: a, orig: a.orig, rect: { x: a.x, y: a.y, w: a.w, h: a.h }, rotation: a.rotation || 0 };
     });
-    var erasedPerRect = eraseRects.map(function () { return 0; });
+    var erasedPerRect = eraseAnns.map(function () { return 0; });
     var vectorOffset = 0, vectorApplied = 0;
     for (var ri = 0; ri < refs.length; ri++) {
       var stream = out.context.lookup(refs[ri]);
@@ -906,7 +915,7 @@
         text += String.fromCharCode.apply(null, decoded.subarray(bi, bi + 8192));
       }
       var rw = ContentRewrite.rewriteContent(text, { eraseRects: eraseRects, imageAdjusts: adjusts });
-      rw.erasedPerRect.forEach(function (n, i) { erasedPerRect[i] += n; });
+      rw.erasedPerRect.forEach(function (n, i) { erasedPerRect[eraseRectAnn[i]] += n; });
       var newText = rw.content;
       /* v8：原有向量形狀底層改寫（刪除/改色/線寬/移動/改點）。
          索引為整頁跨內容串流的解析順序；逐串流以 offset 對應。 */

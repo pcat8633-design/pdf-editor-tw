@@ -98,15 +98,19 @@
           break;
         case 'Td': case 'TD':
           if (nums.length >= 2) {
-            lineMat = mul([1, 0, 0, 1, nums[0], nums[1]], lineMat);
+            // Td 位移在文字空間：先位移再套 lineMat（含 Tm 縮放），
+            // 順序寫反會讓縮放字體的後續行原點算錯、舊字擦不掉（#53）
+            lineMat = mul(lineMat, [1, 0, 0, 1, nums[0], nums[1]]);
             textMat = lineMat.slice();
             if (t.value === 'TD') leading = -nums[1];
           }
           break;
         case 'TL': if (nums.length) leading = nums[0]; break;
-        case 'T*':
-          lineMat = mul([1, 0, 0, 1, 0, -leading], lineMat);
+        case 'T*': case "'": case '"':
+          // ' 與 " 先移到下一行才顯示文字，原點要含這次位移
+          lineMat = mul(lineMat, [1, 0, 0, 1, 0, -leading]);
           textMat = lineMat.slice();
+          if (t.value !== 'T*') op.lineMat = lineMat.slice();
           break;
         case 'Tf': if (nums.length) fontSize = nums[nums.length - 1]; break;
       }
@@ -148,7 +152,8 @@
         var pt = textOrigin(op);
         for (var ri = 0; ri < eraseRects.length; ri++) {
           var r = eraseRects[ri];
-          if (inRect(pt, r, 3, Math.max(4, op.fontSize * 0.45))) {
+          var effSize = op.fontSize * Math.hypot(op.lineMat[2], op.lineMat[3]);
+          if (inRect(pt, r, 3, Math.max(4, (effSize || op.fontSize) * 0.45))) {
             removals.push([op.start, op.end]);
             erasedPerRect[ri]++;
             break;

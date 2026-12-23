@@ -209,6 +209,35 @@ app.whenReady().then(async () => {
     check('A5 存檔重開含新文字', reopenedText.includes('UNIQUEEDIT123'),
       'len=' + reopenedText.length);
 
+    // A6 #53 編輯後拖移區塊到原文下方，存檔重開原文須真移除、只剩新文字
+    await fresh(1);
+    await ev(`window.AppBridge.setTool('edittext')`);
+    pt = await pdfClient(200, 705);
+    await click(pt.x, pt.y);
+    await waitFor(`!!document.querySelector('.te-editor')`, 5000);
+    await key('a', ['control']);
+    await typeText('MOVED53');
+    const handle = await ev(`(() => { const r = document.querySelector('.te-move')
+      .getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await drag(handle.x, handle.y, handle.x + 40, handle.y + 120);
+    await key('Escape');
+    await sleep(300);
+    tb = await annOf('textblock');
+    check('A6 拖移後 ann 記錄原文 eraseRect',
+      tb.length === 1 && tb[0].eraseRect && Math.abs(tb[0].eraseRect.x - 48) < 6 &&
+      tb[0].eraseRect.y > 620 && tb[0].y < tb[0].eraseRect.y - 60,
+      JSON.stringify(tb[0] ? { y: Math.round(tb[0].y), eraseRect: tb[0].eraseRect } : null));
+    const movedText = await ev(`(async () => {
+      const bytes = await window.AppBridge.buildOutput();
+      await window.AppBridge.openDocument('輸出.pdf', bytes, null, false);
+      const t = await window.AppBridge.pageText(window.AppBridge.pages[0]);
+      return t.text;
+    })()`);
+    check('A6 存檔重開只剩新文字、原文擷取不到',
+      movedText.includes('MOVED53') && !movedText.includes('請用') &&
+      !movedText.includes('正確選取'),
+      JSON.stringify(movedText.slice(0, 120)));
+
     /* ============ B. 圖片物件 ============ */
     await fresh(1);
     const imgs = await ev(`window.UxLayer.pageImages().then(list => list.map(i => ({ x: i.x, y: i.y, w: i.w, h: i.h })))`);
