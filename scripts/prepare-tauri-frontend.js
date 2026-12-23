@@ -62,7 +62,16 @@ const nmFiles = [
   'jszip/dist/jszip.min.js',
   'qrcode-generator/dist/qrcode.js',
   'pdfjs-dist/build/pdf.min.mjs',
-  'pdfjs-dist/build/pdf.worker.min.mjs'
+  'pdfjs-dist/build/pdf.worker.min.mjs',
+  /* v12 全功能：數位簽章（forge PKCS#7）與 OCR 內建 WASM 引擎
+     （系統無 Tesseract CLI 時使用；語言資料用 best_int 小型版，
+      core 只打包 LSTM 變體，OEM 1 專用） */
+  'node-forge/dist/forge.min.js',
+  'tesseract.js/dist/tesseract.min.js',
+  'tesseract.js/dist/worker.min.js',
+  'tesseract.js-core/tesseract-core-lstm.wasm.js',
+  'tesseract.js-core/tesseract-core-simd-lstm.wasm.js',
+  'tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js'
 ];
 for (const rel of nmFiles)
   copyFile(path.join(root, 'node_modules', rel), path.join(out, 'node_modules', rel));
@@ -70,6 +79,15 @@ copyDir(path.join(root, 'node_modules', 'pdfjs-dist', 'cmaps'),
   path.join(out, 'node_modules', 'pdfjs-dist', 'cmaps'));
 copyDir(path.join(root, 'node_modules', 'pdfjs-dist', 'standard_fonts'),
   path.join(out, 'node_modules', 'pdfjs-dist', 'standard_fonts'));
+
+/* OCR 語言資料（best_int）：bridge 以 langPath 目錄讀取
+   <lang>.traineddata.gz，平放於 @tesseract.js-data/ 下 */
+for (const lang of ['chi_tra', 'eng']) {
+  copyFile(
+    path.join(root, 'node_modules', '@tesseract.js-data', lang,
+      '4.0.0_best_int', lang + '.traineddata.gz'),
+    path.join(out, 'node_modules', '@tesseract.js-data', lang + '.traineddata.gz'));
+}
 
 /* 字型 / ICC（bridge.js 以 fetch('assets/...') 讀取） */
 copyFile(path.join(root, 'assets', 'NotoSansTC-Regular.otf'),

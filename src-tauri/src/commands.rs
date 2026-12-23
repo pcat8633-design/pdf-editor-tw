@@ -1,10 +1,11 @@
 //! Tauri commands：原 Electron main/IPC 的等效實作 + LLM + Rust 核心。
 //! 前端經 src/renderer/bridge.js 對映 window.api 介面，操作方式不變。
-//! 尚無等效實作的 Electron 功能（OCR/加密/簽章/Office 轉檔/掃描器/
-//! 資料夾監看/網頁轉 PDF/TSA）在 bridge.js 明確回中文錯誤，清單見 ENGINE.md。
+//! v12 全功能支援：Office/網頁轉 PDF、OCR、簽章驗證、TSA、掃描器、
+//! 監看資料夾（list_dir 輪詢）皆有 Rust command 或前端等效實作
+//! （加密/簽章/OCR WASM 在 bridge.js），全部功能可用。
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use pdf_editor_core_lib::{llm, models, ops};
+use pdf_editor_core_lib::{llm, models, ocr, office, ops, protect, scanner, util, web};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -69,6 +70,12 @@ pub fn write_file_base64(path: String, base64: String) -> Result<String, String>
     let bytes = STANDARD
         .decode(&base64)
         .map_err(|e| format!("檔案內容解碼失敗：{}", e))?;
+    if let Some(parent) = Path::new(&path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("建立資料夾失敗（{}）：{}", parent.display(), e))?;
+        }
+    }
     std::fs::write(&path, &bytes)
         .map_err(|e| format!("寫入檔案失敗（{}）：{}", path, e))?;
     Ok(path)
@@ -186,11 +193,93 @@ pub async fn http_get_json(url: String) -> Result<Value, String> {
         .map_err(|e| format!("連線工作失敗：{}", e))?
 }
 
-/// TSA 時間戳記：原 Electron 版以 Node 函式庫組 ASN.1 請求，
-/// Rust 版尚未移植，誠實回錯誤（見 ENGINE.md 缺口清單）。
+/// TSA 時間戳記（RFC 3161）：Rust 組請求、解析回應（core-lib protect）。
 #[tauri::command]
-pub fn tsa_request(_url: String, _hash_hex: String) -> Result<Value, String> {
-    Err("Tauri 版尚未支援 TSA 時間戳記請求（原 Electron 主程序功能）；請先用 Electron fallback 版。".into())
+pub async fn tsa_request(url: String, hash_hex: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || protect::request_timestamp(&url, &hash_hex))
+        .await
+        .map_err(|e| format!("TSA 工作失敗：{}", e))?
+}
+
+/// Office 轉 PDF：系統 LibreOffice headless 優先，無則內建解析回 blocks
+/// 由前端排版（core-lib office，品質限制見其 note 欄位）。
+#[tauri::command]
+pub async fn office_to_pdf(name: String, base64: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = util::base64_decode(&base64)
+            .map_err(|e| format!("檔案內容解碼失敗：{}", e))?;
+        office::office_to_pdf(&name, &bytes)
+    })
+    .await
+    .map_err(|e| format!("Office 轉換工作失敗：{}", e))?
+}
+
+/// 網頁 / HTML 轉 PDF：系統瀏覽器 headless 列印優先，無則內建解析 blocks。
+#[tauri::command]
+pub async fn web_to_pdf(url: Option<String>, html: Option<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        web::web_to_pdf(url.as_deref(), html.as_deref())
+    })
+    .await
+    .map_err(|e| format!("網頁轉換工作失敗：{}", e))?
+}
+
+/// OCR 狀態：系統 Tesseract CLI 是否可用（含語言）；不可用時前端走內建 WASM。
+#[tauri::command]
+pub async fn ocr_status() -> Value {
+    tauri::async_runtime::spawn_blocking(ocr::ocr_status)
+        .await
+        .unwrap_or_else(|_| json!({ "cli": false, "langs": [] }))
+}
+
+#[tauri::command]
+pub async fn ocr_recognize_cli(base64: String, mime: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = util::base64_decode(&base64)
+            .map_err(|e| format!("圖片內容解碼失敗：{}", e))?;
+        ocr::recognize_cli(&bytes, &mime)
+    })
+    .await
+    .map_err(|e| format!("OCR 工作失敗：{}", e))?
+}
+
+/// 簽章驗證：ByteRange 摘要與 PKCS#7 messageDigest 比對（core-lib protect）。
+#[tauri::command]
+pub async fn verify_signatures(base64: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = util::base64_decode(&base64)
+            .map_err(|e| format!("檔案內容解碼失敗：{}", e))?;
+        Ok(protect::verify_signatures(&bytes))
+    })
+    .await
+    .map_err(|e| format!("簽章驗證工作失敗：{}", e))?
+}
+
+/// 掃描器（Windows WIA）；找不到裝置回操作指引與替代流程。
+#[tauri::command]
+pub async fn scanner_list() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(scanner::list_scanners)
+        .await
+        .map_err(|e| format!("掃描器列舉工作失敗：{}", e))?
+}
+
+#[tauri::command]
+pub async fn scanner_scan(opts: Value) -> Result<Value, String> {
+    let device_id = opts
+        .get("deviceId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let dpi = opts.get("dpi").and_then(|v| v.as_u64());
+    tauri::async_runtime::spawn_blocking(move || scanner::scan_page(&device_id, dpi))
+        .await
+        .map_err(|e| format!("掃描工作失敗：{}", e))?
+}
+
+/// 目錄列表（監看資料夾前端輪詢用）。
+#[tauri::command]
+pub fn list_dir(path: String) -> Result<Value, String> {
+    util::list_dir(&path)
 }
 
 /// 命令列 --open 檔案 --page N，或直接傳入 .pdf 路徑（檔案關聯）。
@@ -303,6 +392,35 @@ pub fn open_app_folder(app: tauri::AppHandle) -> Result<String, String> {
    HF token 由前端偏好設定傳入，只放 Authorization 標頭，不寫 log。
    模型資料夾預設 app data/models，可由偏好設定 modelDir 改路徑（opts.dir）。 */
 
+/// v12 內建 llama-server 目錄：打包後在 resource_dir/llama.cpp
+/// （tauri.conf.json bundle.resources），開發期找 vendor/llama.cpp。
+fn bundled_llama_dir(app: &tauri::AppHandle) -> String {
+    if let Ok(res) = app.path().resource_dir() {
+        let cand = res.join("llama.cpp");
+        if cand.join("llama-server.exe").exists() {
+            return cand.to_string_lossy().into_owned();
+        }
+    }
+    for cand in [
+        "vendor/llama.cpp",
+        "../vendor/llama.cpp",
+        "../../vendor/llama.cpp",
+    ] {
+        let p = Path::new(cand);
+        if p.join("llama-server.exe").exists() {
+            if let Ok(abs) = p.canonicalize() {
+                return abs.to_string_lossy().into_owned();
+            }
+            return cand.to_string();
+        }
+    }
+    // 找不到也回打包路徑，讓後端偵測誠實回未找到（走一鍵下載備援）
+    app.path()
+        .resource_dir()
+        .map(|res| res.join("llama.cpp").to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 fn model_dir_of(app: &tauri::AppHandle, opts: &Value) -> Result<PathBuf, String> {
     let dir = opts
         .get("dir")
@@ -371,9 +489,13 @@ pub fn model_list(app: tauri::AppHandle, opts: Value) -> Result<Value, String> {
 /// 回傳含 llmPrefs，前端寫入偏好設定後總結/翻譯直接可用。
 #[tauri::command]
 pub async fn model_start(
-    opts: Value,
+    app: tauri::AppHandle,
+    mut opts: Value,
     on_progress: Channel<Value>,
 ) -> Result<Value, String> {
+    let dir = model_dir_of(&app, &opts)?;
+    opts["dir"] = json!(dir.to_string_lossy());
+    opts["bundledDir"] = json!(bundled_llama_dir(&app));
     tauri::async_runtime::spawn_blocking(move || {
         models::start_inference(&opts, |p| {
             let _ = on_progress.send(p);
@@ -391,11 +513,33 @@ pub async fn model_stop() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn model_status(app: tauri::AppHandle, opts: Value) -> Result<Value, String> {
+pub async fn model_status(app: tauri::AppHandle, mut opts: Value) -> Result<Value, String> {
     let dir = model_dir_of(&app, &opts)?;
+    opts["dir"] = json!(dir.to_string_lossy());
+    opts["bundledDir"] = json!(bundled_llama_dir(&app));
     let mut status = tauri::async_runtime::spawn_blocking(move || models::full_status(&opts))
         .await
         .map_err(|e| format!("模型狀態查詢工作失敗：{}", e))?;
     status["dir"] = json!(dir.to_string_lossy());
     Ok(status)
+}
+
+/// v11.1：一鍵下載 llama-server（官方固定版、驗 SHA-256、自動設定路徑）；
+/// 進度經 Channel 回前端（kind:"llama-runtime"）。
+#[tauri::command]
+pub async fn model_runtime_install(
+    app: tauri::AppHandle,
+    mut opts: Value,
+    on_progress: Channel<Value>,
+) -> Result<Value, String> {
+    let dir = model_dir_of(&app, &opts)?;
+    opts["dir"] = json!(dir.to_string_lossy());
+    opts["bundledDir"] = json!(bundled_llama_dir(&app));
+    tauri::async_runtime::spawn_blocking(move || {
+        models::install_llama_runtime(&opts, |p| {
+            let _ = on_progress.send(p);
+        })
+    })
+    .await
+    .map_err(|e| format!("llama-server 下載工作失敗：{}", e))?
 }

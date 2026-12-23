@@ -257,3 +257,96 @@ modelDir 可改），HF token 只存本機偏好設定。
    不進安裝包；待有 Windows 建置機與簽章後再評估自建。
 4. 打包前須在真實 Windows 驗證：乾淨機器（無 VC++ runtime
    等）啟動、模型載入、串流總結、結束時子程序確實回收。
+
+## v11.1 llama-server 一鍵取得（2026-12-23）
+
+v11 卡點：模型管理器可下載 GGUF，但 llama-server 未內建、PATH 也沒有時，
+按「啟動」只會失敗。v11.1 採「一鍵下載官方固定版」而非內建二進位：
+內建會讓 Electron/Tauri 每個 zip 多約 28 MB，且多數使用者可能用 Ollama
+或雲端 API；一鍵下載只在需要時取得，來源與授權也最清楚。
+
+- 固定版本：llama.cpp b13642，`llama-b13642-bin-win-cpu-x64.zip`
+  （Windows CPU x64，27,765,248 bytes），官方 URL：
+  https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-cpu-x64.zip
+  SHA-256：fc193cab4a3bc2b927936e15d541736d66e7b29946ce5e64304bf9ea42aaafb6
+  （2026-12-23 實際下載核實，與 GitHub API digest 相符；zip 內含
+  llama-server.exe。授權 MIT，Copyright (c) 2023-2026 The ggml authors。）
+- 流程（Electron JS 與 Tauri Rust 同規格）：模型管理面板偵測不到
+  llama-server 時顯示「一鍵下載 llama-server（約 27 MB）」；按已下載模型
+  的「啟動」而缺 server 時也會先跳確認下載。下載有進度/速度/取消，
+  驗證 SHA-256 後只解出 llama-server.exe + 相依 DLL + 授權檔共 31 檔
+  到 `<模型資料夾>/runtime/llama.cpp-b13642/`（另寫 llama.cpp-NOTICE.txt
+  註明來源/版本/URL/雜湊/MIT），自動填入並儲存 llamaServerPath，
+  之後直接按「啟動」即可。手動指定路徑與 Ollama 選項保留。
+  偵測順序：使用者指定 > 一鍵下載 runtime > PATH。
+- 解壓為自寫最小 ZIP 解析（中央目錄 + inflate，白名單擋路徑穿越與
+  其他工具 exe）；JS 用 zlib、Rust 用 flate2（純 Rust 後端）+ sha2。
+- 未驗證：llama-server.exe 未在真實 Windows 執行（本機 Linux 無 wine）；
+  官方包相依 MSVCP140/VCRUNTIME140（VC++ 執行期），乾淨機器若缺失，
+  啟動會失敗並顯示輸出，需安裝 Microsoft VC++ x64 執行期或改用 Ollama。
+  CPU 版速度依模型大小與硬體而定，大模型建議 Ollama/GPU 或雲端 API。
+## v12 llama-server 內建打包（2026-12-23，取代上方「不打包」結論）
+
+官方 llama.cpp Windows CPU x64 固定版 b13642 二進位隨程式散布，
+使用者下載 GGUF 後一鍵啟動，不需安裝 Ollama/llama.cpp：
+
+- 取得方式：官方 GitHub Releases zip（27,765,248 bytes，
+  SHA-256 fc193cab…afb6，2026-12-23 實際下載核實），
+  `scripts/fetch-llama-server.js` 驗雜湊後只留 llama-server.exe +
+  import 相依 DLL（PE import table 實測閉包）+ 14 個 ggml-cpu-*
+  執行期 CPU backend + 授權檔，共 23 檔 51,704,093 bytes
+  （最終 zip 內約 19.9 MB），放 `vendor/llama.cpp/`，
+  逐檔 SHA-256 在 manifest.json，`npm run check:llama` 可驗證
+  （含 PE x86-64 檢查）。交叉編譯評估後不採用：官方二進位已含
+  多 CPU backend 分流，自建需逐一驗證且無收益。
+- 授權：llama.cpp MIT（NOTICE-llama.cpp.txt 含全文隨附）；
+  libomp 為 Apache-2.0 WITH LLVM-exception
+  （LICENSE-LLVM-OpenMP 官方原檔隨附）。
+- 打包：Electron extraResources `vendor/llama.cpp -> llama.cpp`
+  （main 以 resourcesPath/llama.cpp 傳入）；Tauri
+  bundle.resources `../vendor/llama.cpp -> llama.cpp`
+  （commands 以 resource_dir/llama.cpp 傳入）。偵測順序：
+  使用者指定 > 內建 > v11.1 一鍵下載 runtime（備援）> PATH。
+- 埠管理：偏好埠（UI 預設 8080）被佔用自動改空閒埠，
+  strictPort 才報錯；子程序因埠競態早退換埠重試（最多 3 次）；
+  /health 就緒才回成功，llmPrefs 指向實際埠 /v1，總結/翻譯
+  直接走內建 server。停止 SIGTERM→SIGKILL 並等 exit；
+  Electron before-quit/process exit 與 Tauri RunEvent::Exit
+  同步清理子程序。
+- 執行期相依：MSVCP140/VCRUNTIME140（VC++ Redistributable）
+  官方包未含、本程式亦未隨附；啟動失敗訊息會提示安裝。
+  真實 Windows 啟動/模型載入/串流仍待實機驗證（Linux 只能
+  mock 子程序驗證邏輯，PE 無法執行）。
+
+## v12 Tauri 全功能支援（2026-12-23）
+
+使用者要求 Tauri 版不再出現未移植彈窗，特別是 Office 轉 PDF。
+v10「未搬」清單逐項完成，bridge.js 的 gap() 佔位與 tauri-gap
+事件已移除；全按鈕掃描（模擬 bridge 環境）零未支援彈窗。
+
+| 功能 | Tauri 實作 | 限制（誠實標示） |
+|---|---|---|
+| Office 轉 PDF | Rust `office_to_pdf`：偵測系統 LibreOffice（PATH/Program Files，`PDF_EDITOR_SOFFICE` 可覆寫）headless 轉換；無 LibreOffice 或轉換失敗時內建解析 docx/xlsx/pptx（zip+xml）與 csv/md/txt 回 blocks，前端以內嵌繁中字型排版，頁尾附品質說明 | 內建路徑段落/標題/清單/表格/內嵌圖片保留；浮動圖文、文字方塊、頁首頁尾、欄位、圖形、動畫、精確位置與原字型色彩不還原；公式取快取值，日期/百分比基本格式化；舊格式 doc/xls/ppt 與 odt/ods/odp 需 LibreOffice |
+| 網頁/HTML 轉 PDF | Rust `web_to_pdf`：系統 Edge/Chrome headless `--print-to-pdf` 優先；無瀏覽器或失敗時抓取 HTML 內建解析 blocks 排版 | 內建路徑 CSS 版面、圖片、JS 產生的內容不還原；非 UTF-8 網頁可能亂碼 |
+| OCR | Rust `ocr_status`/`ocr_recognize_cli`：系統 Tesseract CLI（chi_tra+eng）優先；無則前端內建 WASM（tesseract.js + LSTM core + best_int 語言資料，prepare 腳本打包，約 +16MB 未壓縮；CSP 加 `wasm-unsafe-eval`） | best_int 語言資料品質略低於 Electron 版完整版；CLI 辨識中途取消需等該頁完成 |
+| PDF 加密 | 前端 PDFLib `doc.encrypt`（與 Electron 主程序同函式庫/權限對映） | 同 Electron 版 |
+| 數位簽章 | 前端 PDFLib 簽章佔位（ByteRange/Contents/Widget/AcroForm）+ forge PKCS#7 detached（自簽憑證或 P12） | 自簽憑證非第三方 CA，閱讀器顯示身分未驗證（同 Electron 版） |
+| 簽章驗證 | Rust `verify_signatures`（core-lib protect + der）：ByteRange 摘要與 messageDigest 比對、憑證主體/核發者/有效期 | 不驗證憑證鏈信任與撤銷狀態；物件串流/加密文件掃描不到（同 JS 版） |
+| TSA 時間戳記 | Rust `tsa_request`：RFC 3161 請求組裝/回應解析/genTime 擷取，ureq POST | token 以附件嵌入（前端既有流程），重新存檔使既有簽章失效（同 JS 版） |
+| 掃描器 | Rust `scanner_list`/`scanner_scan`：PowerShell + WIA COM（與 scanner.js 同規格） | 需 Windows + WIA 驅動；無裝置時彈窗給檢查步驟與替代流程（掃成圖片→從圖片建立/監看資料夾）；真機掃描未驗證 |
+| 監看資料夾 | Rust `list_dir` + 前端 2 秒輪詢，檔案大小穩定後轉換到「已轉換」子資料夾，`onWatchConverted` 回報 | 程式需保持開啟（同 Electron 版）；輪詢間隔 2 秒 |
+| 圖片剪貼簿 | 前端 `navigator.clipboard.read()` 讀圖片 + 既有寫入 | WebView 剪貼簿權限被拒時退回文字並提示剪貼簿為空 |
+
+驗證（本機 Linux，模擬 bridge 環境）：
+- core-lib `cargo test`：49 passed / 1 ignored（含 LibreOffice
+  實機 headless 轉 docx、假瀏覽器/假 Tesseract CLI、TSA mock
+  server、簽章 fixture 驗證 valid + 竄改判定 tampered）。
+- `cargo check --target x86_64-pc-windows-gnu` 主 crate 通過。
+- `test/v12-tauri-test.js` 69/69（api 對齊、command 註冊對齊、
+  無未支援文案、打包資產/CSP、fixture 跨實作驗證）。
+- `test/ui-v12-tauri-test.js` 16/16：原缺口功能逐項實跑
+  （Office 內建轉 PDF、加密、簽章+驗證 valid、OCR WASM 辨識
+  繁中 fixture、監看自動轉換、剪貼簿圖片、掃描器指引、TSA），
+  全 ribbon 257 個按鈕掃描零未支援彈窗、零 tauri-gap 事件。
+- 未驗證：真實 Windows 執行（LibreOffice/Edge/WIA/Tesseract CLI
+  偵測路徑、WebView2 剪貼簿與 WASM），需 wang 電腦實測。

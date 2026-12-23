@@ -15,10 +15,85 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const crypto = require('crypto');
+const zlib = require('zlib');
+const net = require('net');
 
 const HF_DEFAULT_BASE = 'https://huggingface.co';
 const LLAMA_DEFAULT_PORT = 8080;
 const OLLAMA_DEFAULT_URL = 'http://localhost:11434';
+
+/* v12：llama-server 內建打包。官方 llama.cpp Windows CPU x64 固定版本
+   二進位隨程式散布（vendor/llama.cpp/，Electron extraResources /
+   Tauri bundle.resources 打包到 llama.cpp/），使用者下載 GGUF 後
+   一鍵啟動，不需安裝 Ollama/llama.cpp。取得/驗證腳本
+   scripts/fetch-llama-server.js（下載官方 zip、驗 SHA-256、只留
+   llama-server.exe + import 相依 DLL + ggml-cpu-* CPU backend +
+   授權檔，共 23 檔 51,704,093 bytes，zip 內約 19.9 MB；
+   NOTICE-llama.cpp.txt 含 MIT 全文，LICENSE-LLVM-OpenMP 隨附）。
+   v11.1 的一鍵下載保留為內建檔缺失時的備援（解到
+   <模型資料夾>/runtime/llama.cpp-<版本>/）。
+   版本/URL/雜湊於 2026-12-23 實際下載核實：大小與 SHA-256 相符，
+   逐檔 PE x86-64 檢查通過（真實 Windows 執行仍待實機驗證）。
+   偵測順序：使用者指定 > 內建 > 一鍵下載 runtime > PATH。 */
+const LLAMA_RUNTIME = {
+  version: 'b13642',
+  assetName: 'llama-b13642-bin-win-cpu-x64.zip',
+  url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-cpu-x64.zip',
+  sha256: 'fc193cab4a3bc2b927936e15d541736d66e7b29946ce5e64304bf9ea42aaafb6',
+  sizeBytes: 27765248,
+  license: 'MIT',
+  source: 'https://github.com/ggml-org/llama.cpp'
+};
+function llamaRuntimeDir(modelDir) {
+  return path.join(String(modelDir || ''), 'runtime', 'llama.cpp-' + LLAMA_RUNTIME.version);
+}
+function llamaRuntimeServerPath(modelDir) {
+  return path.join(llamaRuntimeDir(modelDir), 'llama-server.exe');
+}
+/* 內建 llama-server 目錄候選（依序）：呼叫端傳入 bundledDir
+   （Electron main 依 app.isPackaged 算 resourcesPath/llama.cpp 或
+   開發期 vendor/llama.cpp；Tauri Rust 後端傳 resource_dir/llama.cpp）、
+   環境變數 PDF_EDITOR_LLAMA_DIR、開發期相對本檔的 vendor/llama.cpp、
+   打包後 process.resourcesPath/llama.cpp（Electron 主程序才有）。 */
+function bundledLlamaDirs(opts) {
+  opts = opts || {};
+  const dirs = [];
+  const env = opts.env || process.env;
+  if (env && env.PDF_EDITOR_LLAMA_DIR) dirs.push(String(env.PDF_EDITOR_LLAMA_DIR));
+  if ('bundledDir' in opts) {
+    /* 呼叫端明確指定（含空字串=停用內建，測試隔離用）就只用它 */
+    if (opts.bundledDir) dirs.push(String(opts.bundledDir));
+    return dirs;
+  }
+  dirs.push(path.join(__dirname, '..', 'vendor', 'llama.cpp'));
+  if (process.resourcesPath)
+    dirs.push(path.join(process.resourcesPath, 'llama.cpp'));
+  return dirs;
+}
+function bundledLlamaServerPath(opts) {
+  const exists = (opts && opts.existsSync) || fs.existsSync;
+  for (const d of bundledLlamaDirs(opts)) {
+    const p = path.join(d, 'llama-server.exe');
+    if (exists(p)) return p;
+  }
+  return '';
+}
+function llamaRuntimeInfo(modelDir, opts) {
+  const dir = modelDir ? llamaRuntimeDir(modelDir) : '';
+  const serverPath = modelDir ? llamaRuntimeServerPath(modelDir) : '';
+  const downloaded = !!(serverPath && fs.existsSync(serverPath));
+  const bundledPath = bundledLlamaServerPath(opts);
+  return Object.assign({}, LLAMA_RUNTIME, {
+    runtimeDir: dir,
+    /* path/installed 供既有 UI 顯示：內建優先，其次一鍵下載 */
+    path: bundledPath || serverPath,
+    installed: !!(bundledPath || downloaded),
+    bundled: !!bundledPath,
+    bundledPath,
+    downloadedPath: downloaded ? serverPath : ''
+  });
+}
 
 /* 推薦清單（repo id / 檔名寫死；大小為約略值，實際以下載前
    即時抓取的檔案大小與授權為準）。ramGb = 建議系統記憶體。 */
@@ -373,6 +448,12 @@ async function downloadModel(opts) {
   }
 }
 
+function buildLlamaArgs(modelPath, port, extraArgs) {
+  const args = ['--model', String(modelPath), '--host', '127.0.0.1',
+    '--port', String(parseInt(port, 10) || LLAMA_DEFAULT_PORT)];
+  if (Array.isArray(extraArgs)) args.push(...extraArgs.map(String));
+  return args;
+}
 function cancelledError(id) {
   const err = new Error('下載已取消（.part 檔保留，下次下載會自動續傳）。');
   err.code = 'cancelled';
@@ -422,17 +503,216 @@ function detectLlamaServer(opts) {
   }
   const names = (opts.platform || process.platform) === 'win32'
     ? ['llama-server.exe', 'llama-server'] : ['llama-server'];
+  /* v12：內建二進位優先（零安裝、版本固定、已驗雜湊） */
+  const bundledPath = bundledLlamaServerPath(opts);
+  if (bundledPath) {
+    return { found: true, path: bundledPath, bundled: true,
+      source: '本程式內建（llama.cpp ' + LLAMA_RUNTIME.version + '）' };
+  }
+  /* v11.1：一鍵下載的 runtime 優先於 PATH（版本固定、已驗雜湊） */
+  if (opts.dir && exists(llamaRuntimeServerPath(opts.dir))) {
+    return { found: true, path: llamaRuntimeServerPath(opts.dir),
+      source: '本程式一鍵下載（llama.cpp ' + LLAMA_RUNTIME.version + '）' };
+  }
   const dirs = [];
+  if (opts.runtimeDir) dirs.push(opts.runtimeDir);
   if (Array.isArray(opts.extraDirs)) dirs.push(...opts.extraDirs);
   const pathEnv = (opts.env || process.env).PATH || '';
   dirs.push(...pathEnv.split(path.delimiter).filter(Boolean));
   for (const d of dirs) {
     for (const n of names) {
       const p = path.join(d, n);
-      if (exists(p)) return { found: true, path: p, source: 'PATH' };
+      if (exists(p)) return { found: true, path: p,
+        source: (opts.dir && d === llamaRuntimeDir(opts.dir))
+          ? '本程式一鍵下載（llama.cpp ' + LLAMA_RUNTIME.version + '）' : 'PATH' };
     }
   }
   return { found: false, path: '', source: '' };
+}
+
+
+/* ---------- v11.1 llama-server 一鍵下載/解壓 ---------- */
+
+/* 只解出需要的檔案：llama-server.exe、全部相依 DLL、授權檔。
+   其餘工具 exe（llama-cli/bench/quantize 等）不解，避免多佔空間。 */
+function isRuntimeEntry(name) {
+  const base = String(name || '').split('/').pop();
+  if (!base || base !== String(name || '').replace(/\/$/, '')) return false;
+  return base === 'llama-server.exe' || /\.dll$/i.test(base) ||
+    /^LICENSE/i.test(base);
+}
+
+/* 最小 ZIP 解壓（中央目錄解析 + zlib inflate；stored/deflate）。
+   不引入新相依；路徑穿越與非白名單檔案一律跳過/報錯。 */
+function extractRuntimeZip(zipPath, destDir) {
+  const buf = fs.readFileSync(zipPath);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65536); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('下載檔不是有效的 ZIP（找不到中央目錄），請重新下載。');
+  const count = buf.readUInt16LE(eocd + 10);
+  let off = buf.readUInt32LE(eocd + 16);
+  const extracted = [];
+  fs.mkdirSync(destDir, { recursive: true });
+  for (let n = 0; n < count; n++) {
+    if (buf.readUInt32LE(off) !== 0x02014b50)
+      throw new Error('ZIP 中央目錄損壞，請重新下載 llama-server。');
+    const method = buf.readUInt16LE(off + 10);
+    const compSize = buf.readUInt32LE(off + 20);
+    const nameLen = buf.readUInt16LE(off + 28);
+    const extraLen = buf.readUInt16LE(off + 30);
+    const commentLen = buf.readUInt16LE(off + 32);
+    const localOff = buf.readUInt32LE(off + 42);
+    const name = buf.toString('utf8', off + 46, off + 46 + nameLen);
+    off += 46 + nameLen + extraLen + commentLen;
+    if (!isRuntimeEntry(name)) continue;
+    if (buf.readUInt32LE(localOff) !== 0x04034b50)
+      throw new Error('ZIP 本機檔頭損壞（' + name + '），請重新下載 llama-server。');
+    const lNameLen = buf.readUInt16LE(localOff + 26);
+    const lExtraLen = buf.readUInt16LE(localOff + 28);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    const comp = buf.subarray(dataStart, dataStart + compSize);
+    let data;
+    if (method === 0) data = Buffer.from(comp);
+    else if (method === 8) data = zlib.inflateRawSync(comp);
+    else throw new Error('ZIP 使用不支援的壓縮方式（' + method + '，' + name + '）。');
+    const dest = path.join(destDir, path.basename(name));
+    fs.writeFileSync(dest, data);
+    extracted.push(path.basename(name));
+  }
+  if (!extracted.includes('llama-server.exe'))
+    throw new Error('官方 ZIP 內找不到 llama-server.exe，已停止安裝，請回報此問題。');
+  return extracted.sort();
+}
+
+function runtimeNoticeText() {
+  return [
+    'llama-server 來源與授權',
+    '======================',
+    '來源：llama.cpp 官方 GitHub Releases（' + LLAMA_RUNTIME.source + '）',
+    '版本：' + LLAMA_RUNTIME.version + '（Windows CPU x64）',
+    '下載檔：' + LLAMA_RUNTIME.assetName,
+    '下載 URL：' + LLAMA_RUNTIME.url,
+    'SHA-256：' + LLAMA_RUNTIME.sha256,
+    '授權：MIT License（Copyright (c) 2023-2026 The ggml authors）',
+    '本目錄只保留 llama-server.exe 與相依 DLL；官方包內的',
+    'LICENSE-LLVM-OpenMP 一併保留。MIT 全文見：',
+    LLAMA_RUNTIME.source + '/blob/' + LLAMA_RUNTIME.version + '/LICENSE',
+    ''
+  ].join('\n');
+}
+
+/* installLlamaRuntime({dir, id, fetchImpl, onProgress, url, sha256, sizeBytes})
+   url/sha256 覆寫僅供測試 mock；正式路徑固定用 LLAMA_RUNTIME。
+   onProgress({kind:'llama-runtime', id, received, total, percent, speedBps})
+   取消：cancelDownload(id)。回傳 {path, runtimeDir, version, extracted, alreadyInstalled?} */
+async function installLlamaRuntime(opts) {
+  opts = opts || {};
+  /* v12：已內建就不用下載（UI 的一鍵下載按鈕直接回成功） */
+  const bundledPath = bundledLlamaServerPath(opts);
+  if (bundledPath) {
+    return { path: bundledPath, runtimeDir: path.dirname(bundledPath),
+      version: LLAMA_RUNTIME.version, extracted: [],
+      alreadyInstalled: true, bundled: true };
+  }
+  if (!opts.dir) throw new Error('尚未指定模型資料夾，無法安裝 llama-server。');
+  const runtimeDir = llamaRuntimeDir(opts.dir);
+  const serverPath = llamaRuntimeServerPath(opts.dir);
+  if (fs.existsSync(serverPath)) {
+    return { path: serverPath, runtimeDir, version: LLAMA_RUNTIME.version,
+      extracted: [], alreadyInstalled: true };
+  }
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  if (!fetchImpl) throw new Error('此環境沒有 fetch，無法下載 llama-server。');
+  const url = opts.url || LLAMA_RUNTIME.url;
+  const expectedSha = String(opts.sha256 || LLAMA_RUNTIME.sha256).toLowerCase();
+  const id = opts.id || ('runtime-' + (++downloadSeq));
+  const zipPart = path.join(opts.dir, 'runtime', LLAMA_RUNTIME.assetName + '.part');
+  fs.mkdirSync(path.dirname(zipPart), { recursive: true });
+  const controller = new AbortController();
+  const state = { controller, repoId: 'llama.cpp', fileName: LLAMA_RUNTIME.assetName,
+    received: 0, total: opts.sizeBytes || LLAMA_RUNTIME.sizeBytes };
+  activeDownloads.set(id, state);
+  const startedAt = Date.now();
+  let lastProgressAt = 0, lastSampleAt = startedAt, lastSampleBytes = 0, speedBps = 0;
+  const emit = (force) => {
+    if (!opts.onProgress) return;
+    const now = Date.now();
+    if (!force && now - lastProgressAt < 100) return;
+    lastProgressAt = now;
+    if (now - lastSampleAt >= 500) {
+      speedBps = Math.round((state.received - lastSampleBytes) * 1000 / (now - lastSampleAt));
+      lastSampleAt = now; lastSampleBytes = state.received;
+    }
+    opts.onProgress({ kind: 'llama-runtime', id,
+      received: state.received, total: state.total,
+      percent: state.total ? Math.min(100, state.received * 100 / state.total) : null,
+      speedBps, resumedFrom: 0 });
+  };
+  try {
+    let res;
+    try {
+      res = await fetchImpl(url, { signal: controller.signal, redirect: 'follow' });
+    } catch (e) {
+      if (controller.signal.aborted)
+        throw new Error('llama-server 下載已取消。');
+      throw new Error('下載 llama-server 連線失敗（官方來源 ' + LLAMA_RUNTIME.source +
+        '）：請確認網路連線後再按一次。原始錯誤：' + (e && e.message ? e.message : e));
+    }
+    if (!res.ok) {
+      throw new Error('下載 llama-server 失敗（HTTP ' + res.status + '）：官方檔案可能暫時無法取得，' +
+        '請稍後再試，或改用 Ollama / 手動指定 llama-server 路徑。');
+    }
+    const len = res.headers && res.headers.get &&
+      parseInt(res.headers.get('content-length'), 10);
+    if (len > 0) state.total = len;
+    const hash = crypto.createHash('sha256');
+    const out = fs.createWriteStream(zipPart, { flags: 'w' });
+    try {
+      for await (const chunk of res.body) {
+        if (controller.signal.aborted) throw new Error('llama-server 下載已取消。');
+        const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        hash.update(b);
+        state.received += b.length;
+        if (!out.write(b)) await new Promise(r => out.once('drain', r));
+        emit(false);
+      }
+    } catch (e) {
+      out.destroy();
+      try { fs.unlinkSync(zipPart); } catch (err) { /* ignore */ }
+      if (controller.signal.aborted) throw new Error('llama-server 下載已取消。');
+      throw new Error('下載 llama-server 中斷：' + (e && e.message ? e.message : e) +
+        '。請確認網路後再按一次下載。');
+    }
+    await new Promise((resolve, reject) => out.end(err => err ? reject(err) : resolve()));
+    const actualSha = hash.digest('hex');
+    if (actualSha !== expectedSha) {
+      try { fs.unlinkSync(zipPart); } catch (e) { /* ignore */ }
+      throw new Error('llama-server 下載檔 SHA-256 不符（預期 ' + expectedSha +
+        '，實際 ' + actualSha + '），已刪除下載檔，請重新下載；若仍不符請勿使用。');
+    }
+    emit(true);
+    /* 先解到暫存目錄，成功才換到正式目錄，避免半套 DLL 被誤用 */
+    const staging = runtimeDir + '.staging';
+    fs.rmSync(staging, { recursive: true, force: true });
+    let extracted;
+    try {
+      extracted = extractRuntimeZip(zipPart, staging);
+      fs.writeFileSync(path.join(staging, 'llama.cpp-NOTICE.txt'), runtimeNoticeText());
+    } catch (e) {
+      fs.rmSync(staging, { recursive: true, force: true });
+      throw new Error('解壓 llama-server 失敗：' + (e && e.message ? e.message : e));
+    } finally {
+      try { fs.unlinkSync(zipPart); } catch (e) { /* ignore */ }
+    }
+    fs.rmSync(runtimeDir, { recursive: true, force: true });
+    fs.renameSync(staging, runtimeDir);
+    return { path: serverPath, runtimeDir, version: LLAMA_RUNTIME.version,
+      url, sha256: actualSha, extracted, alreadyInstalled: false };
+  } finally {
+    activeDownloads.delete(id);
+  }
 }
 
 /* ---------- 推論啟動/停止（llama-server / Ollama） ---------- */
@@ -513,6 +793,46 @@ async function ollamaPull(opts) {
   }
 }
 
+/* ---------- 埠管理（v12） ----------
+   findFreePort(preferred)：preferred 可綁就用它；被佔用/不合法時
+   改綁 127.0.0.1:0 由 OS 配空閒埠。strict=true 時被佔用直接 throw
+   （使用者明確要求固定埠）。注意綁定檢查與子程序真正 bind 之間
+   有競態，startLlama 另有「子程序因埠被佔用早退就換埠重試」。 */
+function tryBindPort(port) {
+  return new Promise(resolve => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(null));
+    srv.listen(port, '127.0.0.1', () => {
+      const actual = srv.address().port;
+      srv.close(() => resolve(actual));
+    });
+  });
+}
+async function findFreePort(preferred, opts) {
+  opts = opts || {};
+  const want = parseInt(preferred, 10);
+  if (want >= 1024 && want <= 65535) {
+    const got = await tryBindPort(want);
+    if (got === want) return want;
+    if (opts.strict) {
+      const err = new Error('port ' + want + ' 已被其他服務佔用，' +
+        '請先關閉它，或改用自動選埠。');
+      err.code = 'port-in-use';
+      throw err;
+    }
+  } else if (opts.strict && preferred !== undefined && preferred !== null &&
+             preferred !== 0 && preferred !== 'auto') {
+    throw new Error('port 不合法（需 1024-65535）：' + preferred);
+  }
+  const auto = await tryBindPort(0);
+  if (!auto) throw new Error('找不到可用的本機 port，無法啟動 llama-server。');
+  return auto;
+}
+function isPortInUseLog(text) {
+  return /address already in use|failed to bind|bind.*(fail|error)|EADDRINUSE|無法.*綁定/i
+    .test(String(text || ''));
+}
+
 /* 推論狀態機（單例供主程序用；測試以 factory 建獨立實例）。
    state: {kind:'llama'|'ollama', model, modelPath, port, baseUrl, pid, startedAt} */
 function createInferenceManager(deps) {
@@ -555,6 +875,10 @@ function createInferenceManager(deps) {
         new Promise(r => setTimeout(r, 3000))
       ]);
       try { c.kill('SIGKILL'); } catch (e) { /* ignore */ }
+      await Promise.race([
+        new Promise(r => c.once('exit', r)),
+        new Promise(r => setTimeout(r, 1000))
+      ]);
     } else if (prev && prev.kind === 'ollama') {
       /* 卸載 Ollama 模型釋放記憶體（失敗忽略，Ollama 本身繼續跑） */
       try {
@@ -568,7 +892,22 @@ function createInferenceManager(deps) {
     return { running: false, stopped: prev ? prev.kind : null };
   }
 
-  /* start({kind:'llama', modelPath, serverPath, port, extraArgs, healthTimeoutMs})
+  /* 程式結束時同步清理子程序（before-quit / process exit 用，
+     不等 async stop，避免 llama-server 變孤兒佔埠/記憶體）。 */
+  function killSync() {
+    state = null;
+    if (child) {
+      const c = child; child = null;
+      try { c.kill('SIGKILL'); } catch (e) { /* ignore */ }
+      return true;
+    }
+    return false;
+  }
+
+  /* start({kind:'llama', modelPath, serverPath, bundledDir, port,
+       strictPort, extraArgs, healthTimeoutMs})
+     port 省略/0/'auto' = 自動選空閒埠；給定 port 被佔用時自動改埠
+     （strictPort=true 才報錯）。實際埠回在 status.port / llmPrefs。
      start({kind:'ollama', ollamaModel, ollamaUrl, onProgress})
      -> status + llmPrefs（前端寫入偏好設定後總結/翻譯直接可用） */
   async function start(opts) {
@@ -578,65 +917,100 @@ function createInferenceManager(deps) {
   }
 
   async function startLlama(opts) {
-    const port = parseInt(opts.port, 10) || LLAMA_DEFAULT_PORT;
     const modelPath = String(opts.modelPath || '');
     if (!modelPath || !fs.existsSync(modelPath))
       throw new Error('找不到模型檔：' + (modelPath || '（未指定）') + '，請先下載模型。');
-    if (state && state.kind === 'llama' && state.modelPath === modelPath && state.port === port)
+    /* 同模型已在跑：直接回現況（埠以實際為準，不因 UI 預設 8080 重啟） */
+    if (state && state.kind === 'llama' && state.modelPath === modelPath &&
+        !(opts.strictPort && parseInt(opts.port, 10) &&
+          state.port !== parseInt(opts.port, 10)))
       return Object.assign(status(), { llmPrefs: llmPrefsFor(state) });
-    const detected = detectLlamaServer({ explicitPath: opts.serverPath, extraDirs: opts.extraDirs });
+    const detected = detectLlamaServer({
+      explicitPath: opts.serverPath, extraDirs: opts.extraDirs,
+      dir: opts.dir, bundledDir: opts.bundledDir
+    });
     if (!detected.found) {
-      throw new Error('找不到 llama-server（llama.cpp）。請先安裝 llama.cpp 並把 llama-server ' +
-        '放進 PATH，或在模型管理面板指定 llama-server 路徑；也可以改用 Ollama 啟動。' +
-        '（打包評估見 ENGINE.md，目前不內建二進位檔。）');
+      throw new Error('找不到 llama-server（內建檔案可能遺失）。' +
+        '請在模型管理面板按「一鍵下載 llama-server」（從 llama.cpp 官方下載，約 27 MB），' +
+        '或手動指定路徑，也可以改用 Ollama 啟動。');
     }
     await stop();
-    const baseUrl = 'http://127.0.0.1:' + port;
-    if (await probeOk(baseUrl + '/health', fetchImpl, 800) ||
-        await probeOk(baseUrl + '/v1/models', fetchImpl, 800)) {
-      throw new Error('port ' + port + ' 已有其他服務在跑，請先關閉它，或換一個 port 再啟動。');
-    }
-    const args = ['--model', modelPath, '--host', '127.0.0.1', '--port', String(port)];
-    if (Array.isArray(opts.extraArgs)) args.push(...opts.extraArgs.map(String));
-    childLogTail = '';
-    let exited = null;
-    child = spawnImpl(detected.path, args, { windowsHide: true });
-    const thisChild = child;
-    const onData = (d) => {
-      childLogTail = (childLogTail + d.toString('utf8')).slice(-4000);
-    };
-    if (child.stdout) child.stdout.on('data', onData);
-    if (child.stderr) child.stderr.on('data', onData);
-    child.on('error', (e) => { exited = exited || ('啟動失敗：' + e.message); });
-    child.on('exit', (code) => {
-      exited = exited || ('llama-server 已結束（exit ' + code + '）');
-      if (child === thisChild) { child = null; state = null; }
-    });
-
-    const deadline = Date.now() + (opts.healthTimeoutMs || 180000);
-    while (Date.now() < deadline) {
-      if (exited) {
-        child = null;
-        throw new Error(exited + '。llama-server 輸出（末段）：' +
-          (childLogTail.trim().slice(-800) || '（無）'));
+    const preferred = (opts.port === undefined || opts.port === null)
+      ? LLAMA_DEFAULT_PORT : opts.port;
+    let port = await findFreePort(preferred, { strict: !!opts.strictPort });
+    const maxAttempts = opts.strictPort ? 1 : 3;
+    let lastError = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const baseUrl = 'http://127.0.0.1:' + port;
+      /* 埠上已有別的服務回應（findFreePort 後的競態/strict 情況）：
+         非 strict 就換空閒埠，不誤連到別人的服務。 */
+      if (await probeOk(baseUrl + '/health', fetchImpl, 500) ||
+          await probeOk(baseUrl + '/v1/models', fetchImpl, 500)) {
+        if (opts.strictPort)
+          throw new Error('port ' + port + ' 已有其他服務在跑，請先關閉它，或換一個 port 再啟動。');
+        port = await findFreePort(0);
+        continue;
       }
-      if (await probeOk(baseUrl + '/health', fetchImpl, 1500) ||
-          await probeOk(baseUrl + '/v1/models', fetchImpl, 1500)) {
+      const args = buildLlamaArgs(modelPath, port, opts.extraArgs);
+      childLogTail = '';
+      let exited = null;
+      /* cwd 設在 server 目錄：同目錄 DLL 與 ggml-cpu-* backend 載入最穩 */
+      child = spawnImpl(detected.path, args,
+        { windowsHide: true, cwd: path.dirname(detected.path) });
+      const thisChild = child;
+      const onData = (d) => {
+        childLogTail = (childLogTail + d.toString('utf8')).slice(-4000);
+      };
+      if (child.stdout) child.stdout.on('data', onData);
+      if (child.stderr) child.stderr.on('data', onData);
+      child.on('error', (e) => { exited = exited || ('啟動失敗：' + e.message); });
+      child.on('exit', (code) => {
+        exited = exited || ('llama-server 已結束（exit ' + code + '）');
+        if (child === thisChild) { child = null; state = null; }
+      });
+      const deadline = Date.now() + (opts.healthTimeoutMs || 180000);
+      let healthy = false;
+      while (Date.now() < deadline) {
+        if (exited) break;
+        /* /health 載入中回 503、就緒回 200；/v1/models 為備援探測 */
+        if (await probeOk(baseUrl + '/health', fetchImpl, 1500) ||
+            await probeOk(baseUrl + '/v1/models', fetchImpl, 1500)) {
+          healthy = true;
+          break;
+        }
+        await new Promise(r => setTimeout(r, opts.pollMs || 500));
+      }
+      if (healthy) {
         state = {
           kind: 'llama',
           model: path.basename(modelPath),
           modelPath, port, baseUrl,
           serverPath: detected.path,
-          pid: child.pid || null,
+          serverSource: detected.source || '',
+          bundled: !!detected.bundled,
+          pid: thisChild.pid || null,
           startedAt: new Date().toISOString()
         };
         return Object.assign(status(), { llmPrefs: llmPrefsFor(state) });
       }
-      await new Promise(r => setTimeout(r, opts.pollMs || 500));
+      const logTail = childLogTail.trim().slice(-800) || '（無）';
+      if (exited) {
+        child = null;
+        lastError = new Error(exited + '。llama-server 輸出（末段）：' + logTail +
+          '。若提示缺 MSVCP140.dll / VCRUNTIME140.dll，請安裝 Microsoft ' +
+          'Visual C++ 2015-2022 x64 Redistributable 後再試。');
+        /* 埠被搶走（競態）才換埠重試；模型/記憶體等錯誤直接回報 */
+        if (attempt < maxAttempts && isPortInUseLog(childLogTail)) {
+          port = await findFreePort(0);
+          continue;
+        }
+        throw lastError;
+      }
+      await stop();
+      throw new Error('llama-server 啟動逾時（模型載入太久或記憶體不足）。輸出（末段）：' +
+        logTail);
     }
-    await stop();
-    throw new Error('llama-server 啟動逾時（模型載入太久或記憶體不足）。輸出（末段）：' +
-      (childLogTail.trim().slice(-800) || '（無）'));
+    throw lastError || new Error('llama-server 啟動失敗（找不到可用 port）。');
   }
 
   async function startOllama(opts) {
@@ -684,13 +1058,14 @@ function createInferenceManager(deps) {
     ]);
     return {
       inference: status(),
-      llamaServer: detectLlamaServer({ explicitPath: opts.serverPath, extraDirs: opts.extraDirs }),
+      llamaServer: detectLlamaServer({ explicitPath: opts.serverPath, extraDirs: opts.extraDirs, dir: opts.dir, bundledDir: opts.bundledDir }),
+      llamaRuntime: llamaRuntimeInfo(opts.dir, opts),
       ollama,
       downloads: listActiveDownloads()
     };
   }
 
-  return { start, stop, status, fullStatus, llmPrefsFor };
+  return { start, stop, killSync, status, fullStatus, llmPrefsFor };
 }
 
 const defaultInference = createInferenceManager();
@@ -702,5 +1077,8 @@ module.exports = {
   validRepoId, validFileName, localModelPath, redactToken,
   hfSearch, hfFiles, downloadModel, cancelDownload, listActiveDownloads,
   listLocalModels, detectLlamaServer, probeOllama, ollamaPull,
+  LLAMA_RUNTIME, llamaRuntimeDir, llamaRuntimeServerPath, llamaRuntimeInfo,
+  bundledLlamaDirs, bundledLlamaServerPath, findFreePort, isPortInUseLog,
+  installLlamaRuntime, extractRuntimeZip, isRuntimeEntry, buildLlamaArgs,
   createInferenceManager, defaultInference
 };

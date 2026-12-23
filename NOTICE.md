@@ -30,6 +30,17 @@
 | electron | ^31.7.0 | MIT |
 | electron-builder | ^24.13.3 | MIT |
 
+## 內建 llama.cpp（v12 起，僅發行 zip 隨附，repo 不含二進位）
+
+- llama.cpp llama-server b13642（Windows CPU x64）：MIT License，
+  Copyright (c) 2023-2026 The ggml authors。來源
+  https://github.com/ggml-org/llama.cpp ，官方 zip SHA-256
+  fc193cab4a3bc2b927936e15d541736d66e7b29946ce5e64304bf9ea42aaafb6。
+  repo 內以 `node scripts/fetch-llama-server.js` 取得並驗證到
+  `vendor/llama.cpp/`（已 gitignore）；發行 zip 內附
+  `llama.cpp/NOTICE-llama.cpp.txt`（MIT 全文）與
+  `LICENSE-LLVM-OpenMP`（Apache-2.0 WITH LLVM-exception）。
+
 ## 隨附資產
 
 - `assets/NotoSansTC-Regular.otf`：Noto Sans TC 字型，SIL Open Font License 1.1

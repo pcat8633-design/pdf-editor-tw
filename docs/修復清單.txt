@@ -324,3 +324,55 @@ bridge.js 對映 window.api。未搬功能（OCR/加密/簽章/Office 轉檔/
   旋轉翻轉/亮度對比飽和/模糊銳化/灰階反相/復原重做/另存，寫回底層圖片。
 - HuggingFace 模型管理：搜尋 GGUF/檔案列表/下載（進度/取消/續傳）/
   推薦清單/啟動本機推論（llama-server 或 Ollama）供總結翻譯使用。
+
+【v11.1（llama-server 一鍵取得，修 v11 預期卡點）】
+- 問題：v11 可下載 GGUF，但 llama-server 未內建、PATH 沒有且未裝
+  Ollama 時，按「啟動」必失敗（空按鈕體驗）。
+- 修法：模型管理面板偵測不到時顯示「一鍵下載 llama-server（約 27 MB）」；
+  按模型「啟動」缺 server 時先確認下載、下載完自動接著啟動。來源為
+  llama.cpp 官方 GitHub Releases 固定版 b13642（Windows CPU x64，
+  27,765,248 bytes，SHA-256 fc193cab…afb6，MIT 授權），下載有進度/
+  取消/失敗中文訊息，驗雜湊後只解出 llama-server.exe+相依 DLL+授權
+  共 31 檔到模型資料夾 runtime/llama.cpp-b13642/，自動填路徑。
+  Electron 與 Tauri 兩後端同規格；手動路徑與 Ollama 保留。
+- 驗證：官方資產實際下載核對大小/SHA-256/zip 內容；JS 與 Rust 解壓
+  真官方 zip 皆得 31 檔；mock 測試覆蓋缺失→下載→解壓→路徑→啟動指令。
+  未在真實 Windows 執行 llama-server（見 RELEASE-v11.1.md）。
+
+【v12（2026-12-23）檢視/介面/圖片編輯 + 內建 llama.cpp + Tauri 全功能】
+修復（使用者實機回報 Issues #11-#19）：
+1. #11 單頁裁切/滾輪不翻頁：工作區裁切矩陣（縮放模式×窗格×
+   視窗寬）量測修復，符合寬度四邊完整；單頁滾輪上下翻頁。
+2. #12 雙頁/分割無作用：雙頁+封面單獨、分割左右/上下+拖分割線
+   +分割區獨立翻頁，畫面真的切換。
+3. #13 所有模式可編輯：單頁/連續/雙頁/分割皆直接編輯，
+   點哪頁改哪頁，存檔重開驗證。
+4. #14 選單文字遮擋/截斷：全分頁標籤量測（1920/1366/1280 ×
+   DPI 1.5）不截斷不重疊。
+5. #15 兩工具同時高亮：工具高亮唯一，狀態列一致。
+6. #16 圖示大小/文字顯示自訂：右鍵選單+偏好設定，持久化。
+7. #17 圖片編輯器：箭頭 6 形式、粗細滑桿+數值、填滿開關/色/
+   透明度；註解形狀填滿寫入內容串流（ExtGState），存檔重開驗證。
+8. #18 內建 llama.cpp server：官方 b13642 二進位隨包散布
+   （vendor/llama.cpp，23 檔約 50MB，逐檔 SHA-256 manifest；
+   Electron extraResources 與 Tauri resources 皆含），偵測順序
+   指定>內建>一鍵下載 runtime>PATH，埠佔用自動改埠/換埠重試，
+   結束回收子程序。下載模型後一鍵啟動，不需另外安裝。
+9. #19 Tauri 全功能：Office/網頁轉 PDF、OCR、加密、簽章+驗證、
+   TSA、掃描器、監看資料夾、剪貼簿圖片全部實作或可行替代，
+   bridge gap 佔位與 tauri-gap 事件移除，全按鈕掃描零未支援彈窗。
+整合小修：tauri.conf.json/Cargo 版本對齊 12.0.0（原 11.1.0）；
+v10 測試版本斷言改與 package.json 比對；ui-v7 測試分割檢視
+改對齊 v12 直接開啟行為（原預期選頁對話框）。
+驗證（Linux 模擬環境，2026-12-23 整合重跑）：
+・npm test 642 項全過（含 v12 llama bundled 37、shape 11）；
+  v12-tauri 靜態 69/69。
+・UI 模擬真實輸入：v12 102/102（DPR 1.5）、v12-tauri 16/16、
+  按鈕稽核 257 顆零死按鈕、shell 77/77、zoom-roundtrip 21/21、
+  core-edit 37/37、v10.1 14/14、zoom-selection 46/46、v6 32/32、
+  v7 22/22、v8 30/30、v9 27/27、v10 14/14。
+・cargo test core-lib：49 passed / 1 ignored（官方 zip 解壓
+  實測需網路資產，ignore）；Tauri Windows 交叉 cargo check 通過。
+未驗證：真實 Windows 執行（Electron/Tauri GUI、llama-server.exe
+啟動與真模型推論、LibreOffice/Edge/WIA/Tesseract CLI 偵測、
+WebView2 剪貼簿/WASM）待實機複測；模擬測試通過不等於實機通過。

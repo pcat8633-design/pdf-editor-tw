@@ -183,8 +183,8 @@ function startMock(handler) {
     ok(fs.existsSync(path.join(root, rel)), '存在 ' + rel);
   }
   const conf = JSON.parse(fs.readFileSync(path.join(root, 'src-tauri/tauri.conf.json'), 'utf8'));
-  ok(conf.version === '11.0.0' && conf.app.withGlobalTauri === true,
-    'tauri.conf.json 版本 11.0.0 + global Tauri');
+  ok(conf.version === require('../package.json').version && conf.app.withGlobalTauri === true,
+    'tauri.conf.json 版本與 package.json 一致 + global Tauri');
   const commands = fs.readFileSync(path.join(root, 'src-tauri/src/commands.rs'), 'utf8');
   for (const name of ['rust_engine', 'llm_chat', 'llm_test', 'read_file_base64',
     'write_file_base64', 'save_overwrite', 'store_get', 'store_set', 'pending_open'])

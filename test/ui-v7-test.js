@@ -160,20 +160,20 @@ app.whenReady().then(async () => {
     /* 分割檢視交換編輯側 */
     await ev('window.AppBridge.goPage(0)'); await sleep(400);
     await clickSel('.panel[data-panel="view"] [data-act="splitView"]');
-    await modalOk(`document.querySelector('#split-page').value = '2';`);
-    await sleep(600);
-    await ev(`document.querySelector('#viewer-wrap').scrollLeft = 900`);
-    await sleep(300);
+    /* v12：分割檢視直接開啟（不再跳選頁對話框），分割頁預設下一頁 */
+    await sleep(800);
+    check('分割檢視直接開啟（v12）', await ev(`window.AppBridge.viewMode === 'split' && window.AppBridge.splitPage === 1`));
     const holder = await ev(`(() => { const el = document.querySelector('#page-holder2');
       const r = el.getBoundingClientRect(); return { hidden: el.hidden, x: r.left + r.width / 2, y: r.top + 30 }; })()`);
     check('分割右側顯示', !holder.hidden);
     await click(holder.x, holder.y);
     await sleep(600);
     const dbg = await ev(`(() => { const el = document.elementFromPoint(${0}, ${0}); return ''; })()`).catch(() => '');
-    check('分割交換到第 2 頁編輯', await ev('window.AppBridge.current') === 1,
+    check('分割區為第 2 頁可編輯（v12 點哪頁改哪頁）', await ev('window.AppBridge.splitPage') === 1,
       'current=' + await ev('window.AppBridge.current') + ' holder=' + JSON.stringify(holder) +
       ' at=' + await ev('(() => { const el = document.elementFromPoint(' + holder.x + ', ' + holder.y + '); return el ? (el.id || el.className) : "none"; })()'));
-    await clickSel('.panel[data-panel="view"] [data-act="splitView"]');
+    await clickSel('#split-close');
+    await sleep(500);
     await ev('window.AppBridge.goPage(0)'); await sleep(400);
 
     /* OCR：選項對話框 → 前處理 → 結果 → 校正低信心字 */

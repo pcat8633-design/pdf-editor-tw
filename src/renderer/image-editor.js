@@ -87,10 +87,19 @@
             '<p class="hint">點選去背／魔術棒在左側工具；不透明度即時預覽，按下方「套用調整」確定（直接按右上「套用」也會包含）。</p></section>' +
           '<section><h4>畫筆與標示</h4>' +
             '<div class="row"><label>顏色</label><input id="ie-color" type="color" value="#d32f2f"></div>' +
-            '<div class="row"><label>粗細</label><input id="ie-brush-size" type="range" min="1" max="80" value="6">' +
-            '<span id="ie-brush-size-val">6</span></div>' +
-            '<div class="row"><label>不透明度</label><input id="ie-brush-opacity" type="range" min="10" max="100" value="100">' +
-            '<span id="ie-brush-opacity-val">100%</span></div></section>' +
+            '<div class="row"><label>粗細</label><input id="ie-brush-size" type="range" min="0.5" max="120" step="0.5" value="6">' +
+            '<input id="ie-brush-size-num" type="number" min="0.5" max="300" step="0.5" value="6" title="粗細數值（可自訂，像素）"></div>' +
+            '<div class="row"><label>不透明度</label><input id="ie-brush-opacity" type="range" min="0" max="100" value="100">' +
+            '<span id="ie-brush-opacity-val">100%</span></div>' +
+            '<div class="row"><label>箭頭形式</label><select id="ie-arrow-style" title="箭頭形式">' +
+            '<option value="solid">實心箭頭</option><option value="hollow">空心箭頭</option>' +
+            '<option value="double">雙向箭頭</option><option value="curved">彎曲箭頭</option>' +
+            '<option value="thick">粗箭頭</option><option value="open">線條箭頭</option></select></div>' +
+            '<div class="row"><label>填滿</label><input id="ie-fill-on" type="checkbox" title="圓圈/方框填滿開關">' +
+            '<input id="ie-fill-color" type="color" value="#ffee58" title="填滿色"></div>' +
+            '<div class="row"><label>填滿透明</label><input id="ie-fill-opacity" type="range" min="0" max="100" value="50">' +
+            '<input id="ie-fill-opacity-num" type="number" min="0" max="100" value="50" title="填滿不透明度 %（可自訂）"></div>' +
+            '<p class="hint">填滿套用到矩形/橢圓（及空心、粗箭頭內部）；粗細滑桿與數值可互相同步自訂。</p></section>' +
           '<section><h4>標註文字</h4>' +
             '<div class="row"><input id="ie-text" type="text" placeholder="輸入文字後點圖片位置" style="flex:1;min-width:0"></div>' +
             '<div class="row"><label>字級</label><input id="ie-text-size" type="number" min="8" max="400" value="36"><span>像素</span></div></section>' +
@@ -121,7 +130,8 @@
       'ie-stage', 'ie-wrap', 'ie-canvas', 'ie-preview', 'ie-crop-apply', 'ie-crop-clear',
       'ie-crop-info', 'ie-rw', 'ie-rh', 'ie-rpct', 'ie-rlock', 'ie-resize-apply',
       'ie-tol', 'ie-tol-val', 'ie-bg-swatch', 'ie-bg-hex', 'ie-opacity', 'ie-opacity-val',
-      'ie-color', 'ie-brush-size', 'ie-brush-size-val', 'ie-brush-opacity',
+      'ie-color', 'ie-brush-size', 'ie-brush-size-num', 'ie-brush-opacity',
+      'ie-arrow-style', 'ie-fill-on', 'ie-fill-color', 'ie-fill-opacity', 'ie-fill-opacity-num',
       'ie-brush-opacity-val', 'ie-text', 'ie-text-size', 'ie-rot-left', 'ie-rot-right',
       'ie-angle', 'ie-rot-apply', 'ie-flip-h', 'ie-flip-v', 'ie-bright', 'ie-bright-val',
       'ie-contrast', 'ie-contrast-val', 'ie-sat', 'ie-sat-val', 'ie-adjust-apply',
@@ -464,37 +474,122 @@
     var p = el('ie-preview');
     p.getContext('2d').clearRect(0, 0, p.width, p.height);
   }
+  function lineWidthVal() {
+    var v = parseFloat(el('ie-brush-size-num') ? el('ie-brush-size-num').value
+      : el('ie-brush-size').value);
+    return Math.max(0.5, Math.min(300, v || 6));
+  }
+  function fillStyle() {
+    return {
+      on: !!(el('ie-fill-on') && el('ie-fill-on').checked),
+      color: el('ie-fill-color') ? el('ie-fill-color').value : '#ffee58',
+      opacity: Math.max(0, Math.min(100,
+        parseFloat(el('ie-fill-opacity-num') ? el('ie-fill-opacity-num').value : 50) || 0)) / 100
+    };
+  }
   function markStyle(c) {
     c.strokeStyle = el('ie-color').value;
     c.fillStyle = el('ie-color').value;
-    c.lineWidth = +el('ie-brush-size').value;
+    c.lineWidth = lineWidthVal();
     c.globalAlpha = +el('ie-brush-opacity').value / 100;
     c.lineCap = 'round';
     c.lineJoin = 'round';
   }
+  function arrowHead(c, tipX, tipY, ang, style) {
+    var head = Math.max(12, lineWidthVal() * 3.5);
+    var p1x = tipX - head * Math.cos(ang - Math.PI / 6);
+    var p1y = tipY - head * Math.sin(ang - Math.PI / 6);
+    var p2x = tipX - head * Math.cos(ang + Math.PI / 6);
+    var p2y = tipY - head * Math.sin(ang + Math.PI / 6);
+    var f = fillStyle();
+    if (style === 'open') {
+      c.beginPath();
+      c.moveTo(p1x, p1y); c.lineTo(tipX, tipY); c.lineTo(p2x, p2y);
+      c.stroke();
+      return;
+    }
+    c.beginPath();
+    c.moveTo(tipX, tipY); c.lineTo(p1x, p1y); c.lineTo(p2x, p2y);
+    c.closePath();
+    if (style === 'hollow') {
+      if (f.on) {
+        var oldA = c.globalAlpha, oldF = c.fillStyle;
+        c.fillStyle = f.color;
+        c.globalAlpha = oldA * f.opacity;
+        c.fill();
+        c.globalAlpha = oldA; c.fillStyle = oldF;
+      }
+      c.stroke();
+    } else c.fill();
+  }
   function drawShape(c, tool, x0, y0, x1, y1) {
     markStyle(c);
+    var f = fillStyle();
+    var baseAlpha = c.globalAlpha;
+    var fillPath = function () {
+      if (!f.on) return;
+      var oldF = c.fillStyle;
+      c.fillStyle = f.color;
+      c.globalAlpha = baseAlpha * f.opacity;
+      c.fill();
+      c.globalAlpha = baseAlpha; c.fillStyle = oldF;
+    };
     if (tool === 'rect') {
-      c.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+      c.beginPath();
+      c.rect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+      fillPath();
+      c.stroke();
     } else if (tool === 'ellipse') {
       c.beginPath();
       c.ellipse((x0 + x1) / 2, (y0 + y1) / 2,
         Math.abs(x1 - x0) / 2, Math.abs(y1 - y0) / 2, 0, 0, Math.PI * 2);
+      fillPath();
       c.stroke();
     } else if (tool === 'highlight') {
       c.globalAlpha = (+el('ie-brush-opacity').value / 100) * 0.35;
       c.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
     } else if (tool === 'arrow') {
-      c.beginPath();
-      c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+      var style = el('ie-arrow-style') ? el('ie-arrow-style').value : 'solid';
       var ang = Math.atan2(y1 - y0, x1 - x0);
-      var head = Math.max(12, +el('ie-brush-size').value * 3.5);
-      c.beginPath();
-      c.moveTo(x1, y1);
-      c.lineTo(x1 - head * Math.cos(ang - Math.PI / 6), y1 - head * Math.sin(ang - Math.PI / 6));
-      c.lineTo(x1 - head * Math.cos(ang + Math.PI / 6), y1 - head * Math.sin(ang + Math.PI / 6));
-      c.closePath();
-      c.fill();
+      var len = Math.hypot(x1 - x0, y1 - y0) || 1;
+      if (style === 'thick') {
+        var headLen = Math.min(len * 0.45, Math.max(24, lineWidthVal() * 6));
+        var hw = Math.max(12, lineWidthVal() * 2.6);
+        var sw = hw * 0.42;
+        var ux = Math.cos(ang), uy = Math.sin(ang), nx = -uy, ny = ux;
+        var bx = x1 - ux * headLen, by = y1 - uy * headLen;
+        var pts = [
+          [x0 + nx * sw, y0 + ny * sw], [bx + nx * sw, by + ny * sw],
+          [bx + nx * hw, by + ny * hw], [x1, y1],
+          [bx - nx * hw, by - ny * hw], [bx - nx * sw, by - ny * sw],
+          [x0 - nx * sw, y0 - ny * sw]
+        ];
+        c.beginPath();
+        pts.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
+        c.closePath();
+        if (f.on) {
+          var oldF2 = c.fillStyle;
+          c.fillStyle = f.color;
+          c.globalAlpha = baseAlpha * Math.max(f.opacity, 0.85);
+          c.fill();
+          c.globalAlpha = baseAlpha; c.fillStyle = oldF2;
+        } else c.fill();
+        c.stroke();
+      } else if (style === 'curved') {
+        var mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+        var bend = len * 0.28;
+        var cxp = mx - Math.sin(ang) * bend, cyp = my + Math.cos(ang) * bend;
+        c.beginPath();
+        c.moveTo(x0, y0);
+        c.quadraticCurveTo(cxp, cyp, x1, y1);
+        c.stroke();
+        arrowHead(c, x1, y1, Math.atan2(y1 - cyp, x1 - cxp), 'solid');
+      } else {
+        c.beginPath();
+        c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+        arrowHead(c, x1, y1, ang, style);
+        if (style === 'double') arrowHead(c, x0, y0, ang + Math.PI, 'solid');
+      }
     }
     c.globalAlpha = 1;
   }
@@ -744,8 +839,25 @@
       previewAdjust();
     });
     el('ie-brush-size').addEventListener('input', function () {
-      el('ie-brush-size-val').textContent = el('ie-brush-size').value;
+      el('ie-brush-size-num').value = el('ie-brush-size').value;
     });
+    el('ie-brush-size-num').addEventListener('input', function () {
+      el('ie-brush-size').value = Math.min(120, lineWidthVal());
+    });
+    el('ie-fill-opacity').addEventListener('input', function () {
+      el('ie-fill-opacity-num').value = el('ie-fill-opacity').value;
+    });
+    el('ie-fill-opacity-num').addEventListener('input', function () {
+      el('ie-fill-opacity').value = el('ie-fill-opacity-num').value;
+    });
+    var syncFillEnabled = function () {
+      var on = el('ie-fill-on').checked;
+      ['ie-fill-color', 'ie-fill-opacity', 'ie-fill-opacity-num'].forEach(function (id) {
+        el(id).disabled = !on;
+      });
+    };
+    el('ie-fill-on').addEventListener('change', syncFillEnabled);
+    syncFillEnabled();
     el('ie-brush-opacity').addEventListener('input', function () {
       el('ie-brush-opacity-val').textContent = el('ie-brush-opacity').value + '%';
     });

@@ -126,9 +126,11 @@ function buildPanel() {
     '<div class="row"><label>llama port</label>' +
     '<input id="mm-port" type="number" min="1024" max="65535" style="width:90px">' +
     '<button id="mm-port-save">儲存</button></div>' +
-    '<p class="hint">llama-server 來自 llama.cpp（https://github.com/ggml-org/llama.cpp ' +
-    '下載 release 或自行編譯）；本程式不內建二進位檔，評估見 ENGINE.md。' +
-    '沒有 llama-server 時可改用 Ollama（https://ollama.com）。</p>' +
+    '<div class="row"><button id="mm-runtime-install">一鍵下載 llama-server（約 27 MB）</button></div>' +
+    '<p class="hint" id="mm-runtime-hint">還沒有 llama-server 也沒關係：按上面按鈕，' +
+    '程式會從 llama.cpp 官方 GitHub Releases（ggml-org/llama.cpp，MIT 授權）下載固定版本 ' +
+    'Windows CPU x64 包、驗證 SHA-256 後自動設定路徑，下載完就能按模型的「啟動」。' +
+    '也可以手動指定路徑，或改用 Ollama（https://ollama.com）。</p>' +
     '<p class="hint" id="mm-msg"></p>' +
     '</div>';
   document.body.appendChild(back);
@@ -149,6 +151,7 @@ function buildPanel() {
     }
   });
   $('#mm-ollama-start', back).addEventListener('click', startOllama);
+  $('#mm-runtime-install', back).addEventListener('click', () => installRuntime(true));
   $('#mm-dir-change', back).addEventListener('click', async () => {
     const dir = await window.api.chooseFolder('選擇模型資料夾');
     if (!dir) return;
@@ -244,13 +247,32 @@ async function refreshStatus() {
     }
     html += '<div class="hint">llama-server：' +
       (llama.found ? '已找到（' + esc(llama.path) + '）'
-        : '未找到（PATH 無 llama-server，可在下方指定路徑，或改用 Ollama）') + '</div>';
+        : '尚未安裝。按「一鍵下載 llama-server」即可自動取得（官方 llama.cpp，約 27 MB），' +
+          '或在下方手動指定路徑 / 改用 Ollama。') + '</div>';
+    if (!llama.found)
+      html += '<div class="row"><button id="mm-runtime-install-status">' +
+        '一鍵下載 llama-server（約 27 MB）</button></div>';
     html += '<div class="hint">Ollama：' +
       (ollama.running
         ? '執行中（' + esc(ollama.url) + '），已有模型：' +
           (ollama.models.length ? esc(ollama.models.join('、')) : '（尚無）')
         : '未偵測到（' + esc(ollama.url || 'http://localhost:11434') + '）') + '</div>';
     box.innerHTML = html;
+    const rtBtn = $('#mm-runtime-install-status', panel);
+    if (rtBtn) rtBtn.addEventListener('click', () => installRuntime(true));
+    const rt = s.llamaRuntime || {};
+    const rh = $('#mm-runtime-hint', panel);
+    if (rh && rt.version) rh.textContent = rt.installed
+      ? 'llama-server 已安裝（llama.cpp ' + rt.version + '，MIT 授權，來源 ' + rt.source +
+        '）：' + rt.path + '。按模型的「啟動」即可使用。'
+      : '還沒有 llama-server 也沒關係：按「一鍵下載 llama-server」，程式會從 llama.cpp 官方 ' +
+        'GitHub Releases（' + rt.source + '，MIT 授權）下載固定版本 ' + rt.version +
+        ' Windows CPU x64 包（約 27 MB）、驗證 SHA-256 後自動設定路徑，' +
+        '下載完就能按模型的「啟動」。也可以手動指定路徑，或改用 Ollama。';
+    const rib = $('#mm-runtime-install', panel);
+    if (rib) rib.textContent = rt.installed
+      ? '重新下載 llama-server（llama.cpp ' + (rt.version || '') + '）'
+      : '一鍵下載 llama-server（約 27 MB）';
     $('#mm-stop', panel).disabled = !inf.running;
     const paneStatus = $('#mm-pane-status');
     if (paneStatus) paneStatus.textContent = inf.running
@@ -466,6 +488,13 @@ function hideProgress() {
 }
 function onProgress(p) {
   if (!panel || !activeId || p.id !== activeId) return;
+  if (p.kind === 'llama-runtime') {
+    showProgress('下載 llama-server：' + fmtBytes(p.received) +
+      (p.total ? ' / ' + fmtBytes(p.total) : '') +
+      (p.percent !== null && p.percent !== undefined ? '（' + p.percent.toFixed(1) + '%）' : '') +
+      (p.speedBps ? '・' + fmtBytes(p.speedBps) + '/s' : ''), p.percent);
+    return;
+  }
   if (p.kind === 'ollama-pull') {
     showProgress('Ollama pull：' + (p.status || '') +
       (p.total ? '（' + fmtBytes(p.completed) + ' / ' + fmtBytes(p.total) + '）' : ''),
@@ -491,13 +520,73 @@ async function applyLlmPrefs(result, label) {
   await refreshStatus();
 }
 
+/* v11.1：一鍵下載 llama-server（官方固定版、驗 SHA-256、自動填路徑）。
+   confirmFirst=true 時先跳確認框說明來源/大小/授權。成功回傳路徑，失敗回 null。 */
+async function installRuntime(confirmFirst) {
+  if (busy) { msg('已有下載/啟動進行中，請等它完成或先取消。'); return null; }
+  if (!window.api.modelRuntimeInstall) {
+    msg('此版本後端不支援一鍵下載 llama-server，請更新程式，或手動指定路徑 / 改用 Ollama。');
+    return null;
+  }
+  if (confirmFirst) {
+    const ok = await B.showModal('下載 llama-server',
+      '<p>將從 <b>llama.cpp 官方 GitHub Releases</b>（ggml-org/llama.cpp，MIT 授權）' +
+      '下載固定版本 Windows CPU x64 包，約 27 MB，下載後自動驗證 SHA-256 並設定路徑。</p>' +
+      '<p class="hint">只需要下載一次；之後按模型的「啟動（llama-server）」就能用。' +
+      '也可以取消，改用 Ollama 或手動指定路徑。</p>', '開始下載');
+    if (!ok) return null;
+  }
+  busy = true;
+  activeId = 'runtime-' + Date.now();
+  showProgress('準備下載 llama-server（官方 llama.cpp，約 27 MB）…', null);
+  try {
+    const r = await window.api.modelRuntimeInstall({
+      id: activeId, dir: prefs().modelDir || ''
+    });
+    prefs().llamaServerPath = r.path;
+    await savePrefs();
+    const input = $('#mm-server-path', panel);
+    if (input) input.value = r.path;
+    msg(r.alreadyInstalled
+      ? 'llama-server 已安裝：' + r.path + '。按模型的「啟動」即可使用。'
+      : 'llama-server 下載完成（llama.cpp ' + r.version + '）：' + r.path +
+        '。路徑已自動設定，按模型的「啟動」即可使用。');
+    await refreshStatus();
+    return r.path;
+  } catch (e) {
+    msg(/取消/.test(e.message) ? e.message : '下載 llama-server 失敗：' + e.message);
+    await refreshStatus();
+    return null;
+  } finally {
+    busy = false;
+    activeId = null;
+    hideProgress();
+  }
+}
+
 async function startLlama(model) {
   if (busy) { msg('已有下載/啟動進行中，請等它完成。'); return; }
+  /* 缺 llama-server 時先一鍵取得，不要讓使用者按了啟動才吃錯誤訊息 */
+  try {
+    const s = await window.api.modelStatus({
+      serverPath: prefs().llamaServerPath || '',
+      ollamaUrl: prefs().llmOllamaUrl || 'http://localhost:11434',
+      dir: prefs().modelDir || ''
+    });
+    if (!(s.llamaServer && s.llamaServer.found)) {
+      const installed = await installRuntime(true);
+      if (!installed) {
+        msg('尚未安裝 llama-server，所以還不能啟動。按「一鍵下載 llama-server」' +
+          '下載一次（約 27 MB）後，再按「啟動」即可；或改用 Ollama。');
+        return;
+      }
+    }
+  } catch (e) { /* 狀態查詢失敗就照原流程啟動，由後端回明確錯誤 */ }
   busy = true;
   msg('啟動 llama-server 載入 ' + model.name + ' 中（大模型可能需數十秒）…');
   try {
     const r = await window.api.modelStart({
-      kind: 'llama', modelPath: model.path,
+      kind: 'llama', modelPath: model.path, dir: prefs().modelDir || '',
       serverPath: prefs().llamaServerPath || '',
       port: prefs().llamaPort || 8080
     });

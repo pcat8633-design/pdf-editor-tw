@@ -27,6 +27,7 @@ function applyPrefs() {
   setChk('#search-regex', p.searchRegex);
   setChk('#opt-flatten', p.flattenOnSave);
   if (p.accentColor) document.documentElement.style.setProperty('--accent', p.accentColor);
+  if (window.RibbonDisplay) window.RibbonDisplay.apply(p);
   if (Array.isArray(B.store.recent) && p.recentCount > 0)
     B.store.recent = B.store.recent.slice(0, p.recentCount);
   return p;

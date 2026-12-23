@@ -9,3 +9,4 @@ rust-core/toolchain/
 
 **/target/
 src-tauri/gen/
+vendor/

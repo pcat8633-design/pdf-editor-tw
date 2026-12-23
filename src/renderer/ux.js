@@ -9,13 +9,14 @@
 
   /* ---------- 游標形狀 + 狀態列提示 ---------- */
   const CURSORS = {
-    select: 'default', hand: 'grab', zoomtool: 'zoom-in', textsel: 'text', edittext: 'text',
+    select: 'default', editannot: 'default', hand: 'grab', zoomtool: 'zoom-in', textsel: 'text', edittext: 'text',
     text: 'text', typewriter: 'text', cover: 'text', highlight: 'text', underline: 'text',
     strikeout: 'text', editobjects: 'default', formfield: 'crosshair', measure: 'crosshair',
     measureArea: 'crosshair', perimeter: 'crosshair'
   };
   const HINTS = {
-    select: '選取：點物件選取，拖曳移動，控制點縮放，右鍵選單，方向鍵微移，Ctrl+拖曳複製',
+    select: '選取工具：點物件選取，拖曳移動，控制點縮放，右鍵選單，方向鍵微移，Ctrl+拖曳複製',
+    editannot: '編輯註解工具：點選註解編輯，拖曳移動，控制點縮放，右鍵選單，屬性面板調整',
     hand: '手形：拖曳平移頁面',
     zoomtool: '縮放：框選放大，Alt+點選縮小',
     editobjects: '編輯物件：點頁面既有圖片選取，拖曳移動/拉角縮放/旋轉，右鍵取代或擷取',
@@ -410,7 +411,7 @@
       editObjectAt(e, pending);
       return;
     }
-    if (B.tool === 'select' && (e.ctrlKey || e.metaKey)) {
+    if ((B.tool === 'select' || B.tool === 'editannot') && (e.ctrlKey || e.metaKey)) {
       const hit = hitAnn(e);
       if (!hit) return; // Ctrl+點空白：交給一般選取邏輯（取消選取），不複製
       e.preventDefault(); e.stopPropagation();
@@ -480,14 +481,52 @@
       zoomDrag = null;
     }
   });
+  /* 滾輪：Ctrl+滾輪縮放（錨點=滑鼠）；plain 滾輪先捲動頁面內容，
+     捲到底/頂（或頁面整頁可見無可捲）再滾就翻上下頁（單頁/雙頁/分割）。
+     連續捲動模式有自己的捲動容器，不在此翻頁。 */
+  let wheelAcc = 0, wheelAccDir = 0, wheelAccAt = 0, wheelTurnAt = 0;
   document.addEventListener('wheel', e => {
-    if (!(e.ctrlKey || e.metaKey)) return;
-    if (!e.target.closest('#viewer')) return;
-    e.preventDefault();
-    // 依 delta 量縮放（滑鼠滾輪一格與觸控板小量滑動都平順），錨點=滑鼠位置
+    if (!e.target.closest || !e.target.closest('#viewer-wrap')) return;
+    if (e.target.closest('#scroll-view')) return; // 連續捲動自行處理
+    if (e.target.closest('#split-pane')) return; // 分割區自行捲動/翻頁
     const dy = e.deltaMode === 1 ? e.deltaY * 33 : (e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY);
-    const factor = Math.max(0.5, Math.min(2, Math.exp(-dy * 0.0011)));
-    B.setScale(B.scale * factor, { wheelFactor: factor, clientX: e.clientX, clientY: e.clientY });
+    if (e.ctrlKey || e.metaKey) {
+      if (!e.target.closest('#viewer')) return;
+      e.preventDefault();
+      const factor = Math.max(0.5, Math.min(2, Math.exp(-dy * 0.0011)));
+      B.setScale(B.scale * factor, { wheelFactor: factor, clientX: e.clientX, clientY: e.clientY });
+      return;
+    }
+    if (!B.pages || !B.pages.length || Math.abs(dy) < 1) return;
+    if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; // 水平滾輪交給原生水平捲動
+    const wrap = B.viewMode === 'split' ? $('#viewer') : $('#viewer-wrap');
+    const maxTop = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
+    const dir = dy > 0 ? 1 : -1;
+    const atEdge = dir > 0 ? wrap.scrollTop >= maxTop - 2 : wrap.scrollTop <= 2;
+    if (!atEdge) { wheelAcc = 0; return; } // 內容還可捲：原生捲動
+    const now = Date.now();
+    if (now - wheelTurnAt < 500) { e.preventDefault(); return; } // 翻頁後冷卻，避免一串 tick 跳多頁
+    if (wheelAccDir !== dir || now - wheelAccAt > 450) { wheelAcc = 0; wheelAccDir = dir; }
+    wheelAccAt = now;
+    wheelAcc += Math.abs(dy);
+    e.preventDefault();
+    if (wheelAcc < 50) return; // 觸控板小量累積到門檻才翻，避免誤觸
+    wheelAcc = 0;
+    const step = B.viewMode === 'two' ? 2 : 1;
+    const target = B.current + dir * step;
+    if (target < 0 || target >= B.pages.length) {
+      B.status(dir > 0 ? '已是最後一頁' : '已是第一頁');
+      return;
+    }
+    wheelTurnAt = now;
+    Promise.resolve(B.goPage(target)).then(() => {
+      if (dir < 0) {
+        // 往上翻：落在上一頁底部接續閱讀（等 fit 重算後再定位）
+        setTimeout(() => {
+          if (B.current === target) wrap.scrollTop = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
+        }, 140);
+      }
+    });
   }, { passive: false });
 
   /* ---------- 編輯物件：偵測既有圖片 ---------- */

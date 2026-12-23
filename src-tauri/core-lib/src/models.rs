@@ -23,6 +23,116 @@ pub const HF_DEFAULT_BASE: &str = "https://huggingface.co";
 pub const LLAMA_DEFAULT_PORT: u64 = 8080;
 pub const OLLAMA_DEFAULT_URL: &str = "http://localhost:11434";
 
+/// v12：llama-server 內建打包（與 JS 版 LLAMA_RUNTIME 同規格）。
+/// 官方 llama.cpp Windows CPU x64 固定版本二進位隨程式散布
+/// （vendor/llama.cpp/，Tauri bundle.resources 打包到 llama.cpp/，
+/// commands 以 opts.bundledDir 傳入 resource_dir/llama.cpp），
+/// 使用者下載 GGUF 後一鍵啟動，不需安裝 Ollama/llama.cpp。
+/// 取得/驗證：scripts/fetch-llama-server.js（官方 zip 驗 SHA-256，
+/// 只留 llama-server.exe + 相依 DLL + ggml-cpu-* backend + 授權，
+/// 23 檔 51,704,093 bytes；NOTICE 含 MIT 全文）。
+/// v11.1 一鍵下載保留為內建檔缺失備援（<模型資料夾>/runtime/）。
+/// 偵測順序：使用者指定 > 內建 > 一鍵下載 runtime > PATH。
+/// 版本/URL/雜湊於 2026-12-23 實際下載核實（大小/SHA-256/PE）。
+pub const LLAMA_RUNTIME_VERSION: &str = "b13642";
+pub const LLAMA_RUNTIME_ASSET: &str = "llama-b13642-bin-win-cpu-x64.zip";
+pub const LLAMA_RUNTIME_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-cpu-x64.zip";
+pub const LLAMA_RUNTIME_SHA256: &str =
+    "fc193cab4a3bc2b927936e15d541736d66e7b29946ce5e64304bf9ea42aaafb6";
+pub const LLAMA_RUNTIME_SIZE: u64 = 27_765_248;
+pub const LLAMA_RUNTIME_SOURCE: &str = "https://github.com/ggml-org/llama.cpp";
+
+pub fn llama_runtime_dir(model_dir: &Path) -> PathBuf {
+    model_dir
+        .join("runtime")
+        .join(format!("llama.cpp-{}", LLAMA_RUNTIME_VERSION))
+}
+pub fn llama_runtime_server_path(model_dir: &Path) -> PathBuf {
+    llama_runtime_dir(model_dir).join("llama-server.exe")
+}
+/// 內建 llama-server 路徑。bundled_dir: Some(dir)=只用該目錄
+/// （Some("")=停用內建，測試隔離）；None=只看環境變數
+/// PDF_EDITOR_LLAMA_DIR。正式路徑由呼叫端明確傳入
+/// （Tauri commands 傳 resource_dir/llama.cpp，開發期 vendor/）。
+pub fn bundled_llama_server_path(bundled_dir: Option<&str>) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(env_dir) = std::env::var("PDF_EDITOR_LLAMA_DIR") {
+        if !env_dir.is_empty() {
+            dirs.push(PathBuf::from(env_dir));
+        }
+    }
+    match bundled_dir {
+        Some(dir) => {
+            if !dir.is_empty() {
+                dirs.push(PathBuf::from(dir));
+            }
+        }
+        None => {}
+    }
+    for dir in dirs {
+        let cand = dir.join("llama-server.exe");
+        if cand.exists() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// opts 內 bundledDir 欄位轉 Option：有欄位（含空字串）=明確指定，
+/// 無欄位=None（自動候選）。
+fn bundled_dir_of(opts: &Value) -> Option<&str> {
+    opts.get("bundledDir").and_then(|v| v.as_str())
+}
+
+pub fn llama_runtime_info(model_dir: &str, bundled_dir: Option<&str>) -> Value {
+    let bundled_path = bundled_llama_server_path(bundled_dir);
+    let (runtime_dir, downloaded_path, downloaded) = if model_dir.is_empty() {
+        (String::new(), String::new(), false)
+    } else {
+        let dir = Path::new(model_dir);
+        let server = llama_runtime_server_path(dir);
+        let exists = server.exists();
+        (
+            llama_runtime_dir(dir).to_string_lossy().into_owned(),
+            if exists {
+                server.to_string_lossy().into_owned()
+            } else {
+                String::new()
+            },
+            exists,
+        )
+    };
+    let bundled_str = bundled_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    json!({
+        "version": LLAMA_RUNTIME_VERSION, "assetName": LLAMA_RUNTIME_ASSET,
+        "url": LLAMA_RUNTIME_URL, "sha256": LLAMA_RUNTIME_SHA256,
+        "sizeBytes": LLAMA_RUNTIME_SIZE, "license": "MIT",
+        "source": LLAMA_RUNTIME_SOURCE,
+        "runtimeDir": runtime_dir,
+        // path/installed 供既有 UI 顯示：內建優先，其次一鍵下載
+        "path": if !bundled_str.is_empty() { bundled_str.clone() } else if downloaded { downloaded_path.clone() } else { String::new() },
+        "installed": bundled_path.is_some() || downloaded,
+        "bundled": bundled_path.is_some(),
+        "bundledPath": bundled_str,
+        "downloadedPath": downloaded_path
+    })
+}
+pub fn build_llama_args(model_path: &str, port: u64, extra: &[String]) -> Vec<String> {
+    let mut args = vec![
+        "--model".to_string(),
+        model_path.to_string(),
+        "--host".to_string(),
+        "127.0.0.1".to_string(),
+        "--port".to_string(),
+        port.to_string(),
+    ];
+    args.extend(extra.iter().cloned());
+    args
+}
+
 /// 推薦清單（與 JS 版 RECOMMENDED 同步；大小為約略值，
 /// 實際以下載前即時抓取的檔案大小與授權為準）。
 pub fn recommended_json() -> Value {
@@ -698,13 +808,34 @@ pub fn list_local_models(dir: &Path) -> Value {
 
 /* ---------- llama-server 偵測 ---------- */
 
-pub fn detect_llama_server(explicit_path: &str) -> Value {
+pub fn detect_llama_server(
+    explicit_path: &str,
+    model_dir: &str,
+    bundled_dir: Option<&str>,
+) -> Value {
     if !explicit_path.is_empty() {
         let found = Path::new(explicit_path).exists();
         return json!({
             "found": found, "path": explicit_path,
             "source": if found { "使用者指定" } else { "使用者指定（檔案不存在）" }
         });
+    }
+    // v12：內建二進位優先（零安裝、版本固定、已驗雜湊）
+    if let Some(bundled) = bundled_llama_server_path(bundled_dir) {
+        return json!({
+            "found": true, "path": bundled.to_string_lossy(), "bundled": true,
+            "source": format!("本程式內建（llama.cpp {}）", LLAMA_RUNTIME_VERSION)
+        });
+    }
+    // v11.1：一鍵下載的 runtime 目錄優先於 PATH（版本固定、已驗雜湊）
+    if !model_dir.is_empty() {
+        let cand = llama_runtime_server_path(Path::new(model_dir));
+        if cand.exists() {
+            return json!({
+                "found": true, "path": cand.to_string_lossy(),
+                "source": format!("本程式一鍵下載（llama.cpp {}）", LLAMA_RUNTIME_VERSION)
+            });
+        }
     }
     let names: &[&str] = if cfg!(windows) {
         &["llama-server.exe", "llama-server"]
@@ -724,6 +855,340 @@ pub fn detect_llama_server(explicit_path: &str) -> Value {
         }
     }
     json!({ "found": false, "path": "", "source": "" })
+}
+
+/* ---------- v11.1 llama-server 一鍵下載/解壓 ---------- */
+
+/// 只解出需要的檔案：llama-server.exe、全部相依 DLL、授權檔。
+fn is_runtime_entry(name: &str) -> bool {
+    if name.is_empty() || name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    let lower = name.to_lowercase();
+    name == "llama-server.exe" || lower.ends_with(".dll") || lower.starts_with("license")
+}
+
+/// 最小 ZIP 解壓（中央目錄解析 + flate2 inflate；stored/deflate）。
+/// 路徑穿越與非白名單檔案一律跳過。
+pub fn extract_runtime_zip(zip_path: &Path, dest_dir: &Path) -> Result<Vec<String>, String> {
+    let buf = std::fs::read(zip_path)
+        .map_err(|e| format!("讀取下載檔失敗：{}", e))?;
+    let u16le = |b: &[u8], off: usize| -> u16 {
+        u16::from_le_bytes([b[off], b[off + 1]])
+    };
+    let u32le = |b: &[u8], off: usize| -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    };
+    if buf.len() < 22 {
+        return Err("下載檔不是有效的 ZIP（檔案太小），請重新下載。".into());
+    }
+    let mut eocd: Option<usize> = None;
+    let start = buf.len().saturating_sub(22 + 65536);
+    for i in (start..=buf.len() - 22).rev() {
+        if u32le(&buf, i) == 0x0605_4b50 {
+            eocd = Some(i);
+            break;
+        }
+    }
+    let eocd = eocd.ok_or("下載檔不是有效的 ZIP（找不到中央目錄），請重新下載。")?;
+    let count = u16le(&buf, eocd + 10) as usize;
+    let mut off = u32le(&buf, eocd + 16) as usize;
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("建立 runtime 資料夾失敗：{}", e))?;
+    let mut extracted: Vec<String> = Vec::new();
+    for _ in 0..count {
+        if off + 46 > buf.len() || u32le(&buf, off) != 0x0201_4b50 {
+            return Err("ZIP 中央目錄損壞，請重新下載 llama-server。".into());
+        }
+        let method = u16le(&buf, off + 10);
+        let comp_size = u32le(&buf, off + 20) as usize;
+        let name_len = u16le(&buf, off + 28) as usize;
+        let extra_len = u16le(&buf, off + 30) as usize;
+        let comment_len = u16le(&buf, off + 32) as usize;
+        let local_off = u32le(&buf, off + 42) as usize;
+        let name = String::from_utf8_lossy(&buf[off + 46..off + 46 + name_len]).into_owned();
+        off += 46 + name_len + extra_len + comment_len;
+        if !is_runtime_entry(&name) {
+            continue;
+        }
+        if local_off + 30 > buf.len() || u32le(&buf, local_off) != 0x0403_4b50 {
+            return Err(format!(
+                "ZIP 本機檔頭損壞（{}），請重新下載 llama-server。",
+                name
+            ));
+        }
+        let l_name_len = u16le(&buf, local_off + 26) as usize;
+        let l_extra_len = u16le(&buf, local_off + 28) as usize;
+        let data_start = local_off + 30 + l_name_len + l_extra_len;
+        let comp = &buf[data_start..data_start + comp_size];
+        let data: Vec<u8> = match method {
+            0 => comp.to_vec(),
+            8 => {
+                let mut decoder = flate2::read::DeflateDecoder::new(comp);
+                let mut out = Vec::new();
+                decoder
+                    .read_to_end(&mut out)
+                    .map_err(|e| format!("解壓 {} 失敗：{}", name, e))?;
+                out
+            }
+            m => {
+                return Err(format!(
+                    "ZIP 使用不支援的壓縮方式（{}，{}）。",
+                    m, name
+                ))
+            }
+        };
+        std::fs::write(dest_dir.join(&name), &data)
+            .map_err(|e| format!("寫入 {} 失敗（磁碟空間不足？）：{}", name, e))?;
+        extracted.push(name);
+    }
+    if !extracted.iter().any(|n| n == "llama-server.exe") {
+        return Err("官方 ZIP 內找不到 llama-server.exe，已停止安裝，請回報此問題。".into());
+    }
+    extracted.sort();
+    Ok(extracted)
+}
+
+fn runtime_notice_text() -> String {
+    format!(
+        "llama-server 來源與授權\n\
+         ======================\n\
+         來源：llama.cpp 官方 GitHub Releases（{source}）\n\
+         版本：{version}（Windows CPU x64）\n\
+         下載檔：{asset}\n\
+         下載 URL：{url}\n\
+         SHA-256：{sha}\n\
+         授權：MIT License（Copyright (c) 2023-2026 The ggml authors）\n\
+         本目錄只保留 llama-server.exe 與相依 DLL；官方包內的\n\
+         LICENSE-LLVM-OpenMP 一併保留。MIT 全文見：\n\
+         {source}/blob/{version}/LICENSE\n",
+        source = LLAMA_RUNTIME_SOURCE,
+        version = LLAMA_RUNTIME_VERSION,
+        asset = LLAMA_RUNTIME_ASSET,
+        url = LLAMA_RUNTIME_URL,
+        sha = LLAMA_RUNTIME_SHA256
+    )
+}
+
+/// opts: {id, dir, url?, sha256?, sizeBytes?}（覆寫僅供測試 mock；
+/// 正式路徑固定用 LLAMA_RUNTIME_* 常數）。
+/// on_progress 收到 {kind:"llama-runtime", id, received, total, percent, speedBps}
+/// 取消：cancel_download(id)。
+pub fn install_llama_runtime(
+    opts: &Value,
+    mut on_progress: impl FnMut(Value),
+) -> Result<Value, String> {
+    // v12：已內建就不用下載（UI 的一鍵下載按鈕直接回成功）
+    if let Some(bundled) = bundled_llama_server_path(bundled_dir_of(opts)) {
+        return Ok(json!({
+            "path": bundled.to_string_lossy(),
+            "runtimeDir": bundled.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            "version": LLAMA_RUNTIME_VERSION,
+            "extracted": [], "alreadyInstalled": true, "bundled": true
+        }));
+    }
+    let dir = get_str(opts, "dir");
+    if dir.is_empty() {
+        return Err("尚未指定模型資料夾，無法安裝 llama-server。".into());
+    }
+    let model_dir = Path::new(dir);
+    let runtime_dir = llama_runtime_dir(model_dir);
+    let server_path = llama_runtime_server_path(model_dir);
+    if server_path.exists() {
+        return Ok(json!({
+            "path": server_path.to_string_lossy(),
+            "runtimeDir": runtime_dir.to_string_lossy(),
+            "version": LLAMA_RUNTIME_VERSION,
+            "extracted": [], "alreadyInstalled": true
+        }));
+    }
+    let url = {
+        let u = get_str(opts, "url");
+        if u.is_empty() { LLAMA_RUNTIME_URL } else { u }.to_string()
+    };
+    let expected_sha = {
+        let s = get_str(opts, "sha256");
+        if s.is_empty() { LLAMA_RUNTIME_SHA256 } else { s }.to_lowercase()
+    };
+    let id = {
+        let v = get_str(opts, "id");
+        if v.is_empty() {
+            format!(
+                "runtime-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            )
+        } else {
+            v.to_string()
+        }
+    };
+    let zip_part = model_dir
+        .join("runtime")
+        .join(format!("{}.part", LLAMA_RUNTIME_ASSET));
+    if let Some(parent) = zip_part.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("建立 runtime 資料夾失敗：{}", e))?;
+    }
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    downloads_registry()
+        .lock()
+        .unwrap()
+        .insert(id.clone(), cancel_flag.clone());
+    let result = install_llama_runtime_inner(
+        &url,
+        &expected_sha,
+        opts,
+        &id,
+        &zip_part,
+        &runtime_dir,
+        &server_path,
+        &cancel_flag,
+        &mut on_progress,
+    );
+    downloads_registry().lock().unwrap().remove(&id);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_llama_runtime_inner(
+    url: &str,
+    expected_sha: &str,
+    opts: &Value,
+    id: &str,
+    zip_part: &Path,
+    runtime_dir: &Path,
+    server_path: &Path,
+    cancel_flag: &Arc<AtomicBool>,
+    on_progress: &mut impl FnMut(Value),
+) -> Result<Value, String> {
+    use sha2::Digest;
+    use std::io::Write;
+    let resp = http_get(url, "", None, None).map_err(|e| {
+        format!(
+            "下載 llama-server 連線失敗（官方來源 {}）：請確認網路連線後再按一次。{}",
+            LLAMA_RUNTIME_SOURCE, e
+        )
+    })?;
+    let status = resp.status();
+    if !(200..300).contains(&status) {
+        return Err(format!(
+            "下載 llama-server 失敗（HTTP {}）：官方檔案可能暫時無法取得，\
+             請稍後再試，或改用 Ollama / 手動指定 llama-server 路徑。",
+            status
+        ));
+    }
+    let mut total: Option<u64> = resp
+        .header("content-length")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .or_else(|| opts.get("sizeBytes").and_then(|v| v.as_u64()))
+        .or(Some(LLAMA_RUNTIME_SIZE));
+    let mut received: u64 = 0;
+    let mut hasher = sha2::Sha256::new();
+    let mut out = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(zip_part)
+        .map_err(|e| format!("開啟下載暫存檔失敗：{}", e))?;
+    let mut reader = resp.into_reader();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut last_emit = Instant::now() - Duration::from_millis(200);
+    let mut last_sample_at = Instant::now();
+    let mut last_sample_bytes: u64 = 0;
+    let mut speed_bps: u64 = 0;
+    loop {
+        if cancel_flag.load(Ordering::SeqCst) {
+            drop(out);
+            let _ = std::fs::remove_file(zip_part);
+            return Err("llama-server 下載已取消。".into());
+        }
+        let n = match reader.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(out);
+                let _ = std::fs::remove_file(zip_part);
+                return Err(format!(
+                    "下載 llama-server 中斷：{}。請確認網路後再按一次下載。",
+                    e
+                ));
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        out.write_all(&buf[..n])
+            .map_err(|e| format!("寫入下載檔失敗（磁碟空間不足？）：{}", e))?;
+        received += n as u64;
+        if last_emit.elapsed() >= Duration::from_millis(100) {
+            last_emit = Instant::now();
+            if last_sample_at.elapsed() >= Duration::from_millis(500) {
+                speed_bps = ((received - last_sample_bytes) as f64
+                    / last_sample_at.elapsed().as_secs_f64()) as u64;
+                last_sample_at = Instant::now();
+                last_sample_bytes = received;
+            }
+            on_progress(json!({
+                "kind": "llama-runtime", "id": id,
+                "received": received, "total": total,
+                "percent": total.map(|t| (received as f64 * 100.0 / t as f64).min(100.0)),
+                "speedBps": speed_bps, "resumedFrom": 0
+            }));
+        }
+    }
+    out.flush().ok();
+    drop(out);
+    if total.is_none() {
+        total = Some(received);
+    }
+    let actual_sha: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    if actual_sha != expected_sha {
+        let _ = std::fs::remove_file(zip_part);
+        return Err(format!(
+            "llama-server 下載檔 SHA-256 不符（預期 {}，實際 {}），\
+             已刪除下載檔，請重新下載；若仍不符請勿使用。",
+            expected_sha, actual_sha
+        ));
+    }
+    on_progress(json!({
+        "kind": "llama-runtime", "id": id,
+        "received": received, "total": total, "percent": 100.0,
+        "speedBps": speed_bps, "resumedFrom": 0
+    }));
+    // 先解到暫存目錄，成功才換到正式目錄，避免半套 DLL 被誤用
+    let staging = PathBuf::from(format!("{}.staging", runtime_dir.to_string_lossy()));
+    let _ = std::fs::remove_dir_all(&staging);
+    let extracted = match extract_runtime_zip(zip_part, &staging) {
+        Ok(list) => {
+            let _ = std::fs::write(
+                staging.join("llama.cpp-NOTICE.txt"),
+                runtime_notice_text(),
+            );
+            list
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            let _ = std::fs::remove_file(zip_part);
+            return Err(format!("解壓 llama-server 失敗：{}", e));
+        }
+    };
+    let _ = std::fs::remove_file(zip_part);
+    let _ = std::fs::remove_dir_all(runtime_dir);
+    std::fs::rename(&staging, runtime_dir)
+        .map_err(|e| format!("安裝 llama-server 失敗（搬移 runtime 目錄）：{}", e))?;
+    Ok(json!({
+        "path": server_path.to_string_lossy(),
+        "runtimeDir": runtime_dir.to_string_lossy(),
+        "version": LLAMA_RUNTIME_VERSION,
+        "url": url, "sha256": actual_sha,
+        "extracted": extracted, "alreadyInstalled": false
+    }))
 }
 
 /* ---------- Ollama ---------- */
@@ -848,6 +1313,8 @@ struct Inference {
     port: Option<u64>,
     base_url: String,
     server_path: String,
+    server_source: String,
+    bundled: bool,
     pid: Option<u32>,
     started_at: String,
     child: Option<Child>,
@@ -870,7 +1337,8 @@ fn status_json(inf: &Inference) -> Value {
     json!({
         "running": true, "kind": inf.kind, "model": inf.model,
         "modelPath": inf.model_path, "port": inf.port, "baseUrl": inf.base_url,
-        "serverPath": inf.server_path, "pid": inf.pid, "startedAt": inf.started_at
+        "serverPath": inf.server_path, "serverSource": inf.server_source,
+        "bundled": inf.bundled, "pid": inf.pid, "startedAt": inf.started_at
     })
 }
 
@@ -937,6 +1405,47 @@ fn probe_ok(url: &str, timeout_ms: u64) -> bool {
     }
 }
 
+/* ---------- 埠管理（v12，與 JS findFreePort 同規格） ---------- */
+
+fn try_bind_port(port: u16) -> Option<u16> {
+    std::net::TcpListener::bind(("127.0.0.1", port))
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port())
+}
+
+/// preferred 可綁就用它；被佔用/None 改由 OS 配空閒埠。
+/// strict=true 時被佔用直接 Err（使用者明確要求固定埠）。
+/// 綁定檢查與子程序 bind 間有競態，start_llama 另有換埠重試。
+pub fn find_free_port(preferred: Option<u64>, strict: bool) -> Result<u64, String> {
+    if let Some(want) = preferred.filter(|p| (1024..=65535).contains(p)) {
+        if try_bind_port(want as u16) == Some(want as u16) {
+            return Ok(want);
+        }
+        if strict {
+            return Err(format!(
+                "port {} 已被其他服務佔用，請先關閉它，或改用自動選埠。",
+                want
+            ));
+        }
+    } else if strict {
+        if let Some(p) = preferred.filter(|p| *p != 0) {
+            return Err(format!("port 不合法（需 1024-65535）：{}", p));
+        }
+    }
+    try_bind_port(0)
+        .map(|p| p as u64)
+        .ok_or_else(|| "找不到可用的本機 port，無法啟動 llama-server。".to_string())
+}
+
+pub fn is_port_in_use_log(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("address already in use")
+        || lower.contains("failed to bind")
+        || lower.contains("eaddrinuse")
+        || (lower.contains("bind") && (lower.contains("fail") || lower.contains("error")))
+}
+
 pub fn start_inference(
     opts: &Value,
     on_progress: impl FnMut(Value),
@@ -949,11 +1458,16 @@ pub fn start_inference(
 }
 
 fn start_llama(opts: &Value) -> Result<Value, String> {
-    let port = opts
-        .get("port")
-        .and_then(|v| v.as_u64())
-        .filter(|p| *p > 0)
-        .unwrap_or(LLAMA_DEFAULT_PORT);
+    // port 省略/0/"auto" = 自動選空閒埠；給定 port 被佔用自動改埠
+    // （strictPort=true 才報錯）。實際埠回在 status.port / llmPrefs。
+    let requested_port: Option<u64> = match opts.get("port") {
+        None => Some(LLAMA_DEFAULT_PORT),
+        Some(v) => v.as_u64().filter(|p| *p > 0),
+    };
+    let strict_port = opts
+        .get("strictPort")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let model_path = get_str(opts, "modelPath").to_string();
     if model_path.is_empty() || !Path::new(&model_path).exists() {
         return Err(format!(
@@ -964,111 +1478,132 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
     {
         let slot = inference_slot().lock().unwrap();
         if let Some(inf) = slot.as_ref() {
-            if inf.kind == "llama" && inf.model_path == model_path && inf.port == Some(port) {
+            // 同模型已在跑：直接回現況（埠以實際為準）
+            if inf.kind == "llama"
+                && inf.model_path == model_path
+                && !(strict_port && requested_port.is_some() && inf.port != requested_port)
+            {
                 let mut s = status_json(inf);
                 s["llmPrefs"] = llm_prefs_for("llama", &inf.model, inf.port, &inf.base_url);
                 return Ok(s);
             }
         }
     }
-    let detected = detect_llama_server(get_str(opts, "serverPath"));
+    let detected = detect_llama_server(
+        get_str(opts, "serverPath"),
+        get_str(opts, "dir"),
+        bundled_dir_of(opts),
+    );
     if detected["found"] != json!(true) {
         return Err(
-            "找不到 llama-server（llama.cpp）。請先安裝 llama.cpp 並把 llama-server \
-             放進 PATH，或在模型管理面板指定 llama-server 路徑；也可以改用 Ollama 啟動。\
-             （打包評估見 ENGINE.md，目前不內建二進位檔。）"
+            "找不到 llama-server（內建檔案可能遺失）。請在模型管理面板按「一鍵下載 llama-server」\
+             （從 llama.cpp 官方下載，約 27 MB），或手動指定路徑，也可以改用 Ollama 啟動。"
                 .into(),
         );
     }
     let server_path = detected["path"].as_str().unwrap_or("").to_string();
+    let server_source = detected["source"].as_str().unwrap_or("").to_string();
+    let bundled = detected["bundled"] == json!(true);
     stop_inference();
-    let base_url = format!("http://127.0.0.1:{}", port);
-    if probe_ok(&format!("{}/health", base_url), 800)
-        || probe_ok(&format!("{}/v1/models", base_url), 800)
-    {
-        return Err(format!(
-            "port {} 已有其他服務在跑，請先關閉它，或換一個 port 再啟動。",
-            port
-        ));
-    }
-    let mut cmd = Command::new(&server_path);
-    cmd.args([
-        "--model",
-        &model_path,
-        "--host",
-        "127.0.0.1",
-        "--port",
-        &port.to_string(),
-    ]);
-    if let Some(extra) = opts.get("extraArgs").and_then(|v| v.as_array()) {
-        for a in extra {
-            if let Some(s) = a.as_str() {
-                cmd.arg(s);
-            }
-        }
-    }
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("啟動 llama-server 失敗：{}", e))?;
-    let pid = child.id();
-    let log_tail = Arc::new(Mutex::new(String::new()));
-    for stream in [
-        child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-        child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let tail = log_tail.clone();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stream);
-            let mut buf = [0u8; 4096];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                        let mut t = tail.lock().unwrap();
-                        t.push_str(&text);
-                        if t.len() > 4000 {
-                            let cut = t.len() - 4000;
-                            *t = t[cut..].to_string();
-                        }
-                    }
-                }
-            }
-        });
-    }
-
+    let extra: Vec<String> = opts
+        .get("extraArgs")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|a| a.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
     let health_timeout = opts
         .get("healthTimeoutMs")
         .and_then(|v| v.as_u64())
         .unwrap_or(180_000);
     let poll_ms = opts.get("pollMs").and_then(|v| v.as_u64()).unwrap_or(500);
-    let deadline = Instant::now() + Duration::from_millis(health_timeout);
-    loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            let tail = log_tail.lock().unwrap().clone();
-            return Err(format!(
-                "llama-server 已結束（exit {}）。llama-server 輸出（末段）：{}",
-                status.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
-                if tail.trim().is_empty() {
-                    "（無）".to_string()
-                } else {
-                    tail.trim().chars().rev().take(800).collect::<String>()
-                        .chars().rev().collect()
-                }
-            ));
-        }
-        if probe_ok(&format!("{}/health", base_url), 1500)
-            || probe_ok(&format!("{}/v1/models", base_url), 1500)
+    let mut port = find_free_port(requested_port, strict_port)?;
+    let max_attempts = if strict_port { 1 } else { 3 };
+    let mut last_error = String::new();
+    for attempt in 1..=max_attempts {
+        let base_url = format!("http://127.0.0.1:{}", port);
+        // 埠上已有別的服務回應（競態）：非 strict 換空閒埠，不誤連
+        if probe_ok(&format!("{}/health", base_url), 500)
+            || probe_ok(&format!("{}/v1/models", base_url), 500)
         {
+            if strict_port {
+                return Err(format!(
+                    "port {} 已有其他服務在跑，請先關閉它，或換一個 port 再啟動。",
+                    port
+                ));
+            }
+            port = find_free_port(None, false)?;
+            continue;
+        }
+        let mut cmd = Command::new(&server_path);
+        cmd.args(build_llama_args(&model_path, port, &extra));
+        // cwd 設在 server 目錄：同目錄 DLL 與 ggml-cpu-* backend 載入最穩
+        if let Some(parent) = Path::new(&server_path).parent() {
+            if !parent.as_os_str().is_empty() {
+                cmd.current_dir(parent);
+            }
+        }
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("啟動 llama-server 失敗：{}", e))?;
+        let pid = child.id();
+        let log_tail = Arc::new(Mutex::new(String::new()));
+        for stream in [
+            child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+            child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let tail = log_tail.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                let mut buf = [0u8; 4096];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                            let mut t = tail.lock().unwrap();
+                            t.push_str(&text);
+                            if t.len() > 4000 {
+                                let cut = t.len() - 4000;
+                                *t = t[cut..].to_string();
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        let deadline = Instant::now() + Duration::from_millis(health_timeout);
+        let mut exit_status = None;
+        let mut healthy = false;
+        loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                exit_status = Some(status);
+                break;
+            }
+            // /health 載入中回 503、就緒回 200；/v1/models 為備援探測
+            if probe_ok(&format!("{}/health", base_url), 1500)
+                || probe_ok(&format!("{}/v1/models", base_url), 1500)
+            {
+                healthy = true;
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(poll_ms));
+        }
+        if healthy {
             let model = Path::new(&model_path)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -1076,10 +1611,12 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
             let inf = Inference {
                 kind: "llama".into(),
                 model: model.clone(),
-                model_path,
+                model_path: model_path.clone(),
                 port: Some(port),
                 base_url: base_url.clone(),
-                server_path,
+                server_path: server_path.clone(),
+                server_source: server_source.clone(),
+                bundled,
                 pid: Some(pid),
                 started_at: now_string(),
                 child: Some(child),
@@ -1090,22 +1627,50 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
             *inference_slot().lock().unwrap() = Some(inf);
             return Ok(s);
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            let tail = log_tail.lock().unwrap().clone();
-            return Err(format!(
-                "llama-server 啟動逾時（模型載入太久或記憶體不足）。輸出（末段）：{}",
-                if tail.trim().is_empty() {
-                    "（無）".to_string()
-                } else {
-                    tail.trim().chars().rev().take(800).collect::<String>()
-                        .chars().rev().collect()
+        let tail = log_tail.lock().unwrap().clone();
+        let tail_disp = if tail.trim().is_empty() {
+            "（無）".to_string()
+        } else {
+            tail.trim()
+                .chars()
+                .rev()
+                .take(800)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect()
+        };
+        match exit_status {
+            Some(status) => {
+                last_error = format!(
+                    "llama-server 已結束（exit {}）。llama-server 輸出（末段）：{}。\
+                     若提示缺 MSVCP140.dll / VCRUNTIME140.dll，請安裝 Microsoft \
+                     Visual C++ 2015-2022 x64 Redistributable 後再試。",
+                    status.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+                    tail_disp
+                );
+                // 埠被搶走（競態）才換埠重試；模型/記憶體等錯誤直接回報
+                if attempt < max_attempts && is_port_in_use_log(&tail) {
+                    port = find_free_port(None, false)?;
+                    continue;
                 }
-            ));
+                return Err(last_error);
+            }
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "llama-server 啟動逾時（模型載入太久或記憶體不足）。輸出（末段）：{}",
+                    tail_disp
+                ));
+            }
         }
-        std::thread::sleep(Duration::from_millis(poll_ms));
     }
+    Err(if last_error.is_empty() {
+        "llama-server 啟動失敗（找不到可用 port）。".to_string()
+    } else {
+        last_error
+    })
 }
 
 fn start_ollama(
@@ -1170,6 +1735,8 @@ fn start_ollama(
         port: None,
         base_url: base_url.clone(),
         server_path: String::new(),
+        server_source: String::new(),
+        bundled: false,
         pid: None,
         started_at: now_string(),
         child: None,
@@ -1185,7 +1752,8 @@ fn start_ollama(
 pub fn full_status(opts: &Value) -> Value {
     json!({
         "inference": inference_status(),
-        "llamaServer": detect_llama_server(get_str(opts, "serverPath")),
+        "llamaServer": detect_llama_server(get_str(opts, "serverPath"), get_str(opts, "dir"), bundled_dir_of(opts)),
+        "llamaRuntime": llama_runtime_info(get_str(opts, "dir"), bundled_dir_of(opts)),
         "ollama": probe_ollama(&ollama_base(opts)),
         "downloads": list_active_downloads(),
     })
@@ -1449,7 +2017,7 @@ mod tests {
 
     #[test]
     fn llama_detect_and_missing() {
-        let missing = detect_llama_server("/no/such/llama-server");
+        let missing = detect_llama_server("/no/such/llama-server", "", Some(""));
         assert_eq!(missing["found"], false);
         let err = start_inference(
             &json!({
@@ -1460,5 +2028,291 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("找不到模型檔"), "{}", err);
+    }
+
+    /// v11.1：缺失 → mock 官方 zip 下載（SHA 驗證）→ 解壓白名單 →
+    /// runtime 路徑偵測 → 啟動指令組裝。不執行真 llama-server。
+    #[test]
+    fn llama_runtime_install_mock() {
+        use sha2::Digest;
+        use std::io::Write as _;
+        // 以 deflate 建 mock 官方 zip（含應排除的 exe 與路徑穿越）
+        fn make_zip(entries: &[(&str, &str)]) -> Vec<u8> {
+            let mut out: Vec<u8> = Vec::new();
+            let mut centrals: Vec<u8> = Vec::new();
+            for (name, text) in entries {
+                let offset = out.len() as u32;
+                let mut enc =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                enc.write_all(text.as_bytes()).unwrap();
+                let comp = enc.finish().unwrap();
+                let mut local = vec![0u8; 30];
+                local[0..4].copy_from_slice(&0x0403_4b50u32.to_le_bytes());
+                local[8..10].copy_from_slice(&8u16.to_le_bytes());
+                local[18..22].copy_from_slice(&(comp.len() as u32).to_le_bytes());
+                local[22..26].copy_from_slice(&(text.len() as u32).to_le_bytes());
+                local[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+                out.extend_from_slice(&local);
+                out.extend_from_slice(name.as_bytes());
+                out.extend_from_slice(&comp);
+                let mut central = vec![0u8; 46];
+                central[0..4].copy_from_slice(&0x0201_4b50u32.to_le_bytes());
+                central[10..12].copy_from_slice(&8u16.to_le_bytes());
+                central[20..24].copy_from_slice(&(comp.len() as u32).to_le_bytes());
+                central[24..28].copy_from_slice(&(text.len() as u32).to_le_bytes());
+                central[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+                central[42..46].copy_from_slice(&offset.to_le_bytes());
+                centrals.extend_from_slice(&central);
+                centrals.extend_from_slice(name.as_bytes());
+            }
+            let central_start = out.len() as u32;
+            let central_size = centrals.len() as u32;
+            out.extend_from_slice(&centrals);
+            let mut eocd = vec![0u8; 22];
+            eocd[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+            eocd[8..10].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+            eocd[10..12].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+            eocd[12..16].copy_from_slice(&central_size.to_le_bytes());
+            eocd[16..20].copy_from_slice(&central_start.to_le_bytes());
+            out.extend_from_slice(&eocd);
+            out
+        }
+        let zip = make_zip(&[
+            ("llama-server.exe", "MZ-fake-server"),
+            ("llama-server-impl.dll", "impl"),
+            ("llama.dll", "llama"),
+            ("ggml.dll", "ggml"),
+            ("LICENSE-LLVM-OpenMP", "license text"),
+            ("llama-cli.exe", "should-not-extract"),
+            ("../evil.dll", "should-not-extract"),
+        ]);
+        let sha: String = sha2::Sha256::digest(&zip)
+            .iter()
+            .map(|b| format!("{:02x}", b))
+            .collect();
+        // 二進位 mock server（既有 mock_server 只回字串）
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let zip_clone = zip.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = match stream {
+                    Ok(s) => s,
+                    Err(_) => break,
+                };
+                let body = zip_clone.clone();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 8192];
+                    let _ = stream.read(&mut buf);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body);
+                    let _ = stream.flush();
+                });
+            }
+        });
+        let url = format!("http://127.0.0.1:{}/llama.zip", port);
+        let dir = std::env::temp_dir().join(format!("v11.1-rust-runtime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_string_lossy().into_owned();
+
+        // 缺失偵測
+        assert_eq!(detect_llama_server("", &dir_s, Some(""))["found"], false);
+        assert_eq!(llama_runtime_info(&dir_s, Some(""))["installed"], false);
+        assert_eq!(llama_runtime_info(&dir_s, Some(""))["version"], "b13642");
+        assert_eq!(llama_runtime_info(&dir_s, Some(""))["license"], "MIT");
+
+        // SHA 不符 → 中文錯誤、不留半套
+        let err = install_llama_runtime(
+            &json!({ "id": "rt-bad", "dir": dir_s, "url": url,
+                     "sha256": "0".repeat(64), "sizeBytes": zip.len() }),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("SHA-256 不符"), "{}", err);
+        assert!(!llama_runtime_server_path(&dir).exists());
+
+        // 正常下載 → 解壓 → 路徑
+        let mut progress = Vec::new();
+        let installed = install_llama_runtime(
+            &json!({ "id": "rt-1", "dir": dir_s, "url": url,
+                     "sha256": sha, "sizeBytes": zip.len() }),
+            |p| progress.push(p),
+        )
+        .unwrap();
+        let server_path = llama_runtime_server_path(&dir);
+        assert_eq!(installed["path"], server_path.to_string_lossy().as_ref());
+        assert!(server_path.exists());
+        let extracted: Vec<&str> = installed["extracted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(extracted.contains(&"llama-server.exe"));
+        assert!(extracted.contains(&"llama-server-impl.dll"));
+        assert!(extracted.contains(&"LICENSE-LLVM-OpenMP"));
+        assert!(!extracted.contains(&"llama-cli.exe"));
+        assert!(!llama_runtime_dir(&dir).join("llama-cli.exe").exists());
+        let notice =
+            std::fs::read_to_string(llama_runtime_dir(&dir).join("llama.cpp-NOTICE.txt"))
+                .unwrap();
+        assert!(notice.contains("ggml-org/llama.cpp") && notice.contains("MIT"));
+        assert!(notice.contains(LLAMA_RUNTIME_SHA256));
+        assert!(progress
+            .iter()
+            .any(|p| p["kind"] == "llama-runtime" && p["percent"] == 100.0));
+        let detected = detect_llama_server("", &dir_s, Some(""));
+        assert_eq!(detected["found"], true);
+        assert_eq!(detected["path"], server_path.to_string_lossy().as_ref());
+        assert!(detected["source"].as_str().unwrap().contains("一鍵下載"));
+        // 重複安裝
+        let again = install_llama_runtime(
+            &json!({ "id": "rt-2", "dir": dir_s, "url": url, "sha256": sha }),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(again["alreadyInstalled"], true);
+        // 啟動指令組裝
+        assert_eq!(
+            build_llama_args("C:\\models\\m.gguf", 18080, &[]),
+            vec!["--model", "C:\\models\\m.gguf", "--host", "127.0.0.1", "--port", "18080"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v12：埠管理（偏好可用/被佔用改埠/strict 報錯/自動）與 log 判斷。
+    #[test]
+    fn find_free_port_cases() {
+        let auto = find_free_port(None, false).unwrap();
+        assert!(auto >= 1024);
+        assert_eq!(find_free_port(Some(auto), false).unwrap(), auto);
+        let blocker = TcpListener::bind("127.0.0.1:0").unwrap();
+        let occupied = blocker.local_addr().unwrap().port() as u64;
+        let changed = find_free_port(Some(occupied), false).unwrap();
+        assert_ne!(changed, occupied);
+        let err = find_free_port(Some(occupied), true).unwrap_err();
+        assert!(err.contains("已被其他服務佔用"), "{}", err);
+        assert!(is_port_in_use_log("failed to bind: Address already in use"));
+        assert!(!is_port_in_use_log("out of memory"));
+    }
+
+    /// v12：內建偵測優先序 + runtime info + install 短路（不下載）。
+    #[test]
+    fn bundled_detect_and_install_short_circuit() {
+        let dir = std::env::temp_dir().join(format!("v12-rust-bundled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bundled_dir = dir.join("bundled");
+        std::fs::create_dir_all(&bundled_dir).unwrap();
+        std::fs::write(bundled_dir.join("llama-server.exe"), b"mock").unwrap();
+        let model_dir = dir.join("models");
+        let runtime_exe = llama_runtime_server_path(&model_dir);
+        std::fs::create_dir_all(runtime_exe.parent().unwrap()).unwrap();
+        std::fs::write(&runtime_exe, b"downloaded").unwrap();
+        let bundled_s = bundled_dir.to_string_lossy().into_owned();
+        let model_s = model_dir.to_string_lossy().into_owned();
+
+        let det = detect_llama_server("", &model_s, Some(&bundled_s));
+        assert_eq!(det["found"], true);
+        assert_eq!(det["bundled"], true);
+        assert!(det["source"].as_str().unwrap().contains("內建"));
+        let det2 = detect_llama_server("", &model_s, Some(""));
+        assert_eq!(det2["path"], runtime_exe.to_string_lossy().as_ref());
+        let info = llama_runtime_info(&model_s, Some(&bundled_s));
+        assert_eq!(info["installed"], true);
+        assert_eq!(info["bundled"], true);
+        // 已內建：install 直接成功（url 指向不可達也不下載）
+        let installed = install_llama_runtime(
+            &json!({
+                "id": "rt-bundled", "dir": model_s, "bundledDir": bundled_s,
+                "url": "http://127.0.0.1:1/nope.zip"
+            }),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(installed["alreadyInstalled"], true);
+        assert_eq!(installed["bundled"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v12：mock llama-server（python script 當內建 exe）啟動/健康/
+    /// 偏好埠被佔用自動改埠/llmPrefs/停止後埠釋放。
+    #[cfg(unix)]
+    #[test]
+    fn bundled_llama_start_stop_mock() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("v12-rust-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bundled_dir = dir.join("bundled");
+        std::fs::create_dir_all(&bundled_dir).unwrap();
+        let script = r#"#!/usr/bin/env python3
+import sys, json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port = int(sys.argv[sys.argv.index('--port') + 1])
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        body = json.dumps({"status": "ok"}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+HTTPServer(('127.0.0.1', port), H).serve_forever()
+"#;
+        let exe = bundled_dir.join("llama-server.exe");
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let model_path = dir.join("mock-q4_k_m.gguf");
+        std::fs::write(&model_path, b"GGUF-mock").unwrap();
+
+        let blocker = TcpListener::bind("127.0.0.1:0").unwrap();
+        let occupied = blocker.local_addr().unwrap().port() as u64;
+        let started = start_inference(
+            &json!({
+                "kind": "llama",
+                "modelPath": model_path.to_string_lossy(),
+                "bundledDir": bundled_dir.to_string_lossy(),
+                "dir": dir.join("models").to_string_lossy(),
+                "port": occupied, "pollMs": 50, "healthTimeoutMs": 15000
+            }),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(started["running"], true);
+        assert_eq!(started["bundled"], true);
+        let port = started["port"].as_u64().unwrap();
+        assert_ne!(port, occupied);
+        assert_eq!(
+            started["llmPrefs"]["llmApiBaseUrl"],
+            format!("http://localhost:{}/v1", port)
+        );
+        assert_eq!(inference_status()["running"], true);
+        let stopped = stop_inference();
+        assert_eq!(stopped["stopped"], "llama");
+        assert_eq!(inference_status()["running"], false);
+        // 停止後埠釋放
+        assert!(TcpListener::bind(("127.0.0.1", port as u16)).is_ok());
+        drop(blocker);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 手動驗證：LLAMA_RUNTIME_ZIP=/tmp/llama-b13642-bin-win-cpu-x64.zip
+    /// cargo test -- --ignored real_official_zip_extract
+    #[test]
+    #[ignore]
+    fn real_official_zip_extract() {
+        let zip = std::env::var("LLAMA_RUNTIME_ZIP").expect("set LLAMA_RUNTIME_ZIP");
+        let dir = std::env::temp_dir().join(format!("v11.1-real-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let extracted = extract_runtime_zip(Path::new(&zip), &dir).unwrap();
+        println!("extracted {} files: {:?}", extracted.len(), extracted);
+        assert!(extracted.iter().any(|n| n == "llama-server.exe"));
+        assert!(extracted.iter().any(|n| n == "llama-server-impl.dll"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

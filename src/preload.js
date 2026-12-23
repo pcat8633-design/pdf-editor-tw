@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('api', {
   modelStart: (opts) => ipcRenderer.invoke('model-start', opts || {}),
   modelStop: () => ipcRenderer.invoke('model-stop'),
   modelStatus: (opts) => ipcRenderer.invoke('model-status', opts || {}),
+  modelRuntimeInstall: (opts) => ipcRenderer.invoke('model-runtime-install', opts || {}),
   onModelDownloadProgress: (cb) => ipcRenderer.on('model-download-progress', (_e, p) => cb(p)),
   openPdf: (multi) => ipcRenderer.invoke('open-pdf', !!multi),
   openFiles: (opts) => ipcRenderer.invoke('open-files', opts || {}),

@@ -73,8 +73,11 @@ async function textToPdf(text, title) {
 /* ---------- 連續捲動 ---------- */
 let scrollMode = false, scrollScale = 1.1, scrollLayout = null;
 const scrollPool = new Map();
+let scrollAnnTimer = null, scrollAnnHash = '';
 function exitScroll() {
   scrollMode = false;
+  if (scrollAnnTimer) { clearInterval(scrollAnnTimer); scrollAnnTimer = null; }
+  delete window.ScrollView;
   const sv = $('#scroll-view');
   if (sv) sv.remove();
   $('#viewer').hidden = false;
@@ -108,33 +111,10 @@ async function renderScrollPage(idx, holder) {
       await page.render({ canvasContext: ctx, viewport }).promise;
     }
   } catch (e) { /* 渲染取消或失敗時留白，捲動回來會重畫 */ }
-  // 註解預覽（文字/螢光/框/便利貼）
-  const octx = overlay.getContext('2d');
-  octx.clearRect(0, 0, overlay.width, overlay.height);
-  const k = scrollScale * dpr;
-  (pg.anns || []).forEach(a => {
-    octx.save();
-    octx.globalAlpha = a.opacity == null ? 0.85 : a.opacity;
-    if (a.type === 'highlight' || a.type === 'rect') {
-      octx.fillStyle = a.color || '#ffeb3b';
-      if (a.type === 'rect') { octx.strokeStyle = a.color || '#d32f2f'; octx.lineWidth = 2 * dpr; octx.strokeRect(a.x * k, (size.h - a.y - a.h) * k, a.w * k, a.h * k); }
-      else octx.fillRect(a.x * k, (size.h - a.y - a.h) * k, a.w * k, a.h * k);
-    } else if (a.type === 'text' || a.type === 'typewriter') {
-      octx.fillStyle = a.color || '#000';
-      octx.font = ((a.size || 14) * k) + 'px "Noto Sans TC", sans-serif';
-      String(a.text || '').split('\n').forEach((line, li) => {
-        octx.fillText(line, a.x * k, (size.h - a.yTop + (a.size || 14) + li * (a.size || 14) * 1.3) * k);
-      });
-    } else if (a.type === 'note') {
-      octx.fillStyle = '#f9a825';
-      octx.fillRect(a.x * k, (size.h - a.y - 24) * k, 24 * k, 24 * k);
-      octx.fillStyle = '#000'; octx.font = (14 * k) + 'px sans-serif';
-      octx.fillText('註', (a.x + 4) * k, (size.h - a.y - 6) * k);
-    }
-    octx.restore();
-  });
+  // 註解完整繪製（與單頁同一套 drawAnn，含填滿/箭頭形式/圖片/表單）
+  if (B.drawAnnsToCanvas) B.drawAnnsToCanvas(overlay, idx, scrollScale);
   holder.querySelector('.scroll-pnum').textContent =
-    '第 ' + (idx + 1) + ' / ' + B.pages.length + ' 頁（點一下選取，連點兩下回單頁編輯）';
+    '第 ' + (idx + 1) + ' / ' + B.pages.length + ' 頁（可直接編輯：點哪頁改哪頁）';
   holder.classList.toggle('active', idx === B.current);
 }
 function layoutScroll() {
@@ -170,7 +150,8 @@ function updateScrollVisible() {
         B.setCurrent(i); $('#page-input').value = i + 1;
         scrollPool.forEach((h, idx) => h.classList.toggle('active', idx === i));
       });
-      holder.addEventListener('dblclick', () => { B.setCurrent(i); exitScroll(); });
+      bindScrollPageEdit(holder, i);
+      holder.addEventListener('dblclick', () => { B.setCurrent(i); $('#page-input').value = i + 1; });
       spacer.appendChild(holder);
       scrollPool.set(i, holder);
       holder.style.top = scrollLayout.offsets[i] + 'px';
@@ -190,8 +171,124 @@ function updateScrollVisible() {
     }
   });
 }
+/* 連續捲動直接編輯：每頁 overlay 以目前工具操作，註解建立在被點的頁面。
+   與雙頁右頁/分割區共用 AppBridge.altCreateAnn/altClickAnn。 */
+const SCROLL_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link',
+  'highlight', 'underline', 'strikethrough', 'line', 'arrow', 'freehand',
+  'fieldText', 'fieldCheck', 'fieldDropdown', 'fieldRadio', 'fieldButton',
+  'fieldList', 'fieldSignature', 'crop'];
+function refreshScrollAnns(idx, draft) {
+  const holder = scrollPool.get(idx);
+  if (!holder || !B.drawAnnsToCanvas) return;
+  B.drawAnnsToCanvas(holder.querySelector('canvas.ann'), idx, scrollScale, draft);
+}
+function bindScrollPageEdit(holder, idx) {
+  const ov = holder.querySelector('canvas.ann');
+  if (!ov || ov.dataset.bound) return;
+  ov.dataset.bound = '1';
+  let drag = null;
+  const pos = (e) => {
+    const r = ov.getBoundingClientRect();
+    const vx = e.clientX - r.left, vy = e.clientY - r.top;
+    const [px, py] = B.viewToPdfAlt(vx, vy, B.pages[idx], scrollScale);
+    return { px, py };
+  };
+  const rectFrom = (p0, p1) => ({
+    x: Math.min(p0[0], p1[0]), y: Math.min(p0[1], p1[1]),
+    w: Math.abs(p1[0] - p0[0]), h: Math.abs(p1[1] - p0[1]) });
+  ov.addEventListener('pointerdown', async (e) => {
+    if (e.button !== 0 || !scrollMode) return;
+    const tool = B.tool;
+    if (tool === 'hand') return; // 手形交給原生捲動/拖曳
+    e.preventDefault(); e.stopPropagation();
+    ov.setPointerCapture(e.pointerId);
+    B.setCurrent(idx);
+    $('#page-input').value = idx + 1;
+    scrollPool.forEach((h, i) => h.classList.toggle('active', i === idx));
+    const { px, py } = pos(e);
+    if (tool === 'zoomtool') {
+      scrollScale = Math.max(0.3, Math.min(3, scrollScale * (e.altKey ? 1 / 1.4 : 1.4)));
+      layoutScroll();
+      return;
+    }
+    if (B.pendingPlace ||
+        ['text', 'typewriter', 'note', 'stamp', 'placeholder', 'edittext'].includes(tool)) {
+      await B.altClickAnn(idx, px, py);
+      refreshScrollAnns(idx);
+      return;
+    }
+    if (tool === 'select' || tool === 'editannot' || tool === 'textsel') {
+      const hit = B.hitTestPage(idx, px, py);
+      B.selectedId = hit ? hit.id : null;
+      if (B.multiSel) B.multiSel.clear();
+      if (hit) { B.pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false }; }
+      refreshScrollAnns(idx);
+      B.updateProps();
+      if (hit) B.status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
+      return;
+    }
+    if (SCROLL_DRAG_TOOLS.includes(tool)) {
+      drag = { kind: 'draw', tool, start: [px, py], points: [[px, py]] };
+    }
+  });
+  ov.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const { px, py } = pos(e);
+    if (drag.kind === 'move') {
+      const dx = px - drag.last[0], dy = py - drag.last[1];
+      if (dx || dy) {
+        B.translateAnn(drag.ann, dx, dy);
+        drag.last = [px, py]; drag.moved = true;
+        refreshScrollAnns(idx);
+      }
+      return;
+    }
+    drag.points.push([px, py]);
+    const o = B.opts();
+    const r = rectFrom(drag.start, [px, py]);
+    let draft;
+    if (drag.tool === 'line' || drag.tool === 'arrow')
+      draft = { type: drag.tool, points: [drag.start, [px, py]], color: o.color,
+        lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle,
+        fill: o.fill, fillOpacity: o.fillOpacity };
+    else if (drag.tool === 'freehand')
+      draft = { type: 'freehand', points: drag.points, color: o.color,
+        lineWidth: o.lineWidth, opacity: o.opacity };
+    else if (drag.tool.startsWith('field'))
+      draft = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };
+    else
+      draft = { type: drag.tool, ...r, rects: [r],
+        color: drag.tool === 'highlight' ? '#ffee58' : o.color,
+        lineWidth: o.lineWidth, opacity: o.opacity, fill: o.fill, fillOpacity: o.fillOpacity };
+    refreshScrollAnns(idx, draft);
+  });
+  ov.addEventListener('pointerup', async (e) => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    const { px, py } = pos(e);
+    if (d.kind === 'move') {
+      refreshScrollAnns(idx);
+      B.updateProps();
+      return;
+    }
+    const r = rectFrom(d.start, [px, py]);
+    if (d.tool === 'crop') {
+      B.pushHistory();
+      B.pages[idx].crop = { x: r.x, y: r.y, w: r.w, h: r.h };
+      B.status('已設定第 ' + (idx + 1) + ' 頁裁切框，另存時生效');
+    } else if (d.tool === 'line' || d.tool === 'arrow') {
+      await B.altCreateAnn(idx, d.tool, { points: [d.start, [px, py]] });
+    } else if (d.tool === 'freehand') {
+      await B.altCreateAnn(idx, 'freehand', { points: d.points });
+    } else if (r.w >= 4 && r.h >= 4) {
+      await B.altCreateAnn(idx, d.tool, { rect: r });
+    }
+    refreshScrollAnns(idx);
+  });
+}
 function enterScroll() {
   if (!B.needDoc()) return;
+  if (B.viewMode && B.viewMode !== 'single' && B.setViewMode) B.setViewMode('single');
   scrollMode = true;
   scrollPool.clear();
   $('#viewer').hidden = true;
@@ -200,7 +297,7 @@ function enterScroll() {
   sv.id = 'scroll-view';
   sv.innerHTML = '<div class="scroll-bar"><button id="scroll-exit">✕ 結束連續捲動</button>' +
     '<button id="scroll-zoom-out">－</button><span id="scroll-zoom-label"></span>' +
-    '<button id="scroll-zoom-in">＋</button><span class="hint">捲動閱讀，註解會顯示；編輯請連點頁面回單頁模式</span></div>' +
+    '<button id="scroll-zoom-in">＋</button><span class="hint">捲動閱讀，可直接用目前工具編輯任一頁（文字/註解/形狀/圖片/表單）</span></div>' +
     '<div class="scroll-spacer"></div>';
   $('#viewer-wrap').appendChild(sv);
   const setLabel = () => { $('#scroll-zoom-label').textContent = Math.round(scrollScale * 100) + '%'; };
@@ -217,6 +314,17 @@ function enterScroll() {
     layoutScroll();
     sv.scrollTop = contentY * (scrollScale / old) - mouseOff;
     updateScrollVisible();
+  };
+  window.ScrollView = {
+    exit: exitScroll,
+    getScale: () => scrollScale,
+    setScale: (v) => {
+      scrollScale = Math.max(0.3, Math.min(3, v));
+      setLabel();
+      layoutScroll();
+      updateScrollVisible();
+    },
+    zoomBy: (f) => scrollZoom(f)
   };
   $('#scroll-zoom-in').addEventListener('click', () => scrollZoom(1.2));
   $('#scroll-zoom-out').addEventListener('click', () => scrollZoom(1 / 1.2));
@@ -235,7 +343,19 @@ function enterScroll() {
   layoutScroll();
   sv.scrollTop = scrollLayout.offsets[B.current] - 50;
   updateScrollVisible();
-  B.status('連續捲動模式：共 ' + B.pages.length + ' 頁，僅渲染可見頁面');
+  /* 屬性面板/刪除等外部修改後，同步重繪可見頁註解 */
+  scrollAnnHash = '';
+  scrollAnnTimer = setInterval(() => {
+    if (!scrollMode) return;
+    const hash = B.pages.map(pg => (pg.anns || []).length + ':' +
+      (pg.anns || []).map(a => a.id + ',' + (a.x || 0) + ',' + (a.y || 0) + ',' +
+        (a.color || '') + ',' + (a.fill || '') + ',' + (a.text || '')).join(';')).join('|');
+    if (hash !== scrollAnnHash) {
+      scrollAnnHash = hash;
+      scrollPool.forEach((holder, idx) => refreshScrollAnns(idx));
+    }
+  }, 600);
+  B.status('連續捲動模式：共 ' + B.pages.length + ' 頁，可直接編輯任一頁');
 }
 
 /* ---------- v3 動作 ---------- */

@@ -6,12 +6,6 @@
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => Array.from(document.querySelectorAll(s));
   const B = () => window.AppBridge;
-  /* v11：Tauri 未移植功能明確彈窗，不再像空按鈕；未捕捉錯誤顯示狀態列 */
-  document.addEventListener('tauri-gap', (e) => {
-    if (B() && B().showModal) B().showModal('此功能 Tauri 版尚未支援',
-      '<p>' + e.detail.message + '</p>', '知道了');
-    else if (B()) B().status(e.detail.message);
-  });
   window.addEventListener('unhandledrejection', (e) => {
     const m = e.reason && e.reason.message ? e.reason.message : String(e.reason || '');
     if (m && B()) B().status('操作未完成：' + m);
@@ -166,17 +160,44 @@
 
   /* ---------- 情境分頁（手工具/格式）+ 格式控制同步 ---------- */
   const fmtPairs = [['fmt-color', 'opt-color'], ['fmt-size', 'opt-size'],
-    ['fmt-linewidth', 'opt-linewidth'], ['fmt-opacity', 'opt-opacity']];
+    ['fmt-linewidth', 'opt-linewidth'], ['fmt-linewidth-range', 'opt-linewidth-range'],
+    ['fmt-opacity', 'opt-opacity'], ['fmt-fill-on', 'opt-fill-on'],
+    ['fmt-fill-color', 'opt-fill-color'], ['fmt-fill-opacity', 'opt-fill-opacity'],
+    ['fmt-fill-opacity-num', 'opt-fill-opacity-num'],
+    ['fmt-arrow-style', 'opt-arrow-style']];
+  const copyCtl = (from, to) => {
+    if (from.type === 'checkbox') to.checked = from.checked;
+    else to.value = from.value;
+  };
+  const syncFmtFill = () => {
+    const on = document.getElementById('fmt-fill-on');
+    ['fmt-fill-color', 'fmt-fill-opacity', 'fmt-fill-opacity-num'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el && on) el.disabled = !on.checked;
+    });
+  };
   fmtPairs.forEach(([f, o]) => {
     const fe = document.getElementById(f), oe = document.getElementById(o);
     if (!fe || !oe) return;
     fe.addEventListener('input', () => {
-      oe.value = fe.value;
+      copyCtl(fe, oe);
       oe.dispatchEvent(new Event('input', { bubbles: true }));
       oe.dispatchEvent(new Event('change', { bubbles: true }));
+      syncFmtFill();
     });
-    oe.addEventListener('input', () => { fe.value = oe.value; });
+    fe.addEventListener('change', () => { copyCtl(fe, oe); syncFmtFill(); });
+    oe.addEventListener('input', () => { copyCtl(oe, fe); });
+    oe.addEventListener('change', () => { copyCtl(oe, fe); });
   });
+  /* 格式面板內滑桿/數值互相同步（fmt-linewidth 與 fmt-fill-opacity） */
+  [['fmt-linewidth-range', 'fmt-linewidth'],
+   ['fmt-fill-opacity', 'fmt-fill-opacity-num']].forEach(([r, n]) => {
+    const re = document.getElementById(r), ne = document.getElementById(n);
+    if (!re || !ne) return;
+    re.addEventListener('input', () => { ne.value = re.value; });
+    ne.addEventListener('input', () => { re.value = ne.value; });
+  });
+  syncFmtFill();
   let ctxShown = false;
   setInterval(() => {
     const b = B();
@@ -188,8 +209,9 @@
     if (hasSel) {
       fmtPairs.forEach(([f, o]) => {
         const fe = document.getElementById(f), oe = document.getElementById(o);
-        if (fe && oe) fe.value = oe.value;
+        if (fe && oe) copyCtl(oe, fe);
       });
+      syncFmtFill();
     } else {
       const active = $('.tab.active');
       if (active && active.classList.contains('ctx')) {

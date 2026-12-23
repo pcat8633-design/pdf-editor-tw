@@ -24,11 +24,12 @@
 功能逐項對照與誠實狀態見 [FEATURE_PARITY.md](FEATURE_PARITY.md) 與 [UI_PARITY.md](UI_PARITY.md)；
 使用說明見 [docs/使用說明.txt](docs/使用說明.txt)。
 
-## 對齊現況（v9.0.0）
+## 對齊現況（v12.0.0）
 
 以 188 項功能對照表計（v10 依官方手冊重新稽核修正）：**完成 92、部分完成 81、未完成 6、不做 6、無法等效 3**。
 完成率 49%，完成＋部分 92%；落差在深度與操作習慣，逐項限制寫在對照表內。
 
+v12 新增：所有檢視模式可編輯（單頁/連續/雙頁+封面/分割左右上下）、單頁滾輪翻頁不裁切、功能區文字不截斷與圖示大小/文字顯示自訂、工具高亮唯一、圖片編輯器箭頭 6 形式/粗細自訂/填滿透明度、**內建 llama.cpp server**（官方 b13642 隨發行 zip 散布，下載 GGUF 後一鍵啟動本機推論，不需另外安裝）、**Tauri 版支援全部功能**（Office/網頁轉 PDF、OCR、加密、簽章、掃描器等，不再出現未支援彈窗，限制見 ENGINE.md）。詳見 [RELEASE-v12.md](RELEASE-v12.md)。
 v11 新增：頁面切邊/分頁擠出修復、按鈕全掃描零死按鈕、完整圖片編輯器（裁切/縮放/去背/畫筆/標示/標註）、HuggingFace 模型管理（搜尋/下載 GGUF/啟動本機推論）。
 v10 新增：AI 分頁 LLM 總結/翻譯（OpenAI 相容 API＋本機 Ollama 雙引擎）、Tauri（Rust 後端＋現有介面）遷移，Electron 版保留 fallback。Tauri Windows exe 已交叉編譯成功但未在真實 Windows 驗證；Windows 建置：`npm install` 後 `npm run tauri:build`。
 
@@ -45,8 +46,9 @@ v10 新增：AI 分頁 LLM 總結/翻譯（OpenAI 相容 API＋本機 Ollama 雙
 
 ```bash
 npm install          # 安裝相依套件
+node scripts/fetch-llama-server.js # 取得內建 llama.cpp（vendor/，repo 不含二進位）
 npm start            # 啟動 Electron 開發版
-npm test             # Node 核心測試（391 項）
+npm test             # Node 核心測試（642 項）
 npm run test:ui      # UI 模擬真實輸入測試（縮放/選字，需 Electron；Linux 加 xvfb-run）
 npm run build:win    # 打包 Windows x64 ZIP（輸出 dist/）
 ```

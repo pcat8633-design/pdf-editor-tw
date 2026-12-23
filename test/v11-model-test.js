@@ -293,12 +293,12 @@ function jsonRes(res, status, obj) {
   const binDir = path.join(tmp, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
   fs.writeFileSync(path.join(binDir, 'llama-server'), '#!/bin/sh\n');
-  const detected = MM.detectLlamaServer({ env: { PATH: binDir }, platform: 'linux' });
+  const detected = MM.detectLlamaServer({ env: { PATH: binDir }, platform: 'linux', bundledDir: '' });
   ok(detected.found && detected.path === path.join(binDir, 'llama-server'),
     'PATH 偵測 llama-server');
   ok(!MM.detectLlamaServer({ explicitPath: path.join(tmp, 'nope') }).found,
     '指定路徑不存在回 found=false');
-  ok(!MM.detectLlamaServer({ env: { PATH: tmp }, platform: 'linux' }).found,
+  ok(!MM.detectLlamaServer({ env: { PATH: tmp }, platform: 'linux', bundledDir: '' }).found,
     'PATH 無 llama-server 回 found=false');
 
   /* ---------- llama-server 啟動 + 推論串接 ---------- */

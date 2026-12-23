@@ -22,6 +22,14 @@ pub fn run() {
             commands::read_asset_base64,
             commands::http_get_json,
             commands::tsa_request,
+            commands::office_to_pdf,
+            commands::web_to_pdf,
+            commands::ocr_status,
+            commands::ocr_recognize_cli,
+            commands::verify_signatures,
+            commands::scanner_list,
+            commands::scanner_scan,
+            commands::list_dir,
             commands::pending_open,
             commands::print_pdf,
             commands::email_document,
@@ -34,7 +42,14 @@ pub fn run() {
             commands::model_start,
             commands::model_stop,
             commands::model_status,
+            commands::model_runtime_install,
         ])
-        .run(tauri::generate_context!())
-        .expect("Tauri 應用程式啟動失敗");
+        .build(tauri::generate_context!())
+        .expect("Tauri 應用程式啟動失敗")
+        .run(|_app, event| {
+            // v12：結束時停止內建 llama-server 子程序，避免變孤兒
+            if matches!(event, tauri::RunEvent::Exit) {
+                pdf_editor_core_lib::models::stop_inference();
+            }
+        });
 }

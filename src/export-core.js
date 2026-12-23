@@ -146,15 +146,29 @@
         });
         break;
       case 'rect':
-        page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, borderColor: color, borderWidth: lw, opacity: 0, borderOpacity: op,
+        page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, borderColor: color, borderWidth: lw,
+          opacity: ann.fill ? (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op : 0, borderOpacity: op,
           color: ann.fill ? hexToRgb(PDFLib, ann.fill) : undefined });
         break;
       case 'ellipse':
-        page.drawEllipse({ x: ann.x + ann.w / 2, y: ann.y + ann.h / 2, xScale: ann.w / 2, yScale: ann.h / 2, borderColor: color, borderWidth: lw, opacity: 0, borderOpacity: op,
+        page.drawEllipse({ x: ann.x + ann.w / 2, y: ann.y + ann.h / 2, xScale: ann.w / 2, yScale: ann.h / 2, borderColor: color, borderWidth: lw,
+          opacity: ann.fill ? (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op : 0, borderOpacity: op,
           color: ann.fill ? hexToRgb(PDFLib, ann.fill) : undefined });
         break;
       case 'polygon': case 'polyline': case 'cloud': {
         var pts = ann.points || [];
+        if (ann.fill && ann.type === 'cloud') {
+          page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
+            color: hexToRgb(PDFLib, ann.fill),
+            opacity: (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op });
+        }
+        if (ann.fill && ann.type === 'polygon' && pts.length > 2 && page.drawSvgPath) {
+          var path = pts.map(function (q, i) {
+            return (i ? 'L' : 'M') + q[0] + ' ' + (-q[1]);
+          }).join(' ') + ' Z';
+          page.drawSvgPath(path, { x: 0, y: 0, color: hexToRgb(PDFLib, ann.fill),
+            opacity: (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op });
+        }
         if (ann.type === 'cloud' && pts.length >= 2) {
           // 雲朵：沿矩形邊畫連續小弧（以短線段近似波浪）
           var b = { x: ann.x, y: ann.y, w: ann.w, h: ann.h };
@@ -182,15 +196,78 @@
       }
       case 'line': case 'arrow': {
         var p = ann.points;
-        page.drawLine({ start: { x: p[0][0], y: p[0][1] }, end: { x: p[1][0], y: p[1][1] }, thickness: lw, color: color, opacity: op });
-        if (ann.type === 'arrow') {
-          var ang = Math.atan2(p[1][1] - p[0][1], p[1][0] - p[0][0]);
-          var head = 12 + lw * 2;
-          [2.65, -2.65].forEach(function (off) {
-            page.drawLine({ start: { x: p[1][0], y: p[1][1] },
-              end: { x: p[1][0] + head * Math.cos(ang + off), y: p[1][1] + head * Math.sin(ang + off) },
+        var astyle = ann.type === 'arrow' ? (ann.arrowStyle || 'open') : 'line';
+        var ang = Math.atan2(p[1][1] - p[0][1], p[1][0] - p[0][0]);
+        var alen = Math.hypot(p[1][0] - p[0][0], p[1][1] - p[0][1]) || 1;
+        var drawHead = function (tip, a, style) {
+          var head = 12 + lw * 3;
+          var q1 = [tip[0] - head * Math.cos(a - Math.PI / 6),
+                    tip[1] - head * Math.sin(a - Math.PI / 6)];
+          var q2 = [tip[0] - head * Math.cos(a + Math.PI / 6),
+                    tip[1] - head * Math.sin(a + Math.PI / 6)];
+          if (style === 'open') {
+            page.drawLine({ start: { x: q1[0], y: q1[1] }, end: { x: tip[0], y: tip[1] },
               thickness: lw, color: color, opacity: op });
-          });
+            page.drawLine({ start: { x: q2[0], y: q2[1] }, end: { x: tip[0], y: tip[1] },
+              thickness: lw, color: color, opacity: op });
+            return;
+          }
+          if (page.drawSvgPath) {
+            var hp = 'M' + tip[0] + ' ' + (-tip[1]) + ' L' + q1[0] + ' ' + (-q1[1]) +
+              ' L' + q2[0] + ' ' + (-q2[1]) + ' Z';
+            if (style === 'hollow') {
+              if (ann.fill) page.drawSvgPath(hp, { x: 0, y: 0,
+                color: hexToRgb(PDFLib, ann.fill),
+                opacity: (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op,
+                borderColor: color, borderWidth: lw, borderOpacity: op });
+              else page.drawSvgPath(hp, { x: 0, y: 0, borderColor: color,
+                borderWidth: lw, borderOpacity: op, opacity: 0 });
+            } else {
+              page.drawSvgPath(hp, { x: 0, y: 0, color: color, opacity: op });
+            }
+          }
+        };
+        if (astyle === 'thick') {
+          var headLen = Math.min(alen * 0.45, 16 + lw * 5);
+          var hw = Math.max(6, lw * 2.2), sw = hw * 0.42;
+          var ux = Math.cos(ang), uy = Math.sin(ang), nx = -uy, ny = ux;
+          var bx = p[1][0] - ux * headLen, by = p[1][1] - uy * headLen;
+          var tpts = [
+            [p[0][0] + nx * sw, p[0][1] + ny * sw], [bx + nx * sw, by + ny * sw],
+            [bx + nx * hw, by + ny * hw], p[1],
+            [bx - nx * hw, by - ny * hw], [bx - nx * sw, by - ny * sw],
+            [p[0][0] - nx * sw, p[0][1] - ny * sw]
+          ];
+          if (page.drawSvgPath) {
+            var tp = tpts.map(function (q, i) {
+              return (i ? 'L' : 'M') + q[0] + ' ' + (-q[1]);
+            }).join(' ') + ' Z';
+            page.drawSvgPath(tp, { x: 0, y: 0,
+              color: ann.fill ? hexToRgb(PDFLib, ann.fill) : color,
+              opacity: ann.fill
+                ? Math.max(ann.fillOpacity == null ? 0.5 : ann.fillOpacity, 0.85) * op : op,
+              borderColor: color, borderWidth: lw, borderOpacity: op });
+          }
+        } else if (astyle === 'curved') {
+          var mx = (p[0][0] + p[1][0]) / 2, my = (p[0][1] + p[1][1]) / 2;
+          var bend = alen * 0.28;
+          var cxp = mx + Math.sin(ang) * bend, cyp = my - Math.cos(ang) * bend;
+          var prev = p[0];
+          for (var ci = 1; ci <= 24; ci++) {
+            var t = ci / 24, mt = 1 - t;
+            var q = [mt * mt * p[0][0] + 2 * mt * t * cxp + t * t * p[1][0],
+                     mt * mt * p[0][1] + 2 * mt * t * cyp + t * t * p[1][1]];
+            page.drawLine({ start: { x: prev[0], y: prev[1] }, end: { x: q[0], y: q[1] },
+              thickness: lw, color: color, opacity: op });
+            prev = q;
+          }
+          drawHead(p[1], Math.atan2(p[1][1] - cyp, p[1][0] - cxp), 'solid');
+        } else {
+          page.drawLine({ start: { x: p[0][0], y: p[0][1] }, end: { x: p[1][0], y: p[1][1] }, thickness: lw, color: color, opacity: op });
+          if (ann.type === 'arrow') {
+            drawHead(p[1], ang, astyle);
+            if (astyle === 'double') drawHead(p[0], ang + Math.PI, 'solid');
+          }
         }
         break;
       }

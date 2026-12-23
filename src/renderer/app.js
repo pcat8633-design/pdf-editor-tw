@@ -20,6 +20,7 @@ let fontBytes = null, pendingPlace = null, curViewport = null, curDims = null, r
 let store = { stamps: [], recent: [], prefs: { author: '', dark: false }, dict: [] };
 let viewMode = 'single'; // single | two | split
 let splitPage = 1, loupeOn = false, rulersOn = false;
+let splitOrient = 'row', splitRatio = 0.5, coverAlone = false; // v12 分割方向/比例、雙頁封面單獨
 let guides = { v: [], h: [] }; // v7 可拖曳參考線（PDF 座標）
 let guideDrag = null;
 let pageRenderTask = null;
@@ -41,11 +42,16 @@ function freshExtras() {
 function status(msg) { $('#status-msg').textContent = msg || ''; }
 function curPage() { return pages[current]; }
 function opts() {
+  const fillOn = $('#opt-fill-on') && $('#opt-fill-on').checked;
   return {
     color: $('#opt-color').value,
     size: parseInt($('#opt-size').value, 10) || 16,
-    lineWidth: parseInt($('#opt-linewidth').value, 10) || 2,
-    opacity: (parseInt($('#opt-opacity').value, 10) || 100) / 100
+    lineWidth: Math.max(0.5, Math.min(60, parseFloat($('#opt-linewidth').value) || 2)),
+    opacity: Math.max(0, Math.min(100, parseInt($('#opt-opacity').value, 10) || 0)) / 100,
+    fill: fillOn ? ($('#opt-fill-color') ? $('#opt-fill-color').value : '#ffee58') : null,
+    fillOpacity: Math.max(0, Math.min(100,
+      parseInt(($('#opt-fill-opacity-num') || {}).value, 10) || 0)) / 100,
+    arrowStyle: $('#opt-arrow-style') ? $('#opt-arrow-style').value : 'solid'
   };
 }
 function esc(s) { return Core2.esc(s); }
@@ -380,10 +386,22 @@ async function renderPage() {
   if (viewMode !== 'single') renderSecondPage();
   else $('#page-holder2').hidden = true;
 }
+function pagesAcross() {
+  if (viewMode === 'two') return (coverAlone && current === 0) ? 1 : 2;
+  return 1; // single 與 split（每區一頁）
+}
+function secondPageIndex() {
+  if (viewMode === 'split') return splitPage;
+  if (viewMode === 'two') {
+    if (coverAlone && current === 0) return -1; // 封面單獨
+    return current + 1;
+  }
+  return -1;
+}
 let secondRenderTask = null;
 async function renderSecondPage() {
   const myToken = renderToken;
-  const idx = viewMode === 'two' ? current + 1 : splitPage;
+  const idx = secondPageIndex();
   const holder = $('#page-holder2');
   if (idx < 0 || idx >= pages.length || idx === current && viewMode === 'two') { holder.hidden = true; return; }
   holder.hidden = false;
@@ -394,6 +412,11 @@ async function renderSecondPage() {
   const cssW = Math.round(vs.w * scale), cssH = Math.round(vs.h * scale);
   canvas.width = cssW * dpr; canvas.height = cssH * dpr;
   canvas.style.width = cssW + 'px'; canvas.style.height = cssH + 'px';
+  const ov2 = $('#overlay2');
+  if (ov2) {
+    ov2.width = cssW * dpr; ov2.height = cssH * dpr;
+    ov2.style.width = cssW + 'px'; ov2.style.height = cssH + 'px';
+  }
   const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cssW, cssH);
@@ -409,8 +432,258 @@ async function renderSecondPage() {
     try { await secondRenderTask.promise; } catch (e) { return; }
     if (myToken !== renderToken) return;
   }
-  $('#pnum2').textContent = '第 ' + (idx + 1) + ' 頁（點一下交換到左側編輯）';
-  holder.onclick = () => { if (viewMode === 'split') { const old = current; splitPage = old; goPage(idx); status('已交換分割檢視：左側編輯第 ' + (idx + 1) + ' 頁，右側顯示第 ' + (old + 1) + ' 頁'); } else goPage(idx); };
+  $('#pnum2').textContent = viewMode === 'split'
+    ? '分割區：第 ' + (idx + 1) + ' 頁（可直接編輯）'
+    : '第 ' + (idx + 1) + ' 頁';
+  const spInput = $('#split-page-input');
+  if (spInput && viewMode === 'split') spInput.value = idx + 1;
+  drawAltOverlay();
+  holder.onclick = null; // v12：右頁/分割區直接編輯，不再點一下跳頁/交換（交換用分割工具列按鈕）
+}
+/* ---------- v12 跨頁編輯（雙頁右頁/分割區/連續捲動） ----------
+   點哪頁改哪頁：第二頁與連續捲動頁面都有自己的 overlay，
+   註解直接建立在被點的那一頁，不必回單頁。 */
+let altDraft = null;
+function drawAnnsToCanvas(canvasEl, pageIdx, scaleVal, draft) {
+  const pg = pages[pageIdx];
+  if (!pg || !canvasEl) return;
+  const vs = pageViewSize(pg);
+  const dpr = canvasEl.width / Math.max(1, parseFloat(canvasEl.style.width) || canvasEl.width);
+  const ctx = canvasEl.getContext('2d');
+  const saved = { scale, curDims, curViewport };
+  scale = scaleVal;
+  curDims = { w: vs.baseW, h: vs.baseH, rot: vs.rot };
+  curViewport = null;
+  try {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+    (pg.anns || []).concat(draft ? [draft] : []).forEach(a => drawAnn(ctx, a));
+    if (selectedId != null) {
+      const sel = (pg.anns || []).find(a => a.id === selectedId);
+      if (sel) {
+        const b = annBBox(sel);
+        const c1 = pdfToView(b.x, b.y + b.h), c2 = pdfToView(b.x + b.w, b.y);
+        ctx.save();
+        ctx.strokeStyle = '#2f6fed'; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5;
+        ctx.strokeRect(Math.min(c1[0], c2[0]), Math.min(c1[1], c2[1]),
+          Math.abs(c2[0] - c1[0]), Math.abs(c2[1] - c1[1]));
+        ctx.restore();
+      }
+    }
+  } finally {
+    scale = saved.scale; curDims = saved.curDims; curViewport = saved.curViewport;
+  }
+}
+function drawAltOverlay() {
+  const idx = secondPageIndex();
+  const ov2 = $('#overlay2');
+  if (idx < 0 || !ov2) return;
+  drawAnnsToCanvas(ov2, idx, scale, altDraft);
+}
+function viewToPdfAlt(vx, vy, pg, scaleVal) {
+  const vs = pageViewSize(pg);
+  const x = vx / scaleVal, y = vy / scaleVal;
+  if (vs.rot === 90) return [y, x];
+  if (vs.rot === 180) return [vs.baseW - x, y];
+  if (vs.rot === 270) return [vs.baseW - y, vs.baseH - x];
+  return [x, vs.baseH - y];
+}
+function hitTestPage(pageIdx, px, py) {
+  const anns = pages[pageIdx].anns || [];
+  for (let i = anns.length - 1; i >= 0; i--) {
+    const b = annBBox(anns[i]);
+    if (px >= b.x - 3 && px <= b.x + b.w + 3 && py >= b.y - 3 && py <= b.y + b.h + 3)
+      return anns[i];
+  }
+  return null;
+}
+/* 在指定頁面以目前工具建立註解（拖曳型工具由呼叫端給 rect/points） */
+async function altCreateAnn(pageIdx, kind, data) {
+  const o = opts();
+  if (kind === 'rect' || kind === 'ellipse' || kind === 'cloud') {
+    return addAnn({ type: kind, ...data.rect, color: o.color, lineWidth: o.lineWidth,
+      opacity: o.opacity, fill: o.fill, fillOpacity: o.fillOpacity,
+      points: kind === 'cloud' ? [[data.rect.x, data.rect.y]] : undefined }, pageIdx);
+  }
+  if (kind === 'highlight' || kind === 'underline' || kind === 'strikethrough') {
+    return addAnn({ type: kind, ...data.rect, rects: [data.rect],
+      color: kind === 'highlight' ? '#ffee58' : o.color,
+      lineWidth: o.lineWidth, opacity: o.opacity }, pageIdx);
+  }
+  if (kind === 'line' || kind === 'arrow') {
+    return addAnn({ type: kind, points: data.points, color: o.color,
+      lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle,
+      fill: o.fill, fillOpacity: o.fillOpacity }, pageIdx);
+  }
+  if (kind === 'freehand') {
+    return addAnn({ type: 'freehand', points: data.points, color: o.color,
+      lineWidth: o.lineWidth, opacity: o.opacity }, pageIdx);
+  }
+  if (kind === 'cover' || kind === 'redact' || kind === 'link') {
+    if (kind === 'cover') {
+      const text = await textModal('覆蓋改字', '輸入要改成的新文字');
+      if (!text) return null;
+      return addAnn({ type: 'cover', ...data.rect, text, size: o.size, color: o.color }, pageIdx);
+    }
+    if (kind === 'link') {
+      const url = await textModal('建立連結', '輸入網址 URL');
+      if (!url) return null;
+      return addAnn({ type: 'link', ...data.rect,
+        url: /^https?:\/\//i.test(url) ? url : 'https://' + url }, pageIdx);
+    }
+    return addAnn({ type: 'redact', ...data.rect }, pageIdx);
+  }
+  if (kind.startsWith('field')) {
+    await createFieldFlow(kind, data.rect, pageIdx);
+    return null;
+  }
+  return null;
+}
+async function altClickAnn(pageIdx, px, py) {
+  const o = opts();
+  if (pendingPlace) {
+    const ann = addAnn({ type: pendingPlace.type, dataUrl: pendingPlace.dataUrl,
+      x: px - pendingPlace.w / 2, y: py - pendingPlace.h / 2,
+      w: pendingPlace.w, h: pendingPlace.h }, pageIdx);
+    pendingPlace = null;
+    status('已放上第 ' + (pageIdx + 1) + ' 頁，可拖曳移動');
+    return ann;
+  }
+  if (tool === 'text' || tool === 'typewriter') {
+    const text = await textModal(tool === 'text' ? '加入文字框' : '打字機', '輸入文字（可打中文，可換行）');
+    if (text) return addAnn({ type: tool, text, x: px, yTop: py, w: 320,
+      size: o.size, color: o.color, opacity: o.opacity }, pageIdx);
+  } else if (tool === 'note') {
+    const text = await textModal('加入便利貼', '輸入備註內容');
+    if (text) return addAnn({ type: 'note', text, x: px, y: py - 100, w: 175, h: 100,
+      size: 12, color: '#d9b310' }, pageIdx);
+  } else if (tool === 'stamp') {
+    const st = stampText();
+    return addAnn({ type: 'stamp', text: st.text || '', dataUrl: st.dataUrl,
+      x: px - 75, y: py - 28, w: 150, h: 56, size: st.size || 18,
+      color: o.color, opacity: o.opacity }, pageIdx);
+  } else if (tool === 'placeholder') {
+    return addAnn({ type: 'placeholder', text: '請在此簽名',
+      x: px - 90, y: py - 25, w: 180, h: 50, size: 12, color: '#2f6fed' }, pageIdx);
+  } else if (tool === 'edittext') {
+    await editTextAt(px, py, pageIdx);
+  }
+  return null;
+}
+const ALT_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link',
+  'highlight', 'underline', 'strikethrough', 'line', 'arrow', 'freehand',
+  'fieldText', 'fieldCheck', 'fieldDropdown', 'fieldRadio', 'fieldButton',
+  'fieldList', 'fieldSignature', 'snapshot', 'crop'];
+function bindAltOverlay() {
+  const ov2 = $('#overlay2');
+  if (!ov2 || ov2.dataset.bound) return;
+  ov2.dataset.bound = '1';
+  let drag = null;
+  const pos = (e) => {
+    const idx = secondPageIndex();
+    const r = ov2.getBoundingClientRect();
+    const vx = e.clientX - r.left, vy = e.clientY - r.top;
+    const [px, py] = viewToPdfAlt(vx, vy, pages[idx], scale);
+    return { idx, vx, vy, px, py };
+  };
+  ov2.addEventListener('pointerdown', async (e) => {
+    if (e.button !== 0 || !pages.length) return;
+    const idx = secondPageIndex();
+    if (idx < 0) return;
+    e.preventDefault(); e.stopPropagation();
+    ov2.setPointerCapture(e.pointerId);
+    const { px, py } = pos(e);
+    if (tool === 'hand') {
+      const scroller = viewMode === 'split' ? $('#split-scroll') : $('#viewer-wrap');
+      drag = { kind: 'pan', x: e.clientX, y: e.clientY,
+        sl: scroller.scrollLeft, st: scroller.scrollTop, scroller };
+      return;
+    }
+    if (tool === 'zoomtool') { setScale(scale * (e.altKey ? 1 / 1.4 : 1.4)); return; }
+    if (pendingPlace || ['text', 'typewriter', 'note', 'stamp', 'placeholder', 'edittext'].includes(tool)) {
+      await altClickAnn(idx, px, py);
+      drawAltOverlay();
+      return;
+    }
+    if (tool === 'select' || tool === 'editannot' || tool === 'textsel') {
+      const hit = hitTestPage(idx, px, py);
+      selectedId = hit ? hit.id : null;
+      multiSel.clear();
+      if (hit) { pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, idx }; }
+      drawAltOverlay(); updateProps();
+      if (hit) status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
+      return;
+    }
+    if (ALT_DRAG_TOOLS.includes(tool)) {
+      drag = { kind: 'draw', tool, idx, start: [px, py], points: [[px, py]] };
+    }
+  });
+  ov2.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    if (drag.kind === 'pan') {
+      drag.scroller.scrollLeft = drag.sl - (e.clientX - drag.x);
+      drag.scroller.scrollTop = drag.st - (e.clientY - drag.y);
+      return;
+    }
+    const { px, py } = pos(e);
+    const o = opts();
+    if (drag.kind === 'move') {
+      const dx = px - drag.last[0], dy = py - drag.last[1];
+      if (dx || dy) {
+        translateAnn(drag.ann, dx, dy);
+        drag.last = [px, py]; drag.moved = true;
+        drawAltOverlay();
+      }
+      return;
+    }
+    if (drag.kind === 'draw') {
+      drag.points.push([px, py]);
+      const r = rectFromDrag(drag.start, [px, py]);
+      if (drag.tool === 'line' || drag.tool === 'arrow')
+        altDraft = { type: drag.tool, points: [drag.start, [px, py]], color: o.color,
+          lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle,
+          fill: o.fill, fillOpacity: o.fillOpacity };
+      else if (drag.tool === 'freehand')
+        altDraft = { type: 'freehand', points: drag.points, color: o.color,
+          lineWidth: o.lineWidth, opacity: o.opacity };
+      else if (drag.tool.startsWith('field'))
+        altDraft = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };
+      else
+        altDraft = { type: drag.tool === 'highlight' || drag.tool === 'underline' ||
+            drag.tool === 'strikethrough' ? drag.tool : drag.tool,
+          ...r, rects: [r], color: drag.tool === 'highlight' ? '#ffee58' : o.color,
+          lineWidth: o.lineWidth, opacity: o.opacity, fill: o.fill, fillOpacity: o.fillOpacity };
+      drawAltOverlay();
+    }
+  });
+  ov2.addEventListener('pointerup', async (e) => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    const { px, py } = pos(e);
+    if (d.kind === 'move') {
+      if (!d.moved) undoStack.pop();
+      drawAltOverlay(); updateProps();
+      return;
+    }
+    if (d.kind !== 'draw') return;
+    altDraft = null;
+    const r = rectFromDrag(d.start, [px, py]);
+    if (d.tool === 'crop') {
+      pushHistory();
+      pages[d.idx].crop = { x: r.x, y: r.y, w: r.w, h: r.h };
+      status('已設定第 ' + (d.idx + 1) + ' 頁裁切框，另存時生效');
+      drawAltOverlay();
+      return;
+    }
+    if (d.tool === 'snapshot') { status('快照請在主區頁面框選'); drawAltOverlay(); return; }
+    if ((d.tool === 'line' || d.tool === 'arrow'))
+      await altCreateAnn(d.idx, d.tool, { points: [d.start, [px, py]] });
+    else if (d.tool === 'freehand')
+      await altCreateAnn(d.idx, 'freehand', { points: d.points });
+    else if (r.w >= 4 && r.h >= 4)
+      await altCreateAnn(d.idx, d.tool, { rect: r });
+    drawAltOverlay();
+  });
 }
 function loadImage(dataUrl) {
   return new Promise((resolve, reject) => {
@@ -604,6 +877,29 @@ function drawAnn(ctx, a) {
     const v0 = pdfToView(p[0], p[1]), v1 = pdfToView(q[0], q[1]);
     ctx.beginPath(); ctx.moveTo(v0[0], v0[1]); ctx.lineTo(v1[0], v1[1]); ctx.stroke();
   };
+  const fillAlpha = a.fillOpacity == null ? 0.5 : a.fillOpacity;
+  const arrowHead = (tip, ang, style) => {
+    const head = (12 + (a.lineWidth || 2) * 3) * scale;
+    const p1 = [tip[0] - head * Math.cos(ang - Math.PI / 6),
+                tip[1] - head * Math.sin(ang - Math.PI / 6)];
+    const p2 = [tip[0] - head * Math.cos(ang + Math.PI / 6),
+                tip[1] - head * Math.sin(ang + Math.PI / 6)];
+    ctx.beginPath();
+    ctx.moveTo(tip[0], tip[1]); ctx.lineTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]);
+    ctx.closePath();
+    if (style === 'hollow') {
+      if (a.fill) {
+        const old = ctx.globalAlpha, oldFill = ctx.fillStyle;
+        ctx.fillStyle = a.fill; ctx.globalAlpha = old * fillAlpha;
+        ctx.fill(); ctx.globalAlpha = old; ctx.fillStyle = oldFill;
+      }
+      ctx.stroke();
+    } else if (style === 'open') {
+      ctx.beginPath();
+      ctx.moveTo(p1[0], p1[1]); ctx.lineTo(tip[0], tip[1]); ctx.lineTo(p2[0], p2[1]);
+      ctx.stroke();
+    } else ctx.fill();
+  };
   switch (a.type) {
     case 'text': case 'typewriter':
       textAt(a.text, a.x, a.yTop, a.size || 16, a.color || '#000', a.type === 'typewriter' ? 0 : a.w,
@@ -633,23 +929,28 @@ function drawAnn(ctx, a) {
       });
       break;
     case 'rect':
-      if (a.fill) { ctx.fillStyle = a.fill; poly(rectPts(), true, 0.5); ctx.fillStyle = a.color || '#d32f2f'; }
+      if (a.fill) { ctx.fillStyle = a.fill; poly(rectPts(), true, fillAlpha); ctx.fillStyle = a.color || '#d32f2f'; }
       poly(rectPts(), false);
       break;
     case 'ellipse': {
       const c = pdfToView(a.x + a.w / 2, a.y + a.h / 2);
       ctx.beginPath();
       ctx.ellipse(c[0], c[1], Math.abs(a.w * scale / 2), Math.abs(a.h * scale / 2), rotRad, 0, Math.PI * 2);
-      if (a.fill) { ctx.fillStyle = a.fill; ctx.globalAlpha *= 0.5; ctx.fill(); ctx.globalAlpha = a.opacity == null ? 1 : a.opacity; }
+      if (a.fill) { ctx.fillStyle = a.fill; ctx.globalAlpha *= fillAlpha; ctx.fill(); ctx.globalAlpha = a.opacity == null ? 1 : a.opacity; ctx.fillStyle = a.color || '#d32f2f'; }
       ctx.stroke();
       break;
     }
     case 'polygon': case 'polyline': {
+      if (a.type === 'polygon' && a.fill && a.points.length > 2) {
+        ctx.fillStyle = a.fill; poly(a.points, true, fillAlpha);
+        ctx.fillStyle = a.color || '#d32f2f';
+      }
       const seq = a.type === 'polygon' && a.points.length > 2 ? a.points.concat([a.points[0]]) : a.points;
       for (let i = 1; i < seq.length; i++) lineSeg(seq[i - 1], seq[i]);
       break;
     }
     case 'cloud': {
+      if (a.fill) { ctx.fillStyle = a.fill; poly(rectPts(), true, fillAlpha); ctx.fillStyle = a.color || '#d32f2f'; }
       const corners = rectPts().concat([rectPts()[0]]);
       for (let s = 0; s < 4; s++) {
         const p0 = corners[s], p1 = corners[s + 1];
@@ -666,15 +967,49 @@ function drawAnn(ctx, a) {
       break;
     }
     case 'line': case 'arrow': {
-      lineSeg(a.points[0], a.points[1]);
-      if (a.type === 'arrow') {
-        const v0 = pdfToView(a.points[0][0], a.points[0][1]);
-        const v1 = pdfToView(a.points[1][0], a.points[1][1]);
-        const ang = Math.atan2(v1[1] - v0[1], v1[0] - v0[0]), head = (12 + (a.lineWidth || 2) * 2) * scale;
-        [2.65, -2.65].forEach(off => {
-          ctx.beginPath(); ctx.moveTo(v1[0], v1[1]);
-          ctx.lineTo(v1[0] + head * Math.cos(ang + off), v1[1] + head * Math.sin(ang + off)); ctx.stroke();
-        });
+      const v0 = pdfToView(a.points[0][0], a.points[0][1]);
+      const v1 = pdfToView(a.points[1][0], a.points[1][1]);
+      const style = a.type === 'arrow' ? (a.arrowStyle || 'open') : 'line';
+      const ang = Math.atan2(v1[1] - v0[1], v1[0] - v0[0]);
+      const len = Math.hypot(v1[0] - v0[0], v1[1] - v0[1]) || 1;
+      if (style === 'thick') {
+        // 粗箭頭：箭身+箭頭一體多邊形
+        const head = Math.min(len * 0.45, (16 + (a.lineWidth || 2) * 5) * scale);
+        const hw = Math.max(6 * scale, (a.lineWidth || 2) * 2.2 * scale);
+        const sw = hw * 0.42;
+        const ux = Math.cos(ang), uy = Math.sin(ang), nx = -uy, ny = ux;
+        const base = [v1[0] - ux * head, v1[1] - uy * head];
+        const pts = [
+          [v0[0] + nx * sw, v0[1] + ny * sw],
+          [base[0] + nx * sw, base[1] + ny * sw],
+          [base[0] + nx * hw, base[1] + ny * hw],
+          v1,
+          [base[0] - nx * hw, base[1] - ny * hw],
+          [base[0] - nx * sw, base[1] - ny * sw],
+          [v0[0] - nx * sw, v0[1] - ny * sw]
+        ];
+        ctx.beginPath();
+        pts.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]));
+        ctx.closePath();
+        if (a.fill) {
+          const old = ctx.globalAlpha;
+          ctx.fillStyle = a.fill; ctx.globalAlpha = old * Math.max(fillAlpha, 0.85);
+          ctx.fill(); ctx.globalAlpha = old; ctx.fillStyle = a.color || '#d32f2f';
+        } else ctx.fill();
+        ctx.stroke();
+      } else if (style === 'curved') {
+        const mx = (v0[0] + v1[0]) / 2, my = (v0[1] + v1[1]) / 2;
+        const bend = len * 0.28;
+        const cxp = mx - Math.sin(ang) * bend, cyp = my + Math.cos(ang) * bend;
+        ctx.beginPath(); ctx.moveTo(v0[0], v0[1]);
+        ctx.quadraticCurveTo(cxp, cyp, v1[0], v1[1]); ctx.stroke();
+        arrowHead(v1, Math.atan2(v1[1] - cyp, v1[0] - cxp), 'solid');
+      } else {
+        lineSeg(a.points[0], a.points[1]);
+        if (a.type === 'arrow') {
+          arrowHead(v1, ang, style);
+          if (style === 'double') arrowHead(v0, ang + Math.PI, 'solid');
+        }
       }
       break;
     }
@@ -1164,7 +1499,11 @@ function buildAnnotList() {
 /* ---------- 屬性面板 ---------- */
 function selectedAnn() {
   if (!pages.length || selectedId == null) return null;
-  return curPage().anns.find(a => a.id === selectedId) || null;
+  for (const pg of pages) {
+    const found = (pg.anns || []).find(a => a.id === selectedId);
+    if (found) return found;
+  }
+  return null;
 }
 function updateProps() {
   const panel = $('#props');
@@ -1199,7 +1538,24 @@ function updateProps() {
     '<div class="row"><label>不透明度</label><input id="prop-opacity" type="range" min="10" max="100" value="' + Math.round((a.opacity == null ? 1 : a.opacity) * 100) + '"></div>' +
     '<div class="row"><label>混色模式</label><select id="prop-blend">' +
       (window.V9Core ? window.V9Core.BLEND_MODES : [['Normal','正常']]).map(([v,t]) => '<option value="' + v + '"' + ((a.blendMode || 'Normal') === v ? ' selected' : '') + '>' + t + '（' + v + '）</option>').join('') + '</select></div>' +
-    '<div class="row"><label>線寬</label><input id="prop-lw" type="number" min="1" max="20" value="' + (a.lineWidth || 2) + '"></div>' +
+    '<div class="row"><label>線寬</label><input id="prop-lw-range" type="range" min="0.5" max="40" step="0.5" value="' + (a.lineWidth || 2) + '">' +
+    '<input id="prop-lw" type="number" min="0.5" max="60" step="0.5" value="' + (a.lineWidth || 2) + '" title="線寬數值（可自訂）"></div>' +
+    (['rect', 'ellipse', 'polygon', 'cloud', 'arrow'].includes(a.type)
+      ? '<div class="row"><label>填滿</label><input id="prop-fill-on" type="checkbox" ' + (a.fill ? 'checked' : '') + '>' +
+        '<input id="prop-fill-color" type="color" value="' + (a.fill || '#ffee58') + '" title="填滿色"></div>' +
+        '<div class="row"><label>填滿透明</label><input id="prop-fill-opacity" type="range" min="0" max="100" value="' +
+        Math.round((a.fillOpacity == null ? 0.5 : a.fillOpacity) * 100) + '">' +
+        '<input id="prop-fill-opacity-num" type="number" min="0" max="100" value="' +
+        Math.round((a.fillOpacity == null ? 0.5 : a.fillOpacity) * 100) + '" title="填滿不透明度 %（可自訂）"></div>'
+      : '') +
+    (a.type === 'arrow'
+      ? '<div class="row"><label>箭頭形式</label><select id="prop-arrow-style">' +
+        [['solid', '實心箭頭'], ['hollow', '空心箭頭'], ['double', '雙向箭頭'],
+         ['curved', '彎曲箭頭'], ['thick', '粗箭頭'], ['open', '線條箭頭']]
+          .map(([v, t]) => '<option value="' + v + '"' +
+            ((a.arrowStyle || 'open') === v ? ' selected' : '') + '>' + t + '</option>').join('') +
+        '</select></div>'
+      : '') +
     '<div class="row"><label>字級</label><input id="prop-size" type="number" min="6" max="96" value="' + (a.size || a.fontSize || 14) + '"></div>' +
     '<div class="row"><label>粗體</label><input id="prop-bold" type="checkbox" ' + (a.bold ? 'checked' : '') + '></div>' +
     '<div class="row"><label>對齊</label><select id="prop-align">' +
@@ -1213,7 +1569,13 @@ function updateProps() {
     if ($('#prop-text')) a.text = $('#prop-text').value;
     a.color = $('#prop-color').value;
     a.opacity = parseInt($('#prop-opacity').value, 10) / 100;
-    a.lineWidth = parseInt($('#prop-lw').value, 10) || 2;
+    a.lineWidth = Math.max(0.5, Math.min(60, parseFloat($('#prop-lw').value) || 2));
+    if ($('#prop-fill-on')) {
+      a.fill = $('#prop-fill-on').checked ? $('#prop-fill-color').value : null;
+      a.fillOpacity = Math.max(0, Math.min(100,
+        parseInt($('#prop-fill-opacity-num').value, 10) || 0)) / 100;
+    }
+    if ($('#prop-arrow-style')) a.arrowStyle = $('#prop-arrow-style').value;
     if ($('#prop-blend')) a.blendMode = $('#prop-blend').value;
     a.size = parseInt($('#prop-size').value, 10) || 14;
     if (isField) a.fontSize = a.size;
@@ -1242,8 +1604,17 @@ function updateProps() {
       buildFormPanel();
     }
     drawOverlay(); buildAnnotList();
+    if (viewMode !== 'single') renderSecondPage();
     status('屬性已套用');
   });
+  const syncPair = (rangeId, numId) => {
+    const r = $(rangeId), n = $(numId);
+    if (!r || !n) return;
+    r.addEventListener('input', () => { n.value = r.value; });
+    n.addEventListener('input', () => { r.value = n.value; });
+  };
+  syncPair('#prop-lw-range', '#prop-lw');
+  syncPair('#prop-fill-opacity', '#prop-fill-opacity-num');
   $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
   $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); delete a.bg; a._bgTouched = false; drawOverlay(); });
   $('#prop-delete').addEventListener('click', deleteSelected);
@@ -1345,15 +1716,20 @@ function overlayPos(e) {
   const r = $('#overlay').getBoundingClientRect();
   return [e.clientX - r.left, e.clientY - r.top];
 }
-function addAnn(ann) {
+function addAnn(ann, pageIdx) {
   pushHistory();
   ann.id = uid++;
   if (ann.author == null && store.prefs.author) ann.author = store.prefs.author;
-  curPage().anns.push(ann);
+  const pg = pageIdx == null ? curPage() : pages[pageIdx];
+  pg.anns.push(ann);
   selectedId = ann.id;
   drawOverlay(); buildAnnotList(); updateProps();
   if (ann.type === 'formfield') buildFormPanel();
+  if (pageIdx != null && pageIdx !== current) renderSecondPage();
   return ann;
+}
+function annPageIndex(id) {
+  return pages.findIndex(pg => (pg.anns || []).some(a => a.id === id));
 }
 function hitTest(px, py) {
   const anns = curPage().anns;
@@ -1631,8 +2007,8 @@ async function selectAllText() {
     { line: 0, char: 0 }, { line: last.index, char: last.chars.length }, current));
 }
 
-async function editTextAt(px, py) {
-  const pg = curPage();
+async function editTextAt(px, py, pageIdx) {
+  const pg = pageIdx == null ? curPage() : pages[pageIdx];
   if (pg.blank || pg.imageDataUrl) { status('此頁沒有原文文字'); return; }
   const { items } = await pageText(pg);
   let best = null, bestDist = 1e9;
@@ -1661,7 +2037,7 @@ async function editTextAt(px, py) {
   if (!ok) return;
   addAnn({ type: 'cover', x: x - 1, y: y - 1, w: w + 4, h: h + 2,
     text: $('#edit-line-text').value, size: parseInt($('#edit-line-size').value, 10) || fontSize,
-    color: $('#edit-line-color').value });
+    color: $('#edit-line-color').value }, pageIdx);
   status('原文已改寫');
 }
 
@@ -1681,7 +2057,8 @@ async function finishPoly() {
   const o = opts();
   if (kind === 'polygon' || kind === 'polyline') {
     if (points.length >= (kind === 'polygon' ? 3 : 2)) {
-      addAnn({ type: kind, points, color: o.color, lineWidth: o.lineWidth, opacity: o.opacity });
+      addAnn({ type: kind, points, color: o.color, lineWidth: o.lineWidth, opacity: o.opacity,
+        fill: kind === 'polygon' ? o.fill : null, fillOpacity: o.fillOpacity });
     }
   } else if (kind.startsWith('measure')) {
     const label = measureLabel(kind, points);
@@ -1740,7 +2117,7 @@ function bindOverlay() {
       return;
     }
     switch (tool) {
-      case 'select': {
+      case 'select': case 'editannot': {
         const hit = hitTest(px, py);
         if (e.shiftKey && hit) {
           if (multiSel.has(hit.id)) multiSel.delete(hit.id); else multiSel.add(hit.id);
@@ -1751,7 +2128,7 @@ function bindOverlay() {
         multiSel.clear();
         selectedId = hit ? hit.id : null;
         if (hit) { pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false }; }
-        else startTextDrag(px, py, 'select', clickCount);
+        else if (tool === 'select') startTextDrag(px, py, 'select', clickCount);
         drawOverlay(); updateProps();
         break;
       }
@@ -1836,7 +2213,7 @@ function bindOverlay() {
       if (guideDrag.axis === 'v') guides.v[guideDrag.idx] = px; else guides.h[guideDrag.idx] = py;
       drawOverlay(); return;
     }
-    $('#tool-label').textContent = '座標 ' + Math.round(px) + ', ' + Math.round(py) + ' pt';
+    $('#tool-label').textContent = '工具：' + (TOOL_LABEL[tool] || tool) + '｜座標 ' + Math.round(px) + ', ' + Math.round(py) + ' pt';
     if (polyPoints && polyPoints.points.length) {
       draftAnn = { ...draftAnn, points: polyPoints.points.concat([[px, py]]) };
       drawOverlay();
@@ -1861,18 +2238,18 @@ function bindOverlay() {
         draftAnn = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };
       } else if (tool === 'highlight') draftAnn = { type: 'highlight', ...r, color: o.color, opacity: o.opacity };
       else if (tool === 'cover') draftAnn = { type: 'cover', ...r, text: '', size: o.size, color: o.color };
-      else if (tool === 'ellipse') draftAnn = { type: 'ellipse', ...r, color: o.color, lineWidth: o.lineWidth, opacity: o.opacity };
-      else if (tool === 'cloud') draftAnn = { type: 'cloud', points: [[r.x, r.y]], ...r, color: o.color, lineWidth: o.lineWidth, opacity: o.opacity };
+      else if (tool === 'ellipse') draftAnn = { type: 'ellipse', ...r, color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, fill: o.fill, fillOpacity: o.fillOpacity };
+      else if (tool === 'cloud') draftAnn = { type: 'cloud', points: [[r.x, r.y]], ...r, color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, fill: o.fill, fillOpacity: o.fillOpacity };
       else if (tool === 'redact') draftAnn = { type: 'redact', ...r };
       else if (tool === 'link') draftAnn = { type: 'link', ...r, url: '' };
-      else draftAnn = { type: 'rect', ...r, color: o.color, lineWidth: o.lineWidth, opacity: o.opacity };
+      else draftAnn = { type: 'rect', ...r, color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, fill: o.fill, fillOpacity: o.fillOpacity };
       drawOverlay();
     } else if (drag.kind === 'callout-target') {
       const r = rectFromDrag(drag.target, [px, py]);
       draftAnn = { type: 'callout', points: [drag.target], ...r, text: '', color: o.color, lineWidth: o.lineWidth };
       drawOverlay();
     } else if (drag.kind === 'line') {
-      draftAnn = { type: tool, points: [drag.start, [px, py]], color: o.color, lineWidth: o.lineWidth, opacity: o.opacity };
+      draftAnn = { type: tool, points: [drag.start, [px, py]], color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle, fill: o.fill, fillOpacity: o.fillOpacity };
       drawOverlay();
     } else if (drag.kind === 'free') {
       drag.points.push([px, py]);
@@ -1992,7 +2369,7 @@ function updateLoupe(vx, vy) {
   ctx.strokeStyle = 'rgba(198,40,40,.7)';
   ctx.beginPath(); ctx.moveTo(130, 110); ctx.lineTo(130, 150); ctx.moveTo(110, 130); ctx.lineTo(150, 130); ctx.stroke();
 }
-async function createFieldFlow(toolName, rect) {
+async function createFieldFlow(toolName, rect, pageIdx) {
   const typeMap = { fieldText: 'text', fieldCheck: 'checkbox', fieldDropdown: 'dropdown', fieldRadio: 'radiogroup', fieldButton: 'button', fieldList: 'listbox', fieldSignature: 'signature' };
   const fieldType = typeMap[toolName];
   const existing = allFieldDefs().length + sources.reduce((s, x) => s + x.fields.length, 0);
@@ -2031,7 +2408,7 @@ async function createFieldFlow(toolName, rect) {
   ann.tooltip = $('#ff-tooltip').value;
   ann.borderColor = $('#ff-border').value;
   ann.bgColor = $('#ff-bg').value;
-  addAnn(ann);
+  addAnn(ann, pageIdx);
   status('表單欄位已建立，另存後在其他閱讀器也可填寫');
 }
 
@@ -2045,6 +2422,7 @@ async function goPage(i) {
   $('#search-layer').innerHTML = '';
   resetZoomPadding();
   $('#viewer-wrap').scrollTop = 0; $('#viewer-wrap').scrollLeft = 0;
+  if (viewMode === 'split') { $('#viewer').scrollTop = 0; $('#viewer').scrollLeft = 0; }
   await renderPage();
   if (fitMode) refitIfFitMode(); // 換頁尺寸不同時維持符合寬度/頁面
   window.dispatchEvent(new CustomEvent('pdf-nav', { detail: { page: current, doc: activeDoc } }));
@@ -2144,6 +2522,11 @@ function commitZoomPreview() {
 }
 function setScale(s, opts) {
   if (!pages.length) { status('請先開啟 PDF'); return; }
+  if (document.querySelector('#scroll-view') && window.ScrollView) {
+    window.ScrollView.setScale(s);
+    $('#zoom-label').textContent = Math.round(window.ScrollView.getScale() * 100) + '%';
+    return;
+  }
   fitMode = null; // 手動縮放離開符合模式
   commitTextEditor();
   opts = opts || {};
@@ -2178,8 +2561,21 @@ function setScale(s, opts) {
   const anchorView = [anchorClient[0] - rect.left, anchorClient[1] - rect.top];
   applyScale(s, anchorClient, anchorView, scale);
 }
+function paneAvail() {
+  const el = viewMode === 'split' ? $('#viewer') : $('#viewer-wrap');
+  return { w: el.clientWidth, h: el.clientHeight, el };
+}
 function fitWidth() {
   if (!pages.length) return;
+  if (document.querySelector('#scroll-view') && window.ScrollView) {
+    const wrap = $('#viewer-wrap');
+    const vs = pageViewSize(curPage());
+    window.ScrollView.setScale((wrap.clientWidth - 44) / vs.w);
+    $('#zoom-label').textContent = Math.round(window.ScrollView.getScale() * 100) + '%';
+    status('連續捲動符合寬度：' +
+      Math.round(window.ScrollView.getScale() * 100) + '%');
+    return;
+  }
   fitMode = 'width';
   commitTextEditor();
   if (zoomPreview) { clearTimeout(zoomPreview.timer); zoomPreview = null;
@@ -2187,13 +2583,24 @@ function fitWidth() {
   resetZoomPadding();
   const wrap = $('#viewer-wrap');
   const vs = pageViewSize(curPage());
-  const across = viewMode === 'single' ? 1 : 2;
-  scale = clampScale((wrap.clientWidth - 44 - (across - 1) * 18) / (vs.w * across));
+  const across = pagesAcross();
+  const avail = paneAvail();
+  scale = clampScale((avail.w - 44 - (across - 1) * 18) / (vs.w * across));
   renderPage();
   wrap.scrollLeft = 0; wrap.scrollTop = 0;
+  if (viewMode === 'split') { $('#viewer').scrollLeft = 0; $('#viewer').scrollTop = 0; }
 }
 function fitPage() {
   if (!pages.length) return;
+  if (document.querySelector('#scroll-view') && window.ScrollView) {
+    const wrap = $('#viewer-wrap');
+    const vs = pageViewSize(curPage());
+    window.ScrollView.setScale(Math.min((wrap.clientWidth - 44) / vs.w, (wrap.clientHeight - 44) / vs.h));
+    $('#zoom-label').textContent = Math.round(window.ScrollView.getScale() * 100) + '%';
+    status('連續捲動符合頁面：' +
+      Math.round(window.ScrollView.getScale() * 100) + '%');
+    return;
+  }
   fitMode = 'page';
   commitTextEditor();
   if (zoomPreview) { clearTimeout(zoomPreview.timer); zoomPreview = null;
@@ -2201,12 +2608,14 @@ function fitPage() {
   resetZoomPadding();
   const wrap = $('#viewer-wrap');
   const vs = pageViewSize(curPage());
-  const across = viewMode === 'single' ? 1 : 2;
+  const across = pagesAcross();
+  const avail = paneAvail();
   scale = clampScale(Math.min(
-    (wrap.clientWidth - 44 - (across - 1) * 18) / (vs.w * across),
-    (wrap.clientHeight - 44) / vs.h));
+    (avail.w - 44 - (across - 1) * 18) / (vs.w * across),
+    (avail.h - 44) / vs.h));
   renderPage();
   wrap.scrollLeft = 0; wrap.scrollTop = 0;
+  if (viewMode === 'split') { $('#viewer').scrollLeft = 0; $('#viewer').scrollTop = 0; }
 }
 /* v10.1：符合寬度/頁面模式下，可視畫布尺寸改變（左窗格開關/拖寬、
    右屬性窗格、視窗 resize/最大化）時自動重算倍率，避免頁面被切邊。
@@ -2230,8 +2639,152 @@ if (window.ResizeObserver) {
   }).observe(document.querySelector('#viewer-wrap'));
 }
 window.addEventListener('resize', refitIfFitMode);
+/* ---------- v12 檢視模式（單頁/雙頁/分割） ----------
+   舊 bug：切雙頁/分割後不重算倍率，第二頁落在視窗外，看起來沒作用。
+   setViewMode 統一處理：離開連續捲動、分割 DOM 掛載/還原、
+   按鈕高亮、需要時符合寬度（兩頁並排或分割半寬都完整可見）。 */
+function ensureSplitDom() {
+  const wrap = $('#viewer-wrap');
+  let pane = $('#split-pane');
+  if (!pane) {
+    const divider = document.createElement('div');
+    divider.id = 'split-divider';
+    divider.title = '拖曳調整分割比例';
+    pane = document.createElement('div');
+    pane.id = 'split-pane';
+    pane.innerHTML =
+      '<div id="split-bar"><strong>分割區</strong>' +
+      '<button id="split-prev" title="分割區上一頁">‹</button>' +
+      '<input id="split-page-input" type="number" min="1" title="分割區頁碼">' +
+      '<button id="split-next" title="分割區下一頁">›</button>' +
+      '<button id="split-swap" title="與主區交換頁面">交換</button>' +
+      '<button id="split-orient-btn" title="切換左右/上下分割">上下分割</button>' +
+      '<button id="split-close" title="結束分割檢視">✕ 結束分割</button></div>' +
+      '<div id="split-scroll"></div>';
+    wrap.appendChild(divider);
+    wrap.appendChild(pane);
+    const setSplitPage = (i) => {
+      if (!pages.length) return;
+      splitPage = Math.max(0, Math.min(pages.length - 1, i));
+      renderSecondPage();
+      status('分割區：第 ' + (splitPage + 1) + ' 頁');
+    };
+    pane.querySelector('#split-prev').addEventListener('click', () => setSplitPage(splitPage - 1));
+    pane.querySelector('#split-next').addEventListener('click', () => setSplitPage(splitPage + 1));
+    pane.querySelector('#split-page-input').addEventListener('change', (e) =>
+      setSplitPage((parseInt(e.target.value, 10) || 1) - 1));
+    pane.querySelector('#split-swap').addEventListener('click', () => {
+      const old = current; const target = splitPage; splitPage = old;
+      goPage(target);
+      status('已交換：主區第 ' + (target + 1) + ' 頁，分割區第 ' + (old + 1) + ' 頁');
+    });
+    pane.querySelector('#split-orient-btn').addEventListener('click', () => actions.splitOrient());
+    pane.querySelector('#split-close').addEventListener('click', () => setViewMode('single'));
+    /* 分割區滾輪：先捲動本區，到底/頂再滾翻分割區頁（不影響主區） */
+    let sAcc = 0, sDir = 0, sAt = 0, sTurnAt = 0;
+    pane.querySelector('#split-scroll').addEventListener('wheel', (e) => {
+      if (e.ctrlKey || e.metaKey) return;
+      const sc = e.currentTarget;
+      const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+      if (Math.abs(dy) < 1 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      const dir = dy > 0 ? 1 : -1;
+      const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
+      const atEdge = dir > 0 ? sc.scrollTop >= maxTop - 2 : sc.scrollTop <= 2;
+      if (!atEdge) { sAcc = 0; return; }
+      const now = Date.now();
+      if (now - sTurnAt < 350) { e.preventDefault(); return; }
+      if (sDir !== dir || now - sAt > 450) { sAcc = 0; sDir = dir; }
+      sAt = now; sAcc += Math.abs(dy);
+      e.preventDefault();
+      if (sAcc < 50) return;
+      sAcc = 0; sTurnAt = now;
+      setSplitPage(splitPage + dir);
+      sc.scrollTop = dir > 0 ? 0 : Math.max(0, sc.scrollHeight - sc.clientHeight);
+    }, { passive: false });
+    /* 分割線拖曳（真實滑鼠拖曳，比例 20%–80%） */
+    divider.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      divider.classList.add('dragging');
+      try { divider.setPointerCapture(e.pointerId); } catch (err) { /* 合成事件 capture 失敗時靠 document 監聽 */ }
+      const move = (ev) => {
+        const r = wrap.getBoundingClientRect();
+        splitRatio = splitOrient === 'row'
+          ? Math.max(0.2, Math.min(0.8, (ev.clientX - r.left) / r.width))
+          : Math.max(0.2, Math.min(0.8, (ev.clientY - r.top) / r.height));
+        applySplitLayout();
+      };
+      const up = () => {
+        divider.classList.remove('dragging');
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', up);
+        if (fitMode) refitIfFitMode();
+      };
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+    });
+  }
+  return pane;
+}
+function applySplitLayout() {
+  const wrap = $('#viewer-wrap');
+  const viewer = $('#viewer');
+  wrap.classList.toggle('split-row', viewMode === 'split' && splitOrient === 'row');
+  wrap.classList.toggle('split-col', viewMode === 'split' && splitOrient === 'col');
+  if (viewMode === 'split') {
+    viewer.style.flex = '0 0 ' + (splitRatio * 100) + '%';
+    const btn = $('#split-orient-btn');
+    if (btn) btn.textContent = splitOrient === 'row' ? '上下分割' : '左右分割';
+  } else {
+    viewer.style.flex = '';
+  }
+}
+function setViewMode(mode) {
+  if (!pages.length && mode !== 'single') { status('請先開啟 PDF'); return; }
+  if (document.querySelector('#scroll-view') && mode !== 'single') {
+    const b = $('#btn-scroll'); if (b) b.click(); // 先離開連續捲動
+  }
+  const prev = viewMode;
+  viewMode = mode;
+  const wrap = $('#viewer-wrap');
+  if (mode === 'split') {
+    if (prev !== 'split') {
+      splitPage = Math.min(pages.length - 1, current + 1);
+      if (splitPage === current && pages.length > 1) splitPage = current - 1;
+    }
+    const pane = ensureSplitDom();
+    $('#split-scroll').appendChild($('#page-holder2'));
+    pane.hidden = false;
+    $('#split-divider').hidden = false;
+  } else {
+    const pane = $('#split-pane');
+    if (pane) { pane.hidden = true; $('#split-divider').hidden = true; }
+    $('#viewer').appendChild($('#page-holder2'));
+  }
+  applySplitLayout();
+  $('#btn-twopage').classList.toggle('active', mode === 'two');
+  $('#btn-split').classList.toggle('active', mode === 'split');
+  const coverBtn = $('#btn-cover-alone');
+  if (coverBtn) coverBtn.classList.toggle('active', coverAlone);
+  /* 倍率：符合模式直接重算；手動倍率下若並排/半寬放不下也符合寬度，
+     確保第二頁/分割區真的看得到（舊版落在視窗外＝看似沒作用）。 */
+  const vs = pages.length ? pageViewSize(curPage()) : null;
+  const avail = paneAvail();
+  const needW = vs ? vs.w * scale * pagesAcross() + 44 +
+    (pagesAcross() > 1 ? 18 : 0) : 0;
+  if (fitMode || (vs && needW > avail.w + 2)) fitWidth();
+  else renderPage();
+  status(mode === 'two'
+    ? '雙頁檢視：第 ' + (current + 1) + (secondPageIndex() >= 0
+        ? '、' + (secondPageIndex() + 1) + ' 頁並排' : ' 頁（封面單獨）')
+    : mode === 'split'
+      ? '分割檢視（' + (splitOrient === 'row' ? '左右' : '上下') +
+        '）：主區第 ' + (current + 1) + ' 頁，分割區第 ' + (splitPage + 1) +
+        ' 頁，兩區可獨立捲動，拖分割線調整比例'
+      : '單頁檢視：第 ' + (current + 1) + ' 頁');
+}
+
 function refreshAll() { buildThumbs(); renderPage(); }
-const TOOL_LABEL = { select: '選取/移動', hand: '手形（拖曳平移）', zoomtool: '縮放（框選放大，Alt 縮小）', editobjects: '編輯物件（點既有圖片）', textsel: '選取文字（拖曳流動選取，雙擊選詞）', edittext: '編輯文字（點文字區塊原地編輯）',
+const TOOL_LABEL = { select: '選取工具', editannot: '編輯註解工具（點選註解編輯）', hand: '手形（拖曳平移）', zoomtool: '縮放（框選放大，Alt 縮小）', editobjects: '編輯物件（點既有圖片）', textsel: '選取文字（拖曳流動選取，雙擊選詞）', edittext: '編輯文字（點文字區塊原地編輯）',
   typewriter: '打字機', text: '文字框', cover: '覆蓋改字（拖曳框選）', highlight: '螢光筆（拖曳選字標記）', underline: '底線（拖曳選字標記）', strikethrough: '刪除線（拖曳選字標記）', freehand: '手繪',
   rect: '矩形', ellipse: '橢圓', line: '直線', arrow: '箭頭', polygon: '多邊形（逐點點擊，雙擊完成）',
   polyline: '折線（逐點點擊，雙擊完成）', cloud: '雲朵（拖曳框選）', note: '便利貼', callout: '引出線（先點目標再拖框）',
@@ -2244,17 +2797,34 @@ const TOOL_LABEL = { select: '選取/移動', hand: '手形（拖曳平移）', 
 function setTool(t) {
   tool = t;
   polyPoints = null; draftAnn = null;
-  $$('.tool').forEach(b => b.classList.toggle('active', b.dataset.tool === t));
+  /* 工具狀態唯一：同一工具在多個面板/分割選單有入口時，每個面板
+     只高亮第一個入口（分割選單項目不高亮），可見面板永遠只有一個高亮。
+     舊 bug：選取工具與編輯註解工具同為 data-tool=select，兩顆同時亮。 */
+  const seenPanels = new Set();
+  $$('.tool').forEach(b => {
+    let on = false;
+    if (b.dataset.tool === t && !b.classList.contains('split-item')) {
+      const panel = b.closest('.panel');
+      const key = panel ? panel.dataset.panel : '';
+      if (!seenPanels.has(key)) { seenPanels.add(key); on = true; }
+    }
+    b.classList.toggle('active', on);
+    if (b.classList.contains('rb-lg') || b.classList.contains('rb-sm'))
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
   if (t === 'highlight' && $('#opt-color').value === '#d32f2f') $('#opt-color').value = '#ffee58';
-  $('#overlay').style.cursor = ({select:'default',hand:'grab',zoomtool:'zoom-in',textsel:'text',highlight:'text',underline:'text',strikethrough:'text',edittext:'text',text:'text',typewriter:'text',editobjects:'default'})[t] || 'crosshair';
-  status('工具：' + (TOOL_LABEL[t] || t));
+  $('#overlay').style.cursor = ({select:'default',editannot:'default',hand:'grab',zoomtool:'zoom-in',textsel:'text',highlight:'text',underline:'text',strikethrough:'text',edittext:'text',text:'text',typewriter:'text',editobjects:'default'})[t] || 'crosshair';
+  const label = TOOL_LABEL[t] || t;
+  status('工具：' + label);
+  const tl = $('#tool-label');
+  if (tl) { tl.textContent = '工具：' + label; tl.dataset.tool = t; }
   drawOverlay();
 }
 function deleteSelected() {
   if (!pages.length || (selectedId == null && !multiSel.size)) { status('請先用「選取」點選一個註解'); return; }
   pushHistory();
   const ids = multiSel.size ? multiSel : new Set([selectedId]);
-  curPage().anns = curPage().anns.filter(a => !ids.has(a.id));
+  pages.forEach(pg => { pg.anns = pg.anns.filter(a => !ids.has(a.id)); });
   selectedId = null; multiSel.clear();
   drawOverlay(); buildAnnotList(); buildFormPanel(); updateProps();
   status('已刪除');
@@ -2749,27 +3319,23 @@ const actions = {
     if (document.fullscreenElement) document.exitFullscreen();
     else document.documentElement.requestFullscreen().catch(() => status('此環境無法全螢幕'));
   },
-  twoPage: () => {
-    viewMode = viewMode === 'two' ? 'single' : 'two';
-    $('#btn-twopage').classList.toggle('active', viewMode === 'two');
-    $('#btn-split').classList.remove('active');
-    renderPage();
-    status(viewMode === 'two' ? '雙頁檢視' : '單頁檢視');
-  },
-  splitView: async () => {
-    if (viewMode === 'split') {
-      viewMode = 'single';
-      $('#btn-split').classList.remove('active');
-      renderPage();
-      return;
+  twoPage: () => setViewMode(viewMode === 'two' ? 'single' : 'two'),
+  twoPageCover: () => {
+    coverAlone = !coverAlone;
+    const b = $('#btn-cover-alone');
+    if (b) b.classList.toggle('active', coverAlone);
+    if (viewMode === 'two') {
+      if (fitMode) fitWidth(); else renderPage();
     }
-    const ok = await showModal('分割檢視', '<div class="row"><label>右側顯示頁碼</label><input id="split-page" type="number" value="' + Math.min(pages.length, current + 2) + '" min="1"></div>');
-    if (!ok) return;
-    splitPage = Math.max(0, Math.min(pages.length - 1, parseInt($('#split-page').value, 10) - 1 || 0));
-    viewMode = 'split';
-    $('#btn-split').classList.add('active');
-    $('#btn-twopage').classList.remove('active');
-    renderPage();
+    status('雙頁封面單獨顯示：' + (coverAlone ? '開（第 1 頁單獨，之後兩頁一組）' : '關'));
+  },
+  splitView: () => setViewMode(viewMode === 'split' ? 'single' : 'split'),
+  splitOrient: () => {
+    splitOrient = splitOrient === 'row' ? 'col' : 'row';
+    if (viewMode !== 'split') { setViewMode('split'); return; }
+    applySplitLayout();
+    if (fitMode) fitWidth(); else renderPage();
+    status('分割檢視：' + (splitOrient === 'row' ? '左右分割' : '上下分割'));
   },
   loupe: () => {
     loupeOn = !loupeOn;
@@ -3010,7 +3576,7 @@ const actions = {
   copyStyle: () => {
     const a = selectedAnn();
     if (!a) { status('請先選取註解'); return; }
-    styleClipboard = { color: a.color, opacity: a.opacity, lineWidth: a.lineWidth, size: a.size, bold: a.bold, align: a.align, bg: a.bg };
+    styleClipboard = { color: a.color, opacity: a.opacity, lineWidth: a.lineWidth, size: a.size, bold: a.bold, align: a.align, bg: a.bg, fill: a.fill || null, fillOpacity: a.fillOpacity, arrowStyle: a.arrowStyle };
     status('樣式已複製，選取其他註解後按「套用樣式」');
   },
   pasteStyle: () => {
@@ -3986,6 +4552,25 @@ function bindUI() {
   }));
   $$('#side-tabs button, #side-tabs2 button').forEach(b => b.addEventListener('click', () => showSide(b.dataset.side)));
   $$('.tool').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool)));
+  /* v12 形狀樣式：粗細/填滿透明度滑桿與數值互相同步，填滿關閉時停用填滿色/透明度 */
+  const syncStylePair = (rangeSel, numSel) => {
+    const r = $(rangeSel), n = $(numSel);
+    if (!r || !n) return;
+    r.addEventListener('input', () => { n.value = r.value; });
+    n.addEventListener('input', () => { r.value = n.value; });
+  };
+  syncStylePair('#opt-linewidth-range', '#opt-linewidth');
+  syncStylePair('#opt-fill-opacity', '#opt-fill-opacity-num');
+  const syncFillEnabled = () => {
+    const on = $('#opt-fill-on') && $('#opt-fill-on').checked;
+    ['#opt-fill-color', '#opt-fill-opacity', '#opt-fill-opacity-num'].forEach(sel => {
+      const el = $(sel); if (el) el.disabled = !on;
+    });
+  };
+  if ($('#opt-fill-on')) $('#opt-fill-on').addEventListener('change', syncFillEnabled);
+  syncFillEnabled();
+  setTool(tool); // 啟動預設工具擇一高亮，狀態列一致
+  bindAltOverlay(); // 雙頁右頁/分割區直接編輯
   document.addEventListener('click', e => {
     const btn = e.target.closest('[data-act]');
     if (!btn) return;
@@ -4114,7 +4699,7 @@ function bindUI() {
   });
   // 連結點擊（選取工具點連結框開啟）
   $('#overlay').addEventListener('click', e => {
-    if (tool !== 'select' || !pages.length) return;
+    if ((tool !== 'select' && tool !== 'editannot') || !pages.length) return;
     const [vx, vy] = overlayPos(e);
     const [px, py] = viewToPdf(vx, vy);
     const hit = hitTest(px, py);
@@ -4179,6 +4764,14 @@ window.AppBridge = {
   setScaleValue: (v) => { scale = v; },
   setExtrasBookmarks: (bms) => { extras.bookmarks = bms; },
   loadSource, markDirty, showProgress, setProgress, hideProgress,
-  get viewMode() { return viewMode; }
+  get viewMode() { return viewMode; },
+  setViewMode, secondPageIndex,
+  get splitPage() { return splitPage; },
+  opts, addAnnToPage: (ann, i) => addAnn(ann, i),
+  altCreateAnn, altClickAnn, drawAnnsToCanvas, viewToPdfAlt, hitTestPage,
+  editTextAt, createFieldFlow, textModal, stampText, annBBox, translateAnn,
+  get pendingPlace() { return pendingPlace; },
+  get splitOrient() { return splitOrient; },
+  get coverAlone() { return coverAlone; }
 };
 init();

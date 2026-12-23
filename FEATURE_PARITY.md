@@ -318,3 +318,13 @@ Tauri 版與 Electron fallback 版整體 Windows GUI 尚未在真實 Windows 驗
 | LLM 引擎：OpenAI 相容 API | 已完成 | 自填 base URL/金鑰/模型；金鑰只存本機、匯出設定排除；UI 隱私提示 |
 | Tauri 架構（Rust 後端+現有介面） | 部分完成 | commands 已搬清單見 ENGINE.md；OCR/加密/簽章/Office 轉檔/掃描器/監看資料夾/網頁轉 PDF/TSA 未搬（明確錯誤，Electron fallback 可用）；Windows 交叉編譯 exe 成功但未真機驗證 |
 | Rust 核心（原 sidecar 併入） | 已完成 | 條碼/向量解析/向量改寫（含 v10 改端點）進 core-lib，cargo test 13/13 |
+
+## v12（2026-12-23）檢視/介面/圖片編輯 + 內建 llama.cpp + Tauri 全功能
+
+| 項目 | 狀態 | 說明 |
+|---|---|---|
+| 檢視模式編輯（單頁/連續/雙頁+封面單獨/分割左右上下） | 已完成 | 各模式直接編輯點哪頁改哪頁、分割線拖曳、分割區獨立翻頁、單頁滾輪翻頁、符合寬度自動重算不裁切，存檔重開驗證（ui-v12 102/102） |
+| 功能區顯示自訂 | 已完成 | 圖示小/中/大、圖示+文字/僅圖示/僅文字，右鍵選單+偏好設定持久化；標籤不截斷/不重疊量測通過 |
+| 圖片編輯器箭頭/粗細/填滿 | 已完成 | 箭頭 6 形式、粗細滑桿+數值、填滿開關/色/透明度；註解形狀填滿寫入內容串流存檔重開驗證 |
+| 內建 llama.cpp server | 已完成 | 官方 b13642 隨包散布（MIT，NOTICE 隨附，逐檔 SHA-256 manifest），下載 GGUF 後一鍵啟動、埠佔用自動改埠；需 VC++ x64 執行期（未隨附），真 Windows 推論待實機驗證 |
+| Tauri 版全部功能 | 已完成（附限制） | Office 轉 PDF（LibreOffice 優先，否則內建解析排版）、網頁/HTML 轉 PDF（瀏覽器 headless 優先，否則內建解析）、OCR（CLI 優先，否則內建 WASM best_int）、加密、簽章+驗證（不驗憑證鏈/撤銷）、TSA、掃描器 WIA（真機未驗證）、監看資料夾輪詢、剪貼簿圖片；全按鈕掃描零「尚未支援」彈窗，細節見 ENGINE.md v12 段 |

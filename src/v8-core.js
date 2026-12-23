@@ -92,7 +92,9 @@
     ] },
     { id: 'toolbar', name: '工具列/版面', settings: [
       S('layout', '版面配置預設', 'select', 'standard', [['standard', '標準'], ['compact', '精簡'], ['wide', '寬版']]),
-      S('ribbonCollapsed', '啟動時收合功能區', 'checkbox', false)
+      S('ribbonCollapsed', '啟動時收合功能區', 'checkbox', false),
+      S('ribbonIconSize', '功能區圖示大小', 'select', 'medium', [['small', '小'], ['medium', '中'], ['large', '大']]),
+      S('ribbonLabelMode', '功能區文字顯示', 'select', 'iconText', [['iconText', '圖示+文字'], ['iconOnly', '僅圖示'], ['textOnly', '僅文字']])
     ] },
     { id: 'shortcuts', name: '快捷鍵', settings: [
       S('altAccessKeys', 'Alt+字母切換分頁', 'checkbox', true)

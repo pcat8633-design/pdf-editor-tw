@@ -44,6 +44,13 @@ app.on('window-all-closed', () => {
   try { require('./model-manager.js').defaultInference.stop(); } catch (e) { /* ignore */ }
   app.quit();
 });
+/* v12：結束前同步殺掉內建 llama-server 子程序，避免變孤兒佔埠/記憶體 */
+app.on('before-quit', () => {
+  try { require('./model-manager.js').defaultInference.killSync(); } catch (e) { /* ignore */ }
+});
+process.on('exit', () => {
+  try { require('./model-manager.js').defaultInference.killSync(); } catch (e) { /* ignore */ }
+});
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 
 function readFiles(paths) {
@@ -375,6 +382,13 @@ ipcMain.handle('watch-folder-stop', async () => {
    邏輯在 src/model-manager.js；Tauri 版走 Rust commands 同規格。
    HF token 由 renderer 偏好設定傳入，只放 Authorization 標頭，不寫 log。
    模型資料夾預設 app data/models，可由偏好設定 modelDir 改路徑。 */
+/* v12 內建 llama-server 目錄：打包後在 resources/llama.cpp
+   （electron-builder extraResources），開發期用 vendor/llama.cpp。 */
+function bundledLlamaDir() {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'llama.cpp')
+    : path.join(__dirname, '..', 'vendor', 'llama.cpp');
+}
 function modelDirOf(opts) {
   const dir = (opts && opts.dir) || path.join(app.getPath('userData'), 'models');
   fs.mkdirSync(dir, { recursive: true });
@@ -403,10 +417,19 @@ ipcMain.handle('model-list', async (_e, opts) => {
   const dir = modelDirOf(opts || {});
   return { dir, models: MM.listLocalModels(dir), recommended: MM.RECOMMENDED };
 });
+ipcMain.handle('model-runtime-install', async (_e, opts) => {
+  opts = opts || {};
+  const MM = require('./model-manager.js');
+  return MM.installLlamaRuntime({
+    id: opts.id, dir: modelDirOf(opts), bundledDir: bundledLlamaDir(),
+    onProgress: p => sendModelProgress(p)
+  });
+});
 ipcMain.handle('model-start', async (_e, opts) => {
   opts = opts || {};
   const MM = require('./model-manager.js');
   return MM.defaultInference.start(Object.assign({}, opts, {
+    dir: modelDirOf(opts), bundledDir: bundledLlamaDir(),
     onProgress: p => sendModelProgress(Object.assign({ kind: 'ollama-pull' }, p))
   }));
 });
@@ -414,6 +437,7 @@ ipcMain.handle('model-stop', async () =>
   require('./model-manager.js').defaultInference.stop());
 ipcMain.handle('model-status', async (_e, opts) => {
   const MM = require('./model-manager.js');
-  const status = await MM.defaultInference.fullStatus(opts || {});
+  const status = await MM.defaultInference.fullStatus(Object.assign({}, opts || {},
+    { dir: modelDirOf(opts || {}), bundledDir: bundledLlamaDir() }));
   return Object.assign(status, { dir: modelDirOf(opts || {}) });
 });
