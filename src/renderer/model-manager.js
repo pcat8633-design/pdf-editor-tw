@@ -1,5 +1,6 @@
 /* 繁中 PDF 編輯器 v11 介面層：本機模型管理面板。
-   在 AI 面板注入「模型管理」按鈕（不改 v10.js），開啟面板可：
+   「模型管理」入口在偏好設定「AI / LLM」分類（#38：不放 AI 對話面板，
+   面板只保留推論狀態顯示），開啟面板可：
      - 推薦清單一鍵下載（Qwen2.5 等 GGUF Q4_K_M）
      - 搜尋 HuggingFace GGUF 模型、選檔案下載（進度/速度/取消/續傳）
      - 已下載模型以 llama-server 啟動，或 Ollama pull/run
@@ -32,7 +33,7 @@ function apiReady() {
   return window.api && window.api.hfSearch && window.api.modelDownload;
 }
 
-/* ---------- 注入按鈕到 AI 面板 ---------- */
+/* ---------- 入口：AI 設定（偏好 AI / LLM 分類）；對話面板只留狀態 ---------- */
 let panel = null;
 let recommended = [];
 let localModels = [];
@@ -42,27 +43,50 @@ let activeId = null;    /* 進行中的下載/pull id（取消用） */
 let busy = false;
 let runningInf = null; /* {kind,model,port} 啟停狀態機 */
 
-function injectButton() {
+function injectPaneStatus() {
   const body = $('#ai-pane-body');
   if (!body) return false;
-  if ($('#mm-open-btn')) return true;
+  if (!$('#mm-pane-status')) {
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.id = 'mm-pane-status';
+    body.appendChild(hint);
+  }
+  return true;
+}
+if (!injectPaneStatus()) {
+  const timer = setInterval(() => { if (injectPaneStatus()) clearInterval(timer); }, 300);
+  setTimeout(() => clearInterval(timer), 10000);
+}
+
+/* 偏好設定對話框每次開啟重建 DOM，用 MutationObserver 把入口注入
+   「AI / LLM」分類頁。點按鈕先儲存偏好（等同按儲存）再開模型管理，
+   避免模型面板與偏好 modal 疊層、確認框排隊。 */
+function injectSettingsButton() {
+  const page = document.querySelector('.v8-pref-page[data-page="ai"]');
+  if (!page || $('#mm-open-btn', page)) return;
   const row = document.createElement('div');
   row.className = 'row';
   row.innerHTML =
-    '<button id="mm-open-btn" title="搜尋/下載本機 GGUF 模型並啟動推論（llama-server / Ollama）">' +
+    '<label>本機模型</label>' +
+    '<button type="button" id="mm-open-btn" ' +
+    'title="搜尋/下載本機 GGUF 模型並啟動推論（llama-server / Ollama）">' +
     '模型管理（本機模型下載/啟動）</button>';
   const hint = document.createElement('p');
   hint.className = 'hint';
-  hint.id = 'mm-pane-status';
-  body.appendChild(row);
-  body.appendChild(hint);
-  $('#mm-open-btn').addEventListener('click', openPanel);
-  return true;
+  hint.textContent = '下載/啟動本機模型、查看推論狀態都在模型管理；' +
+    '開啟前會先儲存目前偏好設定。';
+  page.appendChild(row);
+  page.appendChild(hint);
+  $('#mm-open-btn', page).addEventListener('click', () => {
+    const ok = $('#modal-ok');
+    if (ok && !$('#modal-back').hidden) ok.click();
+    setTimeout(openPanel, 60);
+  });
 }
-if (!injectButton()) {
-  const timer = setInterval(() => { if (injectButton()) clearInterval(timer); }, 300);
-  setTimeout(() => clearInterval(timer), 10000);
-}
+new MutationObserver(injectSettingsButton)
+  .observe(document.body, { childList: true, subtree: true });
+injectSettingsButton();
 
 /* ---------- 面板 ---------- */
 function buildPanel() {

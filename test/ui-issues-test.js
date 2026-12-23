@@ -72,6 +72,14 @@ app.whenReady().then(async () => {
       return {x:r.left+r.width/2,y:r.top+r.height/2}; })()`);
     mouse('mouseDown', c2.x, c2.y); await sleep(70); mouse('mouseUp', c2.x, c2.y); await sleep(450);
   }
+  async function dragXY(x1, y1, x2, y2) {
+    mouse('mouseDown', x1, y1); await sleep(80);
+    for (let i = 1; i <= 5; i++) {
+      mouse('mouseMove', x1 + (x2 - x1) * i / 5, y1 + (y2 - y1) * i / 5);
+      await sleep(40);
+    }
+    mouse('mouseUp', x2, y2); await sleep(500);
+  }
   async function key(k, mods) {
     wc.sendInputEvent({ type: 'keyDown', keyCode: k, modifiers: mods || [] });
     await sleep(60);
@@ -160,6 +168,116 @@ app.whenReady().then(async () => {
       const vals = await ev(`JSON.stringify(window.AppBridge.formValues)`);
       check('#8 原地輸入寫入 formValues', vals.includes('王小明'), vals);
     }
+    // 箭頭形式下拉即時套用（實機回報：選了沒作用）：
+    // A 已選取既有箭頭改形式，不按「套用屬性」外觀/資料即更新；
+    // B 改形式後新畫箭頭套用同一形式（同步工具預設）。
+    await ev(`(() => { const el = document.querySelector('#opt-arrow-style');
+      el.value = 'solid';
+      el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await ev(`window.AppBridge.setTool('arrow')`);
+    const ovR = await ev(`(() => { const r = document.querySelector('#overlay')
+      .getBoundingClientRect(); return { left: r.left, top: r.top }; })()`);
+    await dragXY(ovR.left + 150, ovR.top + 200, ovR.left + 350, ovR.top + 200);
+    const arrow1 = await ev(`(() => { const a = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow').pop();
+      return a ? a.arrowStyle : null; })()`);
+    check('箭頭新畫預設實心', arrow1 === 'solid', String(arrow1));
+    const redPx = () => ev(`(() => { const c = document.querySelector('#overlay');
+      const img = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < img.length; i += 4)
+        if (img[i] > 180 && img[i + 1] < 90 && img[i + 3] > 0) n++;
+      return n; })()`);
+    const pxBefore = await redPx();
+    await ev(`(() => { const el = document.querySelector('#prop-arrow-style');
+      el.value = 'double';
+      el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(400);
+    const afterA = await ev(`(() => { const a = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow').pop();
+      return { style: a && a.arrowStyle,
+        opt: document.querySelector('#opt-arrow-style').value }; })()`);
+    const pxAfter = await redPx();
+    check('A 屬性面板改箭頭形式即時套用（不按套用按鈕）',
+      afterA.style === 'double' && pxAfter > pxBefore,
+      JSON.stringify(afterA) + ' px ' + pxBefore + '->' + pxAfter);
+    await dragXY(ovR.left + 150, ovR.top + 300, ovR.left + 350, ovR.top + 300);
+    const arrow2 = await ev(`(() => { const a = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow').pop();
+      return a ? a.arrowStyle : null; })()`);
+    check('B 改形式後新畫箭頭套用雙向', arrow2 === 'double' && afterA.opt === 'double',
+      String(arrow2) + ' opt=' + afterA.opt);
+    // #36 格式分頁下拉也要即時套用已選取箭頭（原本只同步 opt）
+    const pxFmtBefore = await redPx();
+    await ev(`(() => { const el = document.querySelector('#fmt-arrow-style');
+      el.value = 'hollow';
+      el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(400);
+    const afterC = await ev(`(() => { const a = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow').pop();
+      return { style: a && a.arrowStyle,
+        opt: document.querySelector('#opt-arrow-style').value,
+        prop: document.querySelector('#prop-arrow-style')?.value }; })()`);
+    const pxFmtAfter = await redPx();
+    check('C #36 格式分頁改箭頭形式即時套用已選取箭頭',
+      afterC.style === 'hollow' && afterC.opt === 'hollow' && afterC.prop === 'hollow' &&
+        pxFmtAfter !== pxFmtBefore,
+      JSON.stringify(afterC) + ' px ' + pxFmtBefore + '->' + pxFmtAfter);
+    // #36 無選取時：只更新預設，新畫用新形式，既有箭頭不變
+    await ev(`(() => { window.AppBridge.selectedId = null;
+      window.AppBridge.multiSel.clear();
+      const el = document.querySelector('#fmt-arrow-style');
+      el.value = 'thick';
+      el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await dragXY(ovR.left + 150, ovR.top + 400, ovR.left + 350, ovR.top + 400);
+    const afterD = await ev(`(() => { const arrows = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow');
+      return arrows.slice(-2).map(a => a.arrowStyle); })()`);
+    check('D #36 無選取改格式分頁形式，新畫套用且既有不變',
+      afterD[0] === 'hollow' && afterD[1] === 'thick', afterD.join(','));
+    // #36 雙頁模式下格式分頁即時套用（重繪 overlay2 路徑）
+    await ev(`window.AppBridge.setViewMode('two')`); await sleep(800);
+    await ev(`(() => { const el = document.querySelector('#fmt-arrow-style');
+      el.value = 'curved';
+      el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(400);
+    const afterE = await ev(`(() => { const a = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow').pop();
+      return { style: a && a.arrowStyle, mode: window.AppBridge.viewMode,
+        prop: document.querySelector('#prop-arrow-style')?.value }; })()`);
+    check('E #36 雙頁模式格式分頁即時套用',
+      afterE.style === 'curved' && afterE.mode === 'two' && afterE.prop === 'curved',
+      JSON.stringify(afterE));
+    await ev(`window.AppBridge.setViewMode('single')`); await sleep(800);
+    // #36 多選：兩支箭頭同時選取，格式分頁改形式兩支一起即時套用
+    await ev(`(() => { const arrows = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow');
+      window.AppBridge.multiSel.clear();
+      arrows.slice(-2).forEach(a => window.AppBridge.multiSel.add(a.id));
+      window.AppBridge.selectedId = arrows[arrows.length - 1].id;
+      const el = document.querySelector('#fmt-arrow-style');
+      el.value = 'thick';
+      el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(400);
+    const afterG = await ev(`(() => window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow').slice(-2).map(a => a.arrowStyle))()`);
+    check('G #36 多選箭頭一起即時套用',
+      afterG.length === 2 && afterG.every(x => x === 'thick'), afterG.join(','));
+    // #36 分割模式下格式分頁即時套用（重繪 overlay2 路徑）
+    await ev(`window.AppBridge.setViewMode('split')`); await sleep(800);
+    await ev(`(() => { const el = document.querySelector('#fmt-arrow-style');
+      el.value = 'solid';
+      el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(400);
+    const afterH = await ev(`(() => { const arrows = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow');
+      return { styles: arrows.slice(-2).map(a => a.arrowStyle),
+        mode: window.AppBridge.viewMode }; })()`);
+    check('H #36 分割模式格式分頁即時套用（多選）',
+      afterH.mode === 'split' && afterH.styles.every(x => x === 'solid'),
+      JSON.stringify(afterH));
+    await ev(`window.AppBridge.setViewMode('single')`); await sleep(800);
+
     // 連續捲動 Ctrl+滾輪縮放（回歸：ui-zoom-selection 同項失敗）
     await ev(`document.querySelector('#btn-scroll').click()`);
     await sleep(1000);
@@ -172,6 +290,19 @@ app.whenReady().then(async () => {
     await sleep(800);
     const lbl1 = await ev(`document.querySelector('#scroll-zoom-label')?.textContent || ''`);
     check('連續捲動 Ctrl+滾輪縮放', lbl0 && lbl1 && lbl0 !== lbl1, lbl0 + ' -> ' + lbl1);
+    // #36 連續捲動模式下格式分頁即時套用（重繪各頁 overlay）
+    await ev(`(() => { const el = document.querySelector('#fmt-arrow-style');
+      el.value = 'open';
+      el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(400);
+    const afterF = await ev(`(() => { const a = window.AppBridge.pages[window.AppBridge.current]
+      .anns.filter(x => x.type === 'arrow').pop();
+      return { style: a && a.arrowStyle,
+        opt: document.querySelector('#opt-arrow-style').value,
+        scroll: !!document.querySelector('#scroll-view') }; })()`);
+    check('F #36 連續捲動格式分頁即時套用',
+      afterF.style === 'open' && afterF.opt === 'open' && afterF.scroll,
+      JSON.stringify(afterF));
     check('無 console error', errors.length === 0, errors.slice(0, 2).join(' | '));
   } catch (e) {
     check('測試流程', false, e.message);
