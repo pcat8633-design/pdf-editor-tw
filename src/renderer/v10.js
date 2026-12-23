@@ -40,8 +40,7 @@ aiPane.innerHTML =
   '<select id="ai-llama-model" style="flex:1;min-width:0"></select></div>' +
   '<div class="row" style="flex-wrap:wrap;gap:6px">' +
   '<button id="ai-llama-start">啟動 llama.cpp</button>' +
-  '<button id="ai-llama-stop">停止</button>' +
-  '<button id="ai-llama-manage">模型管理（下載）</button></div>' +
+  '<button id="ai-llama-stop">停止</button></div>' +
   '<p class="hint" id="ai-llama-status"></p></div>' +
   '<p class="hint" id="ai-privacy"></p>' +
   '<div class="row"><label>目標語言</label><select id="ai-lang">' +
@@ -158,7 +157,7 @@ async function refreshLlamaBox() {
       ? 'llama.cpp 就緒：' + inf.model + '（http://localhost:' + inf.port + '/v1），總結/翻譯/對話可直接使用。'
       : llamaModels.length
         ? 'llama.cpp 尚未啟動：選好模型按「啟動 llama.cpp」，等就緒後即可總結/翻譯/對話。'
-        : '尚無已下載 GGUF 模型：按「模型管理（下載）」搜尋/下載模型後回來啟動。';
+        : '尚無已下載 GGUF 模型：到 AI 設定「AI / LLM」分類的模型管理搜尋/下載模型後回來啟動。';
   } catch (e) { if (st) st.textContent = 'llama.cpp 狀態讀取失敗：' + e.message; }
 }
 $('#ai-engine').addEventListener('change', async (e) => {
@@ -168,13 +167,10 @@ $('#ai-engine').addEventListener('change', async (e) => {
   if (e.target.value === 'llama') refreshLlamaBox();
   B.status('AI 引擎：' + engineDescription(llmConfig()));
 });
-$('#ai-llama-manage').addEventListener('click', () => {
-  if (window.ModelManagerUI) window.ModelManagerUI.openPanel();
-});
 $('#ai-llama-start').addEventListener('click', async () => {
   const st = $('#ai-llama-status');
   const m = llamaModels[Number($('#ai-llama-model').value)];
-  if (!m) { if (st) st.textContent = '尚無已下載模型，請先按「模型管理（下載）」下載 GGUF 模型。'; return; }
+  if (!m) { if (st) st.textContent = '尚無已下載模型，請先到 AI 設定「AI / LLM」分類的模型管理下載 GGUF 模型。'; return; }
   if (st) st.textContent = '啟動 llama.cpp 載入 ' + m.name + ' 中（大模型可能需數十秒）…';
   try {
     const r = await window.api.modelStart({ kind: 'llama', modelPath: m.path,
@@ -455,7 +451,7 @@ Object.assign(B.actions, {
     () => pagesText(0, B.pages.length - 1)),
   v10AiPanel: () => openAiPane(),
   v10AiSettings: async () => {
-    if (B.actions.prefs) await B.actions.prefs();
+    if (B.actions.prefs) await B.actions.prefs('ai');
     refreshPrivacyNote();
     refreshEngineLabel();
   },
