@@ -79,9 +79,9 @@
 
   /* ---------- 自訂工具列/版面預設 ---------- */
   var LAYOUT_PRESETS = {
-    standard: { name: '標準版面', sidebar: true, props: true, ribbonTabs: ['file', 'home', 'view', 'comment', 'protect', 'form', 'organize', 'convert', 'share', 'review', 'access', 'bookmarks', 'help'] },
+    standard: { name: '標準版面', sidebar: true, props: true, ribbonTabs: ['file', 'home', 'view', 'comment', 'protect', 'form', 'organize', 'convert', 'share', 'review', 'access', 'bookmarks', 'help', 'ai'] },
     reading: { name: '閱讀模式', sidebar: false, props: false, ribbonTabs: ['file', 'home', 'view'] },
-    editing: { name: '編輯模式', sidebar: true, props: true, ribbonTabs: ['file', 'home', 'comment', 'organize', 'bookmarks'] },
+    editing: { name: '編輯模式', sidebar: true, props: true, ribbonTabs: ['file', 'home', 'comment', 'organize', 'bookmarks', 'ai'] },
     forms: { name: '表單模式', sidebar: true, props: true, ribbonTabs: ['file', 'home', 'form', 'protect'] },
     minimal: { name: '精簡模式', sidebar: false, props: false, ribbonTabs: ['file', 'home'] }
   };

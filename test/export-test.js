@@ -110,7 +110,7 @@ async function extractText(bytes) {
   check('擷取後頁數 = 2', subDoc.getPageCount() === 2);
 
   console.log('== 真實手冊（X2D 88頁）書籤/文字解析 ==');
-  const manualPath = process.env.MANUAL_PDF || ''; // optional: set MANUAL_PDF to a large real-world PDF
+  const manualPath = path.join(process.env.HOME, 'workspace/your_files/Skydio-X2D-操作手冊-繁體中文-中文書籤版.pdf');
   if (fs.existsSync(manualPath)) {
     const bytes = new Uint8Array(fs.readFileSync(manualPath));
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');

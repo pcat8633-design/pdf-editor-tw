@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# v4 index.html 產生器：原創 SVG 圖示 + 商業 PDF 編輯器 v11 版面結構（分頁/群組/工具順序）
+# v4 index.html 產生器：原創 SVG 圖示 + 參考編輯器 v11 版面結構（分頁/群組/工具順序）
 # 不複製原廠圖示/程式碼/商標；圖示皆為本專案原創簡單線條圖。
 import re, sys
 

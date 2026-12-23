@@ -2,6 +2,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   rustEngine: (req) => ipcRenderer.invoke('rust-engine', req),
+  llmChat: (req) => ipcRenderer.invoke('llm-chat', req),
+  llmTest: (config) => ipcRenderer.invoke('llm-test', config),
+  onLlmDelta: (cb) => ipcRenderer.on('llm-delta', (_e, p) => cb(p)),
   openPdf: (multi) => ipcRenderer.invoke('open-pdf', !!multi),
   openFiles: (opts) => ipcRenderer.invoke('open-files', opts || {}),
   readFilePath: (p) => ipcRenderer.invoke('read-file-path', p),

@@ -1,4 +1,4 @@
-/* UI 殼層測試 v4：模擬真實滑鼠/鍵盤，驗證 商業 PDF 編輯器 v11 版面殼層。
+/* UI 殼層測試 v4：模擬真實滑鼠/鍵盤，驗證 參考編輯器 v11 版面殼層。
    涵蓋：13 分頁順序與切換、檔案後台、ribbon 收合、分割選單、窗格圖示列/收合/拖曳寬度、
    快速啟動、狀態列頁面導覽/縮放滑桿、文件分頁切換/右鍵選單/Ctrl+Tab/Ctrl+W、
    情境分頁（註解/圖片/表單欄位）、參考快捷鍵、按鈕盤點（對照 v3.2 142 act / 37 tool）。
@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const TEST_PDF = process.env.TEST_PDF || path.join(__dirname, 'fixtures/test.pdf');
+const TEST_PDF = path.join(process.env.HOME, 'workspace/proactivity/PDF編輯器-v3-測試檔.pdf');
 const REPORT_ONLY = process.env.UI_REPORT_ONLY === '1';
 app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();
@@ -140,8 +140,8 @@ app.whenReady().then(async () => {
     /* ===== 無文件：分頁順序/盤點 ===== */
     const tabLabels = await ev(`Array.from(document.querySelectorAll('#tabs .tab:not(.ctx)'))
       .map(t => t.textContent.trim())`);
-    check('13 分頁標籤+快速鍵（wang 截圖）', JSON.stringify(tabLabels) === JSON.stringify(
-      ['檔案（F）','首頁（H）','視圖（V）','註解（C）','保護（P）','表單（F）','組織（O）','轉換（C）','分享（S）','重新檢視（R）','輔助功能（A）','書籤','幫助（H）']),
+    check('14 分頁標籤+快速鍵（wang 截圖 13 分頁 + v10 AI 分頁）', JSON.stringify(tabLabels) === JSON.stringify(
+      ['檔案（F）','首頁（H）','視圖（V）','註解（C）','保護（P）','表單（F）','組織（O）','轉換（C）','分享（S）','重新檢視（R）','輔助功能（A）','書籤','幫助（H）','AI（I）']),
       tabLabels.join('/'));
     const inv = await ev(`(() => {
       const acts = new Set(), tools = new Set();
@@ -155,7 +155,7 @@ app.whenReady().then(async () => {
     })()`);
     const missingActs = V32_ACTS.filter(a => !inv.acts.includes(a));
     const missingTools = V32_TOOLS.filter(t => !inv.tools.includes(t));
-    check('按鈕盤點 data-act 全保留+v5 條碼+v6 25 項+v7 批次填入+v8 6 項+v9 7 項', missingActs.length === 0 && inv.acts.length === 182 && inv.acts.includes('barcode') && inv.acts.includes('v6BmFromHeadings') && inv.acts.includes('v8ActionWizard') && inv.acts.includes('v8SaveOverwrite') && inv.acts.includes('v9Email') && inv.acts.includes('v9Icc') && inv.acts.includes('v9Shortcuts'),
+    check('按鈕盤點 data-act 全保留+v5 條碼+v6 25 項+v7 批次填入+v8 6 項+v9 7 項+v10 AI 8 項', missingActs.length === 0 && inv.acts.length === 190 && inv.acts.includes('barcode') && inv.acts.includes('v6BmFromHeadings') && inv.acts.includes('v8ActionWizard') && inv.acts.includes('v8SaveOverwrite') && inv.acts.includes('v9Email') && inv.acts.includes('v9Icc') && inv.acts.includes('v9Shortcuts') && inv.acts.includes('v10SummarizeDoc') && inv.acts.includes('v10TranslateSelection') && inv.acts.includes('v10AiTest'),
       'unique=' + inv.acts.length + ' buttons=' + inv.actBtns + ' missing=' + missingActs.join(','));
     check('按鈕盤點 data-tool 全保留+v7 清單/簽名欄位+v9 校對/自由螢光', missingTools.length === 0 && inv.tools.length === 44 && inv.tools.includes('proofInsert') && inv.tools.includes('freehighlight'),
       'unique=' + inv.tools.length + ' buttons=' + inv.toolBtns + ' missing=' + missingTools.join(','));
@@ -207,13 +207,13 @@ app.whenReady().then(async () => {
     /* ===== 分頁切換（真實點擊） ===== */
     let switchOk = true, switchDetail = '';
     for (const id of ['view','comment','protect','form','organize','convert','share',
-                      'review','access','bookmarks','help','home']) {
+                      'review','access','bookmarks','help','ai','home']) {
       await clickSel('.tab[data-tab="' + id + '"]');
       const ok = await ev(`document.querySelector('.panel.active')?.dataset.panel === '${id}' &&
         document.querySelector('.tab[data-tab="${id}"]').classList.contains('active')`);
       if (!ok) { switchOk = false; switchDetail += id + ' '; }
     }
-    check('12 個功能分頁逐一點擊切換', switchOk, switchDetail || '全部面板正確啟用');
+    check('13 個功能分頁逐一點擊切換（含 AI）', switchOk, switchDetail || '全部面板正確啟用');
 
     /* ===== 檔案後台 ===== */
     await clickSel('.tab-file');

@@ -7,7 +7,8 @@ const path = require('path');
 const ExportCore = require('../src/export-core.js');
 
 (async () => {
-  const manual = process.env.PERF_MANUAL_PDF; if (!manual) { console.log('set PERF_MANUAL_PDF to a large PDF'); return; }
+  const manual = path.join(process.env.HOME,
+    'workspace/your_files/Skydio-X10-操作手冊-繁體中文-修訂版.pdf');
   const bytes = fs.readFileSync(manual);
   const src = await L.PDFDocument.load(bytes, { ignoreEncryption: true });
   const total = src.getPageCount();

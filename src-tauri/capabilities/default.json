@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"主視窗權限：Tauri core + 檔案對話框 + 以系統程式開啟檔案/連結。檔案讀寫走自訂 commands（commands.rs），不開放 fs plugin 全域存取。","identifier":"default","permissions":["core:default","dialog:default","opener:default"],"windows":["main"]}

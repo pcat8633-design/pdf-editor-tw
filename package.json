@@ -1,14 +1,14 @@
 {
   "name": "pdf-editor-tw",
-  "version": "9.0.0",
-  "description": "繁中 PDF 編輯器 v9（離線 Windows 桌面版，校對/自由螢光/混色/Email/ICC/快捷鍵/順序標籤3D拼字窗格）",
+  "version": "10.0.0",
+  "description": "繁中 PDF 編輯器 v10（Tauri Rust 後端 + Electron fallback；AI 總結/翻譯雙引擎：本機 Ollama / OpenAI 相容 API）",
   "main": "src/main.js",
-  "author": "wang and PDF Editor TW contributors",
+  "author": "Muse",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
     "build:win": "electron-builder --win zip --x64",
-    "test": "node test/export-test.js && node test/v2-test.js && node test/v3-test.js && node test/protect3-test.js && node test/office-cli-test.js && node test/qa-regression-test.js && node test/v5-test.js && node test/v6-test.js && node test/v7-test.js && node test/v8-test.js && node test/v9-test.js",
+    "test": "node test/export-test.js && node test/v2-test.js && node test/v3-test.js && node test/protect3-test.js && node test/office-cli-test.js && node test/qa-regression-test.js && node test/v5-test.js && node test/v6-test.js && node test/v7-test.js && node test/v8-test.js && node test/v9-test.js && node test/v10-test.js",
     "test:ui": "electron --no-sandbox test/ui-zoom-selection-test.js",
     "test:ui:core": "electron --no-sandbox test/ui-core-edit-test.js",
     "test:ui:shell": "electron --no-sandbox test/ui-shell-test.js",
@@ -16,7 +16,13 @@
     "test:ui:v7": "electron --no-sandbox test/ui-v7-test.js",
     "test:ui:v8": "electron --no-sandbox test/ui-v8-test.js",
     "test:ui:v9": "electron --no-sandbox test/ui-v9-test.js",
-    "test:ui:zoom-roundtrip": "xvfb-run -a npx electron --no-sandbox test/ui-zoom-roundtrip-test.js"
+    "test:ui:zoom-roundtrip": "xvfb-run -a npx electron --no-sandbox test/ui-zoom-roundtrip-test.js",
+    "test:ui:v10": "electron --no-sandbox test/ui-v10-test.js",
+    "tauri:prepare": "node scripts/prepare-tauri-frontend.js",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "tauri:check": "cargo check --manifest-path src-tauri/Cargo.toml",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml -p pdf-editor-core-lib"
   },
   "dependencies": {
     "@cantoo/fontkit": "^2.0.12",
@@ -38,7 +44,8 @@
   },
   "devDependencies": {
     "electron": "^31.7.0",
-    "electron-builder": "^24.13.3"
+    "electron-builder": "^24.13.3",
+    "@tauri-apps/cli": "^2"
   },
   "build": {
     "appId": "tw.pdfeditor.app",

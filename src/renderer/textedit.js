@@ -1,4 +1,4 @@
-/* 原地文字編輯（比照 商業 PDF 編輯器 Edit Text 工作流程）
+/* 原地文字編輯（比照參考編輯器文字編輯 工作流程）
    - 編輯文字工具：滑鼠移過即時框出文字區塊，點一下原地編輯（游標、選取、換行重排）
    - 新增文字工具：點空白處直接打字，或拖曳框出範圍
    - 浮動工具列：字型/字級/粗斜底線/顏色/對齊/行距，區塊可拖曳移動與調整寬度 */
@@ -69,7 +69,7 @@ function commitEditor(save) {
   const pg = B.pages[ed.pageIdx];
   if (!pg) return;
   // 完全沒改（文字/樣式/位置/寬度都沒動）：不產生覆蓋區塊、不寫歷史，
-  // 文件保持未修改狀態（比照 商業 PDF 編輯器 點入看一眼再離開不算編輯）
+  // 文件保持未修改狀態（比照參考編輯器 點入看一眼再離開不算編輯）
   const rectMoved = Math.abs(ed.currentRect.left - ed.origRect.left) > 0.5 ||
     Math.abs(ed.currentRect.top - ed.origRect.top) > 0.5 ||
     Math.abs(ed.currentRect.width - ed.origRect.width) > 0.5;
@@ -254,7 +254,7 @@ function openEditor(block, opts) {
   el.addEventListener('input', positionToolbar);
   applyStyle();
   el.focus();
-  // 游標落在點選位置（比照 商業 PDF 編輯器 點哪裡就從哪裡改），不是跳回開頭
+  // 游標落在點選位置（比照參考編輯器 點哪裡就從哪裡改），不是跳回開頭
   const sel = window.getSelection();
   let placed = false;
   if (sel && opts.clientX != null && document.caretRangeFromPoint) {

@@ -4,7 +4,7 @@
 'use strict';
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 
-/* ================= 表單：格式 / 驗證 / 計算（Acrobat JS 產生 + 本機即時運算） ================= */
+/* ================= 表單：格式 / 驗證 / 計算（表單 JavaScript 產生 + 本機即時運算） ================= */
 function jsStr(s){return JSON.stringify(String(s));}
 function formatScript(fmt){
   if(!fmt||fmt==='none')return '';
@@ -43,7 +43,7 @@ function calcScript(expr){
   if(/^[0-9+\-*/().\s]+$/.test(probe))return 'event.value = '+js+';';
   return '';
 }
-/* 本機即時計算（程式內填表時同步算，不等 Acrobat JS） */
+/* 本機即時計算（程式內填表時同步算，不等 表單 JavaScript） */
 function evalCalc(expr,values){
   expr=String(expr||'').trim(); if(!expr)return null;
   var num=function(n){var v=values?values[n]:0;var x=Number(String(v==null?'':v).replace(/[^0-9.\-]/g,''));return isNaN(x)?0:x;};

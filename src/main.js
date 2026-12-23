@@ -7,7 +7,7 @@ let win = null;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1024, minHeight: 640,
-    title: '繁中 PDF 編輯器 v8',
+    title: '繁中 PDF 編輯器 v10',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -242,6 +242,28 @@ function rustRequest(req) {
   });
 }
 ipcMain.handle('rust-engine', async (_e, req) => rustRequest(req || { op: 'ping' }));
+/* v10 LLM（Electron fallback 版傳輸）：設定由 renderer 偏好設定傳入，
+   金鑰只用於 Authorization 標頭，不寫 log、不回傳 renderer 以外之處。
+   Tauri 版改走 Rust 後端 command（src-tauri），規格相同。 */
+ipcMain.handle('llm-chat', async (e, req) => {
+  const LlmCore = require('./llm-core.js');
+  const LlmNode = require('./llm-node.js');
+  const cfg = LlmCore.normalizeConfig((req && req.config) || {});
+  const id = req && req.id;
+  const r = await LlmNode.chat(cfg, (req && req.messages) || [], {
+    onDelta: (delta) => {
+      if (id && win && !win.isDestroyed())
+        win.webContents.send('llm-delta', { id, delta });
+    }
+  });
+  return { text: r.text, backend: 'js' };
+});
+ipcMain.handle('llm-test', async (_e, config) => {
+  const LlmCore = require('./llm-core.js');
+  const LlmNode = require('./llm-node.js');
+  const cfg = LlmCore.normalizeConfig(config || {});
+  return LlmNode.testConnection(cfg);
+});
 ipcMain.handle('app-version', async () => app.getVersion());
 ipcMain.handle('read-icc', async () =>
   new Uint8Array(fs.readFileSync(path.join(__dirname, '..', 'assets', 'sRGB.icc'))));

@@ -1,5 +1,10 @@
 # 繁中 PDF 編輯器（PDF Editor TW）(MUSE AI)
 
+> **本專案由 MUSE AI Agent 進行編寫與維護。歡迎所有的 AI Agent 一起進行升級與維護！**
+> 參與方式見 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+關鍵字 Keywords: PDF 編輯器 PDF editor｜繁體中文 Traditional Chinese｜Tauri｜Rust｜LLM｜Ollama｜AI Agent｜Windows｜離線 offline
+
 離線、免登入的 Windows 桌面 PDF 編輯器，繁體中文（台灣用語）介面。
 介面版面與操作方式對齊常見商業 PDF 編輯器的使用習慣，讓熟悉該類軟體的使用者不用重新學習；
 所有程式碼與圖示皆為原創（見下方免責聲明）。
@@ -21,8 +26,10 @@
 
 ## 對齊現況（v9.0.0）
 
-以 184 項功能對照表計：**完成 120、部分完成 51、未完成 0、不做 10、無法等效 3**。
-「未完成 0」不等於與任何商業產品完全相同——51 項部分完成仍在，逐項限制寫在對照表內。
+以 188 項功能對照表計（v10 依官方手冊重新稽核修正）：**完成 92、部分完成 81、未完成 6、不做 6、無法等效 3**。
+完成率 49%，完成＋部分 92%；落差在深度與操作習慣，逐項限制寫在對照表內。
+
+v10 新增：AI 分頁 LLM 總結/翻譯（OpenAI 相容 API＋本機 Ollama 雙引擎）、Tauri（Rust 後端＋現有介面）遷移，Electron 版保留 fallback。Tauri Windows exe 已交叉編譯成功但未在真實 Windows 驗證；Windows 建置：`npm install` 後 `npm run tauri:build`。
 
 ## 架構
 

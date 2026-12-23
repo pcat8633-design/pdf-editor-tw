@@ -1,4 +1,4 @@
-/* 繁中 PDF 編輯器 v8 介面層：偏好設定中心（36 類）、動作編輯器/精靈、
+/* 繁中 PDF 編輯器 v8 介面層：偏好設定中心（37 類，含 AI / LLM）、動作編輯器/精靈、
    內容物件樹 + 原有向量形狀底層編輯、多文件搜尋、原地覆寫儲存、
    取代字型、條碼/圖片表單欄位。純邏輯在 src/v8-core.js。 */
 const B = window.AppBridge;
@@ -43,7 +43,7 @@ function prefInputHtml(s, val) {
       s.options.map(o => '<option value="' + esc(o[0]) + '"' +
         (String(val) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') +
       '</select></div>';
-  const type = s.type === 'color' ? 'color' : s.type === 'number' ? 'number' : 'text';
+  const type = s.type === 'color' ? 'color' : s.type === 'number' ? 'number' : s.type === 'password' ? 'password' : 'text';
   return '<div class="row"><label>' + esc(s.label) + '</label>' +
     '<input id="' + id + '" type="' + type + '" value="' + B.escapeAttr(val == null ? '' : val) + '"></div>';
 }
@@ -93,8 +93,10 @@ async function openPrefs() {
   };
   const exp = $('#v8-prefs-export');
   if (exp) exp.addEventListener('click', async () => {
-    const data = JSON.stringify({ app: 'pdf-editor-tw', kind: 'settings', version: 8,
-      prefs: readForm() }, null, 2);
+    const exportPrefs = readForm();
+    delete exportPrefs.llmApiKey; /* 金鑰不進匯出檔，避免外流 */
+    const data = JSON.stringify({ app: 'pdf-editor-tw', kind: 'settings', version: 10,
+      prefs: exportPrefs }, null, 2);
     const saved = await window.api.saveFile(new TextEncoder().encode(data), 'pdf-editor-tw-設定.json');
     B.status(saved ? '設定已匯出：' + saved : '已取消匯出');
   });

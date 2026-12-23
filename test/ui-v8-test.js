@@ -150,7 +150,7 @@ app.whenReady().then(async () => {
     check('偏好對話框開啟', await waitFor(
       `!document.querySelector('#modal-back').hidden && !!document.querySelector('.v8-prefs-cats')`));
     const catCount = await ev(`document.querySelectorAll('[data-cat]').length`);
-    check('偏好 36 類別樹', catCount === 36, String(catCount));
+    check('偏好 37 類別樹（含 AI）', catCount === 37, String(catCount));
     await clickSel('#pref-author');
     await typeText('wang');
     await clickSel('[data-cat="editing"]');

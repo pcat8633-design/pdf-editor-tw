@@ -34,7 +34,7 @@ function pageContent(doc, pageIdx) {
 
 (async () => {
   /* ---- 偏好設定 ---- */
-  check('偏好 36 類', V8.PREF_CATEGORIES.length === 36, String(V8.PREF_CATEGORIES.length));
+  check('偏好 37 類（含 v10 AI）', V8.PREF_CATEGORIES.length === 37, String(V8.PREF_CATEGORIES.length));
   check('偏好有設定類別 >= 30', V8.prefCategoriesWithSettings() >= 30,
     String(V8.prefCategoriesWithSettings()));
   const totalSettings = V8.PREF_CATEGORIES.reduce((n, c) => n + c.settings.length, 0);

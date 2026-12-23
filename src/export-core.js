@@ -611,7 +611,7 @@
         if (field) {
           if (d.required && field.enableRequired) field.enableRequired();
           if (d.readOnly && field.enableReadOnly) field.enableReadOnly();
-          /* 格式/驗證/計算動作（Acrobat JS）：F=格式、V=驗證、C=計算 */
+          /* 格式/驗證/計算動作（表單 JavaScript）：F=格式、V=驗證、C=計算 */
           if (V7) {
             var fmtJs = d.formatScript || (d.format ? V7.formatScript(d.format) : '');
             var valJs = d.validate || (d.validateExpr ? V7.validateScript(d.validateExpr) : '');

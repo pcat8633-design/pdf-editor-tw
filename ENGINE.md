@@ -97,3 +97,110 @@ Rust 核心模組，不整支重寫 C++/Rust。
   （1,006,080 bytes）並複製到 rust-core/dist/ 打包。
 - 未驗證：exe 未在真實 Windows 執行（本機無 wine）；整合維持
   「優先 Rust、失敗自動 fallback JS」，sidecar 失敗不影響功能。
+
+## v10 Tauri 遷移 + LLM 雙引擎（2026-12-23）
+
+wang 決策：介面換成 Tauri（Rust 後端 + 現有 HTML/CSS/JS 介面與操作
+方式），取代 sidecar 方案；Electron 版保留為 fallback，不刪除。
+
+### 架構
+
+- `src/renderer/` 介面不變。`scripts/prepare-tauri-frontend.js` 把
+  renderer + 共用核心 + 必要 node_modules 檔案組裝到 `dist-tauri/`
+  （只改寫相對路徑），`tauri.conf.json` 的 frontendDist 指向它，
+  beforeDev/BuildCommand 自動組裝。
+- `src/renderer/bridge.js`：偵測 `window.__TAURI__` 時把
+  `window.api`（原 Electron preload 介面）對映到 Tauri invoke /
+  dialog plugin / opener plugin；Electron 環境不介入。
+- `src-tauri/`（Tauri 2.x）：`src/main.rs` + `src/lib.rs` +
+  `src/commands.rs`（commands 綁定）、`tauri.conf.json`、
+  `capabilities/default.json`（core/dialog/opener 權限）、icons。
+- `src-tauri/core-lib/`：不依賴 tauri crate 的核心邏輯，可獨立
+  `cargo test`（Linux 無 webkit2gtk 也能真跑）：
+  - `ops.rs`：原 rust-core sidecar 全部功能併入（條碼 code128/ean13、
+    向量解析、向量改寫、運算子計數），JSON 協定不變，
+    `rust_engine` command 直接轉呼叫，不再需要 sidecar exe。
+    v10 擴充：向量改寫支援 `points` 改端點（原 JS 專有，現同規格）。
+  - `llm.rs`：LLM 兩引擎 HTTP 串接（ureq + rustls，http/https 皆可）。
+
+### LLM 雙引擎
+
+- AI 分頁：總結文件 / 總結頁面範圍 / 翻譯選取文字 / 翻譯本頁 /
+  翻譯整份；結果面板可複製 / 存成註解 / 存成新文件（.txt）。
+  長文件分段送出再合併總結；翻譯保留段落結構；串流逐段顯示。
+- 引擎 A：OpenAI 相容 API（自填 base URL / 金鑰 / 模型名）。
+  引擎 B：本機 Ollama（預設 http://localhost:11434）。
+  設定在偏好設定「AI / LLM」分類（37 類 / 84 項）；金鑰只存本機
+  設定檔、只放 Authorization 標頭、不進 log、匯出設定自動排除。
+  UI 明示隱私提示（API 模式內容送往該服務；Ollama 不出本機）。
+- 傳輸：Tauri 版走 Rust `llm_chat` command（Channel 串流）；
+  Electron fallback 走主程序 IPC（src/llm-node.js）。
+  共用規格（分段/提示/合併/錯誤文案）在 src/llm-core.js，
+  Rust 版同規格實作。狀態列顯示目前引擎。
+
+### 已搬 / 未搬（Tauri commands）
+
+已搬：rust_engine（條碼/向量）、llm_chat、llm_test、
+read/write_file_base64、save_overwrite（.bak+原子取代）、
+store_get/set、app_version、read_asset_base64、http_get_json
+（檢查更新）、pending_open（--open/--page/.pdf 關聯）、
+print_pdf（暫存 PDF 以系統程式開啟列印）、email_document、
+open_app_folder；檔案對話框走 dialog plugin、開啟連結/檔案走
+opener plugin、剪貼簿文字走 webview navigator.clipboard。
+
+未搬（bridge.js 明確回中文錯誤，請用 Electron fallback 版）：
+OCR（Node worker）、PDF 加密、數位簽章、簽章驗證、TSA 時間戳記
+（command 已留、回誠實錯誤）、Office 轉 PDF、網頁/HTML 轉 PDF
+（原隱藏視窗 printToPDF）、掃描器、監看資料夾、圖片剪貼簿。
+另：檔案內容以 base64 經 invoke 傳輸，大檔（數百 MB）會比
+Electron IPC 慢且吃記憶體，屬已知限制。
+
+### 建置驗證（2026-12-23，本機 Linux）
+
+- core-lib `cargo test`：13/13（含 mock HTTP server 驗證 Ollama
+  NDJSON 串流、API SSE 串流+Authorization 標頭、401 金鑰遮罩、
+  連不上 Ollama 指引、向量改端點）。
+- core-lib Windows 交叉編譯（x86_64-pc-windows-gnu + llvm-mingw）：
+  release rlib 成功（含 ring/rustls）。
+- Tauri 主 crate Linux `cargo check`：卡在系統缺 gdk-3.0
+  （gdk-sys build script，pkg-config 找不到 gdk-3.0.pc），
+  本機無 gtk/webkit2gtk dev 函式庫，無法在 Linux 驗證 GUI。
+- Tauri 主 crate Windows 交叉 `cargo check --target
+  x86_64-pc-windows-gnu`：通過（commands/plugin 綁定編譯正確）。
+- Windows 交叉 `cargo build --release`：成功產出 PE32+ x86-64 exe
+  （31 MB，已 strip；相依 WebView2Loader.dll，需由 tauri bundler
+  一併打包或放在 exe 旁）。未在真實 Windows 執行驗證（本機無 wine）；
+  bundle（NSIS/MSI）仍需在 Windows 上建置確認。
+
+### 在 Windows 上建置 Tauri 版
+
+前置：安裝 Rust（rustup，MSVC 工具鏈）、Node.js、WebView2 Runtime
+（Win10/11 多半已內建）。在專案根目錄：
+
+    npm install
+    npm run tauri:build
+
+產物在 `src-tauri/target/release/bundle/`（NSIS/MSI 安裝檔）與
+`src-tauri/target/release/pdf-editor-tw.exe`。開發模式：
+
+    npm run tauri:dev
+
+只驗證核心邏輯（不需 GUI 函式庫）：
+
+    npm run test:rust
+
+### 純 Rust UI 未做的原因
+
+介面是既有 HTML/CSS/JS（ribbon/窗格/拖曳操作已逐項對齊使用者
+習慣並有 UI 模擬測試覆蓋）。純 Rust UI（egui/iced/Slint 等）等於
+整套介面與操作方式重寫、重測，代價以月計且風險高，收益只是
+「單一語言」；Tauri 已把後端（檔案、LLM、深層引擎）搬到 Rust，
+保留介面資產。故不做純 Rust UI，誠實標示：前端仍是 JS。
+
+### 下一階段
+
+1. 在 wang 的 Windows 電腦 `npm run tauri:build` 實機驗證
+   （開檔/存檔對話框、AI 兩引擎、WebView2）。
+2. 依使用頻率把未搬功能逐項搬到 Rust（優先 OCR 串接、加密/簽章）。
+3. 深層功能續搬 core-lib：內容串流文字真改寫、圖片底層替換
+   （目前仍 JS，匯出同步路徑已驗證）。

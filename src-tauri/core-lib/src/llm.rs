@@ -1,0 +1,515 @@
+//! LLM 兩引擎 HTTP 串接（Rust 版，與 src/llm-core.js / llm-node.js 同規格）。
+//!
+//! - engine "api"：OpenAI 相容 API，POST {base}/chat/completions，
+//!   Authorization: Bearer <使用者自填金鑰>，SSE 串流。
+//! - engine "ollama"：本機 Ollama，POST {url}/api/chat，NDJSON 串流。
+//! 金鑰只存本機設定、只放標頭，不寫 log、不出現在錯誤訊息
+//! （redact_key 保底遮罩）。ureq + rustls 同時支援 http/https。
+
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read};
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub struct LlmConfig {
+    pub engine: String, // "api" | "ollama"
+    pub api_base_url: String,
+    pub api_key: String,
+    pub api_model: String,
+    pub ollama_url: String,
+    pub ollama_model: String,
+    pub stream: bool,
+}
+
+fn get_str(v: &Value, plain: &str, pref: &str, default: &str) -> String {
+    v.get(pref)
+        .or_else(|| v.get(plain))
+        .and_then(|x| x.as_str())
+        .unwrap_or(default)
+        .trim()
+        .to_string()
+}
+
+/// 從前端傳入的設定物件正規化（接受 llm* 偏好欄位名或 plain 欄位名）。
+pub fn normalize_config(v: &Value) -> LlmConfig {
+    let engine_raw = get_str(v, "engine", "llmEngine", "ollama");
+    let stream = v
+        .get("llmStream")
+        .or_else(|| v.get("stream"))
+        .and_then(|x| x.as_bool())
+        .unwrap_or(true);
+    LlmConfig {
+        engine: if engine_raw == "api" { "api".into() } else { "ollama".into() },
+        api_base_url: get_str(v, "apiBaseUrl", "llmApiBaseUrl", "https://api.openai.com/v1")
+            .trim_end_matches('/')
+            .to_string(),
+        api_key: get_str(v, "apiKey", "llmApiKey", ""),
+        api_model: get_str(v, "apiModel", "llmApiModel", ""),
+        ollama_url: get_str(v, "ollamaUrl", "llmOllamaUrl", "http://localhost:11434")
+            .trim_end_matches('/')
+            .to_string(),
+        ollama_model: get_str(v, "ollamaModel", "llmOllamaModel", ""),
+        stream,
+    }
+}
+
+/// 設定不完整回中文錯誤訊息；完整回 None（與 llm-core.js validateConfig 同文案）。
+pub fn validate_config(cfg: &LlmConfig) -> Option<String> {
+    if cfg.engine == "api" {
+        if cfg.api_base_url.is_empty() {
+            return Some("尚未填 API base URL。請到「偏好設定 → AI / LLM」填寫（例如 https://api.openai.com/v1）。".into());
+        }
+        if !cfg.api_base_url.starts_with("http://") && !cfg.api_base_url.starts_with("https://") {
+            return Some("API base URL 格式不對，需以 http:// 或 https:// 開頭。".into());
+        }
+        if cfg.api_model.is_empty() {
+            return Some("尚未填 API 模型名。請到「偏好設定 → AI / LLM」填寫服務商提供的模型名稱。".into());
+        }
+        let local = cfg.api_base_url.contains("://localhost")
+            || cfg.api_base_url.contains("://127.0.0.1");
+        if cfg.api_key.is_empty() && !local {
+            return Some("尚未填 API 金鑰。請到「偏好設定 → AI / LLM」填寫（金鑰只存本機設定檔）。".into());
+        }
+    } else {
+        if cfg.ollama_url.is_empty() {
+            return Some("尚未填本機 Ollama 端點網址（預設 http://localhost:11434）。".into());
+        }
+        if !cfg.ollama_url.starts_with("http://") && !cfg.ollama_url.starts_with("https://") {
+            return Some("Ollama 端點網址格式不對，需以 http:// 或 https:// 開頭。".into());
+        }
+        if cfg.ollama_model.is_empty() {
+            return Some("尚未填 Ollama 模型名。請先在本機執行 ollama pull <模型名> 下載模型，再到「偏好設定 → AI / LLM」填模型名。".into());
+        }
+    }
+    None
+}
+
+pub fn chat_endpoint(cfg: &LlmConfig) -> String {
+    if cfg.engine == "api" {
+        format!("{}/chat/completions", cfg.api_base_url)
+    } else {
+        format!("{}/api/chat", cfg.ollama_url)
+    }
+}
+
+pub fn model_name(cfg: &LlmConfig) -> &str {
+    if cfg.engine == "api" { &cfg.api_model } else { &cfg.ollama_model }
+}
+
+/// 金鑰保底遮罩：任何要顯示/記錄的字串先過這裡。
+pub fn redact_key(text: &str, api_key: &str) -> String {
+    let mut s = text.to_string();
+    if api_key.len() >= 4 {
+        s = s.replace(api_key, "***");
+    }
+    // Bearer <token> / sk-<token> 樣式一律遮罩
+    for marker in ["Bearer ", "sk-"] {
+        let mut out = String::new();
+        let mut rest = s.as_str();
+        while let Some(idx) = rest.find(marker) {
+            out.push_str(&rest[..idx + marker.len()]);
+            let after = &rest[idx + marker.len()..];
+            let token_len = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                .map(|c| c.len_utf8())
+                .sum::<usize>();
+            if token_len >= 8 {
+                out.push_str("***");
+                rest = &after[token_len..];
+            } else {
+                rest = after;
+            }
+        }
+        out.push_str(rest);
+        s = out;
+    }
+    s
+}
+
+/// 把傳輸層錯誤翻成清楚的中文說明（含 Ollama 安裝指引），與 JS 版同文案。
+pub fn friendly_error(cfg: &LlmConfig, status: Option<u16>, raw: &str) -> String {
+    let raw = redact_key(raw, &cfg.api_key);
+    let lower = raw.to_lowercase();
+    let conn_fail = lower.contains("connection refused")
+        || lower.contains("failed to connect")
+        || lower.contains("dns")
+        || lower.contains("timed out")
+        || lower.contains("timeout");
+    if cfg.engine == "ollama" {
+        if conn_fail {
+            return format!(
+                "連不上本機 Ollama（{}）。請確認：1) 已安裝 Ollama（https://ollama.com 下載）；\
+                 2) Ollama 正在執行（Windows 工作列圖示，或終端機執行 ollama serve）；\
+                 3) 已下載模型（ollama pull {}）；4) 偏好設定裡的端點網址正確。原始錯誤：{}",
+                cfg.ollama_url,
+                if cfg.ollama_model.is_empty() { "<模型名>" } else { &cfg.ollama_model },
+                raw
+            );
+        }
+        if status == Some(404) {
+            return format!(
+                "Ollama 回應 404：模型「{}」可能尚未下載，請先執行 ollama pull {}，或確認模型名拼寫。原始訊息：{}",
+                cfg.ollama_model, cfg.ollama_model, raw
+            );
+        }
+    } else {
+        match status {
+            Some(401) | Some(403) => {
+                return format!(
+                    "API 驗證失敗（HTTP {}）：請確認 API 金鑰正確、未過期，且該金鑰有使用模型「{}」的權限。原始訊息：{}",
+                    status.unwrap(), cfg.api_model, raw
+                );
+            }
+            Some(404) => {
+                return format!(
+                    "API 回應 404：請確認 base URL（{}）與模型名「{}」正確（base URL 通常以 /v1 結尾）。原始訊息：{}",
+                    cfg.api_base_url, cfg.api_model, raw
+                );
+            }
+            Some(429) => {
+                return format!(
+                    "API 回應 429（請求太頻繁或額度用完）：請稍後再試，或檢查服務商額度。原始訊息：{}",
+                    raw
+                );
+            }
+            _ => {}
+        }
+        if conn_fail {
+            return format!(
+                "連不上 API 服務（{}）：請確認網路連線與 base URL 正確。原始錯誤：{}",
+                cfg.api_base_url, raw
+            );
+        }
+    }
+    match status {
+        Some(s) => format!("LLM 服務回應錯誤（HTTP {}）：{}", s, raw),
+        None if !raw.is_empty() => raw,
+        None => "LLM 呼叫失敗（未知錯誤）。".into(),
+    }
+}
+
+/// 非串流回應解析（與 llm-core.js parseChatResponse 同規格）。
+pub fn parse_chat_response(engine: &str, json: &Value) -> String {
+    if engine == "api" {
+        if let Some(c) = json.get("choices").and_then(|v| v.get(0)) {
+            if let Some(t) = c.pointer("/message/content").and_then(|v| v.as_str()) {
+                return t.to_string();
+            }
+            if let Some(t) = c.get("text").and_then(|v| v.as_str()) {
+                return t.to_string();
+            }
+        }
+        return String::new();
+    }
+    if let Some(t) = json.pointer("/message/content").and_then(|v| v.as_str()) {
+        return t.to_string();
+    }
+    if let Some(t) = json.get("response").and_then(|v| v.as_str()) {
+        return t.to_string();
+    }
+    String::new()
+}
+
+/// 串流單行解析：api 為 SSE data: 行，ollama 為 NDJSON 行。回傳 delta 文字。
+pub fn parse_stream_line(engine: &str, line: &str) -> Option<String> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    if engine == "api" {
+        let data = line.strip_prefix("data:")?.trim();
+        if data == "[DONE]" {
+            return None;
+        }
+        let json: Value = serde_json::from_str(data).ok()?;
+        let c = json.get("choices")?.get(0)?;
+        if let Some(t) = c.pointer("/delta/content").and_then(|v| v.as_str()) {
+            return Some(t.to_string());
+        }
+        if let Some(t) = c.pointer("/message/content").and_then(|v| v.as_str()) {
+            return Some(t.to_string());
+        }
+        None
+    } else {
+        let json: Value = serde_json::from_str(line).ok()?;
+        if let Some(t) = json.pointer("/message/content").and_then(|v| v.as_str()) {
+            return Some(t.to_string());
+        }
+        if let Some(t) = json.get("response").and_then(|v| v.as_str()) {
+            return Some(t.to_string());
+        }
+        None
+    }
+}
+
+fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout(timeout)
+        .build()
+}
+
+/// 送出一次 chat 請求。on_delta 逐段收到串流文字（非串流時收到整段一次）。
+/// 成功回完整文字；失敗回中文錯誤訊息（不含金鑰）。
+pub fn chat(
+    cfg: &LlmConfig,
+    messages: &Value,
+    timeout: Duration,
+    mut on_delta: impl FnMut(&str),
+) -> Result<String, String> {
+    if let Some(err) = validate_config(cfg) {
+        return Err(err);
+    }
+    let url = chat_endpoint(cfg);
+    let body = json!({
+        "model": model_name(cfg),
+        "messages": messages,
+        "stream": cfg.stream,
+    });
+    let mut req = agent(timeout)
+        .post(&url)
+        .set("Content-Type", "application/json");
+    if cfg.engine == "api" && !cfg.api_key.is_empty() {
+        req = req.set("Authorization", &format!("Bearer {}", cfg.api_key));
+    }
+    let resp = match req.send_string(&body.to_string()) {
+        Ok(r) => r,
+        Err(ureq::Error::Status(status, r)) => {
+            let mut text = String::new();
+            let _ = r.into_reader().take(8192).read_to_string(&mut text);
+            let detail = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|j| {
+                    j.pointer("/error/message")
+                        .or_else(|| j.get("error"))
+                        .or_else(|| j.get("message"))
+                        .and_then(|v| v.as_str().map(|s| s.to_string()))
+                })
+                .unwrap_or_else(|| text.chars().take(500).collect());
+            return Err(friendly_error(cfg, Some(status), &detail));
+        }
+        Err(ureq::Error::Transport(t)) => {
+            return Err(friendly_error(cfg, None, &t.to_string()));
+        }
+    };
+    let content_type = resp.header("content-type").unwrap_or("").to_string();
+    if cfg.stream && !content_type.contains("application/json") {
+        let reader = BufReader::new(resp.into_reader());
+        let mut full = String::new();
+        for line in reader.lines() {
+            let line = line.map_err(|e| friendly_error(cfg, None, &e.to_string()))?;
+            if let Some(delta) = parse_stream_line(&cfg.engine, &line) {
+                full.push_str(&delta);
+                on_delta(&delta);
+            }
+        }
+        Ok(full)
+    } else {
+        let mut text = String::new();
+        resp.into_reader()
+            .read_to_string(&mut text)
+            .map_err(|e| friendly_error(cfg, None, &e.to_string()))?;
+        let json: Value = serde_json::from_str(&text).map_err(|_| {
+            "LLM 服務回應格式無法解析（非 JSON），請確認 base URL / 端點指向相容的 chat 介面。"
+                .to_string()
+        })?;
+        let out = parse_chat_response(&cfg.engine, &json);
+        if !out.is_empty() {
+            on_delta(&out);
+        }
+        Ok(out)
+    }
+}
+
+/// 連線測試：送一句短訊息確認引擎/模型可用，回模型回覆（截斷）。
+pub fn test_connection(cfg: &LlmConfig) -> Result<String, String> {
+    let messages = json!([{ "role": "user", "content": "請只回覆兩個字：正常" }]);
+    let reply = chat(cfg, &messages, Duration::from_secs(60), |_| {})?;
+    Ok(reply.trim().chars().take(100).collect())
+}
+
+/// 通用 GET JSON（檢查更新用；只在使用者按下時由前端呼叫）。
+pub fn http_get_json(url: &str) -> Result<Value, String> {
+    let resp = agent(Duration::from_secs(15))
+        .get(url)
+        .call()
+        .map_err(|e| format!("連線失敗：{}", e))?;
+    let mut text = String::new();
+    resp.into_reader()
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    serde_json::from_str(&text).map_err(|e| format!("回應不是 JSON：{}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::thread;
+
+    /// 啟動一次性 mock HTTP server，回傳 base URL 與收到的請求（含標頭）。
+    fn mock_server(response: &'static str) -> (String, thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 65536];
+            let mut req = String::new();
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                req.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if let Some(pos) = req.find("\r\n\r\n") {
+                    let headers = req[..pos].to_lowercase();
+                    let want: usize = headers
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    if req.len() - (pos + 4) >= want {
+                        break;
+                    }
+                }
+            }
+            let _ = stream.write_all(response.as_bytes());
+            req
+        });
+        (format!("http://127.0.0.1:{}", port), handle)
+    }
+
+    fn ollama_cfg(base: &str) -> LlmConfig {
+        normalize_config(&json!({
+            "llmEngine": "ollama", "llmOllamaUrl": base, "llmOllamaModel": "test-model"
+        }))
+    }
+    fn api_cfg(base: &str) -> LlmConfig {
+        normalize_config(&json!({
+            "llmEngine": "api", "llmApiBaseUrl": base,
+            "llmApiKey": "sk-testsecret123456", "llmApiModel": "test-model"
+        }))
+    }
+
+    #[test]
+    fn ollama_stream_ndjson() {
+        let body = "{\"message\":{\"role\":\"assistant\",\"content\":\"你好\"},\"done\":false}\n\
+                    {\"message\":{\"role\":\"assistant\",\"content\":\"，世界\"},\"done\":true}\n";
+        let resp = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .into_boxed_str(),
+        );
+        let (base, handle) = mock_server(resp);
+        let cfg = ollama_cfg(&base);
+        let mut deltas = Vec::new();
+        let text = chat(
+            &cfg,
+            &json!([{ "role": "user", "content": "hi" }]),
+            Duration::from_secs(10),
+            |d| deltas.push(d.to_string()),
+        )
+        .unwrap();
+        assert_eq!(text, "你好，世界");
+        assert_eq!(deltas, vec!["你好", "，世界"]);
+        let req = handle.join().unwrap();
+        assert!(req.starts_with("POST /api/chat"), "{}", req);
+        assert!(req.contains("\"model\":\"test-model\""), "{}", req);
+    }
+
+    #[test]
+    fn api_stream_sse_and_auth_header() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"總\"}}]}\n\n\
+                    data: {\"choices\":[{\"delta\":{\"content\":\"結\"}}]}\n\n\
+                    data: [DONE]\n\n";
+        let resp = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .into_boxed_str(),
+        );
+        let (base, handle) = mock_server(resp);
+        let cfg = api_cfg(&format!("{}/v1", base));
+        let text = chat(
+            &cfg,
+            &json!([{ "role": "user", "content": "hi" }]),
+            Duration::from_secs(10),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(text, "總結");
+        let req = handle.join().unwrap();
+        assert!(req.starts_with("POST /v1/chat/completions"), "{}", req);
+        assert!(req.to_lowercase().contains("authorization: bearer sk-testsecret123456"), "請求未帶金鑰標頭");
+    }
+
+    #[test]
+    fn api_401_error_redacts_key() {
+        let body = "{\"error\":{\"message\":\"bad key sk-testsecret123456\"}}";
+        let resp = Box::leak(
+            format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .into_boxed_str(),
+        );
+        let (base, _handle) = mock_server(resp);
+        let cfg = api_cfg(&base);
+        let err = chat(
+            &cfg,
+            &json!([{ "role": "user", "content": "hi" }]),
+            Duration::from_secs(10),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("驗證失敗"), "{}", err);
+        assert!(!err.contains("sk-testsecret123456"), "金鑰外洩: {}", err);
+    }
+
+    #[test]
+    fn ollama_connection_refused_guide() {
+        // 綁一個 port 後立刻釋放，確保連不上
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let cfg = ollama_cfg(&format!("http://127.0.0.1:{}", port));
+        let err = chat(
+            &cfg,
+            &json!([{ "role": "user", "content": "hi" }]),
+            Duration::from_secs(10),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("連不上本機 Ollama"), "{}", err);
+        assert!(err.contains("ollama pull"), "{}", err);
+    }
+
+    #[test]
+    fn config_validation_and_redact() {
+        let cfg = normalize_config(&json!({}));
+        assert_eq!(cfg.engine, "ollama");
+        assert_eq!(cfg.ollama_url, "http://localhost:11434");
+        assert!(validate_config(&cfg).unwrap().contains("模型名"));
+        let cfg2 = normalize_config(&json!({ "llmEngine": "api", "llmApiModel": "m" }));
+        assert!(validate_config(&cfg2).unwrap().contains("金鑰"));
+        assert_eq!(redact_key("Bearer abcdefgh1234", ""), "Bearer ***");
+        assert_eq!(
+            parse_chat_response("api", &json!({"choices":[{"message":{"content":"x"}}]})),
+            "x"
+        );
+        assert_eq!(
+            parse_chat_response("ollama", &json!({"message":{"content":"y"}})),
+            "y"
+        );
+    }
+}

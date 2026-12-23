@@ -6,8 +6,8 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const TEST_PDF = process.env.TEST_PDF || path.join(ROOT, 'test/fixtures/test.pdf');
-const MANUAL_PDF = process.env.MANUAL_PDF || '';
+const TEST_PDF = path.join(process.env.HOME, 'workspace/proactivity/PDF編輯器-v3-測試檔.pdf');
+const MANUAL_PDF = path.join(process.env.HOME, 'workspace/your_files/Skydio-X2D-操作手冊-繁體中文-原版排版版.pdf');
 const REPORT_ONLY = process.env.UI_REPORT_ONLY === '1';
 app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();

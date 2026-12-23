@@ -152,7 +152,7 @@ body.dark #panzoom{background:#2a2d34;color:#eee}
 .te-toolbar input[type=color]{width:34px;padding:1px}
 body.dark .te-toolbar{background:#2a2d34;color:#eee}
 
-/* ===== v4 介面（商業 PDF 編輯器 v11 版面結構；原創圖示與配色） ===== */
+/* ===== v4 介面（參考編輯器 v11 版面結構；原創圖示與配色） ===== */
 :root{
   --ribbon:#eef2f8; --ribbon-panel:#f7f9fc; --tab-hover:#dde8f5;
   --btn-hover:#dce9fa; --btn-border:#b9d2f2; --btn-active:#c9def8;
@@ -431,3 +431,9 @@ body.dark .zoom-icons button{color:#b9c9dc}
 .v8-prefs-main{flex:1;min-width:0;max-height:62vh;overflow-y:auto}
 .v8-pref-page h4{margin:4px 0 10px}
 #v8-shape-editor{border-top:1px solid var(--border);margin-top:10px;padding-top:6px}
+
+/* ===== v10 AI 面板 / 引擎狀態列 ===== */
+#engine-label { font-size: 12px; opacity: .85; white-space: nowrap; }
+#ai-result { box-sizing: border-box; font: inherit; line-height: 1.6; padding: 8px; }
+#ai-progress { min-height: 1.2em; }
+#ai-pane-body .row { display: flex; align-items: center; gap: 6px; margin: 6px 0; }

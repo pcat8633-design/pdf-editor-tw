@@ -1,0 +1,297 @@
+/* 繁中 PDF 編輯器 v10 介面層：AI 分頁（文件總結/翻譯）、AI 結果面板、
+   引擎狀態列。LLM 兩引擎：本機 Ollama / OpenAI 相容 API，設定在
+   偏好設定「AI / LLM」分類。傳輸：Tauri 版走 Rust 後端 invoke，
+   Electron 版走主程序 IPC（window.api.llmChat 介面相同，見 bridge.js）。
+   純邏輯（分段/提示/合併）在 src/llm-core.js。 */
+const B = window.AppBridge;
+const Llm = window.LlmCore;
+const $ = (s) => document.querySelector(s);
+const esc = (s) => B.esc(s);
+
+function llmConfig() {
+  return Llm.normalizeConfig(B.store.prefs || {});
+}
+function engineDescription(cfg) {
+  return cfg.engine === 'api'
+    ? 'OpenAI 相容 API（' + (cfg.apiModel || '未填模型') + '）'
+    : '本機 Ollama（' + (cfg.ollamaModel || '未填模型') + '）';
+}
+
+/* ---------- AI 結果面板（左窗格） ---------- */
+const rail = $('#side-tabs');
+const sideBody = $('#side-body');
+const aiRailBtn = document.createElement('button');
+aiRailBtn.dataset.side = 'ai';
+aiRailBtn.title = 'AI 結果面板（總結/翻譯）';
+aiRailBtn.innerHTML = '<svg class="ic ic-rail" aria-hidden="true"><use href="#i-ai"/></svg><span>AI</span>';
+aiRailBtn.addEventListener('click', () => openAiPane());
+rail.appendChild(aiRailBtn);
+const aiPane = document.createElement('div');
+aiPane.id = 'side-ai';
+aiPane.className = 'side-pane';
+aiPane.innerHTML =
+  '<div class="pad" id="ai-pane-body">' +
+  '<p class="hint" id="ai-privacy"></p>' +
+  '<div class="row"><label>目標語言</label><select id="ai-lang">' +
+  Llm.LANGUAGES.map(([code, label]) =>
+    '<option value="' + code + '">' + esc(label) + '</option>').join('') +
+  '</select></div>' +
+  '<p class="hint" id="ai-progress"></p>' +
+  '<textarea id="ai-result" rows="18" style="width:100%" ' +
+  'placeholder="AI 總結/翻譯結果會顯示在這裡（可直接編輯後再複製或存檔）"></textarea>' +
+  '<div class="row" style="flex-wrap:wrap;gap:6px">' +
+  '<button id="ai-copy">複製結果</button>' +
+  '<button id="ai-to-note">存成註解</button>' +
+  '<button id="ai-to-txt">存成新文件（.txt）</button>' +
+  '</div>' +
+  '<p class="hint">存成新文件為純文字 .txt（保留段落）；需要 PDF 時可把 .txt 拖回視窗轉換，或存成註解後另存 PDF。</p>' +
+  '</div>';
+sideBody.appendChild(aiPane);
+
+let lastAiTitle = 'AI 結果';
+function refreshPrivacyNote() {
+  const cfg = llmConfig();
+  const el = $('#ai-privacy');
+  if (el) el.textContent = cfg.engine === 'api'
+    ? '隱私提示：目前引擎為 OpenAI 相容 API，總結/翻譯時文件內容會送到你填的服務（' +
+      (cfg.apiBaseUrl || '未填') + '）。機密文件請改用本機 Ollama。'
+    : '目前引擎為本機 Ollama，文件內容只在本機處理、不會外傳。';
+  const lang = $('#ai-lang');
+  if (lang) lang.value = cfg.targetLang;
+}
+function openAiPane() {
+  document.querySelector('#sidebar').classList.remove('pane-collapsed');
+  B.showSide('ai');
+  $('#pane-title').textContent = 'AI 結果';
+  refreshPrivacyNote();
+}
+function setProgress(msg) {
+  const el = $('#ai-progress');
+  if (el) el.textContent = msg || '';
+  if (msg) B.status(msg);
+}
+function setResult(text, title) {
+  lastAiTitle = title || 'AI 結果';
+  const ta = $('#ai-result');
+  if (ta) ta.value = text;
+}
+function resultText() {
+  const ta = $('#ai-result');
+  return ta ? ta.value.trim() : '';
+}
+
+$('#ai-copy').addEventListener('click', async () => {
+  const t = resultText();
+  if (!t) { B.status('AI 結果是空的，先做一次總結或翻譯'); return; }
+  await window.api.clipboardText(t);
+  B.status('已複製 AI 結果（' + t.length + ' 字）到剪貼簿');
+});
+$('#ai-to-note').addEventListener('click', () => {
+  const t = resultText();
+  if (!t) { B.status('AI 結果是空的，先做一次總結或翻譯'); return; }
+  if (!B.needDoc()) return;
+  B.addAnn({ type: 'note', text: lastAiTitle + '\n' + t,
+    x: 48, y: 640, w: 320, h: 160, size: 12, color: '#7e57c2' });
+  B.status('AI 結果已存成本頁註解（便利貼），另存 PDF 時一併輸出');
+});
+$('#ai-to-txt').addEventListener('click', async () => {
+  const t = resultText();
+  if (!t) { B.status('AI 結果是空的，先做一次總結或翻譯'); return; }
+  const name = (B.defaultSaveName('') || '文件').replace(/\.pdf$/i, '') +
+    '-' + lastAiTitle.replace(/[\\/:*?"<>|\s]/g, '') + '.txt';
+  const saved = await window.api.saveFile(new TextEncoder().encode(t), name);
+  B.status(saved ? 'AI 結果已存成新文件：' + saved : '已取消存檔');
+});
+$('#ai-lang').addEventListener('change', async (e) => {
+  B.store.prefs = B.store.prefs || {};
+  B.store.prefs.llmTargetLang = e.target.value;
+  await window.api.storeSet({ prefs: B.store.prefs });
+  B.status('AI 目標語言：' + Llm.languageLabel(e.target.value));
+});
+
+/* ---------- LLM 呼叫（串流 delta 路由） ---------- */
+let deltaSeq = 0;
+const deltaHandlers = new Map();
+if (window.api && window.api.onLlmDelta) {
+  window.api.onLlmDelta(({ id, delta }) => {
+    const fn = deltaHandlers.get(id);
+    if (fn) fn(delta);
+  });
+}
+async function chatFn(cfg, messages, opts) {
+  const id = 'llm-' + (++deltaSeq);
+  if (opts && opts.onDelta) deltaHandlers.set(id, opts.onDelta);
+  try {
+    /* 設定以 llm* 欄位傳給後端正規化；金鑰只經 IPC/invoke 到本機後端，
+       再由後端放進 Authorization 標頭，不進 log。 */
+    const r = await window.api.llmChat({
+      id,
+      config: {
+        llmEngine: cfg.engine, llmApiBaseUrl: cfg.apiBaseUrl,
+        llmApiKey: cfg.apiKey, llmApiModel: cfg.apiModel,
+        llmOllamaUrl: cfg.ollamaUrl, llmOllamaModel: cfg.ollamaModel,
+        llmTargetLang: cfg.targetLang, llmChunkChars: cfg.chunkChars,
+        llmStream: cfg.stream
+      },
+      messages
+    });
+    return { text: r.text, backend: r.backend };
+  } finally {
+    deltaHandlers.delete(id);
+  }
+}
+
+/* ---------- 文字擷取 ---------- */
+async function pagesText(from, to) {
+  const parts = [];
+  for (let i = from; i <= to; i++) {
+    const lines = await B.getTextLines(B.pages[i]).catch(() => []);
+    const text = lines.map(l => l.text).join('\n').trim();
+    if (text) parts.push(text);
+  }
+  return parts.join('\n\n');
+}
+function parseRange(input, total) {
+  const m = String(input || '').trim().match(/^(\d+)\s*(?:[-–~]\s*(\d+))?$/);
+  if (!m) return null;
+  let a = parseInt(m[1], 10), b = m[2] ? parseInt(m[2], 10) : a;
+  if (a > b) [a, b] = [b, a];
+  a = Math.max(1, Math.min(total, a));
+  b = Math.max(1, Math.min(total, b));
+  return [a - 1, b - 1];
+}
+
+/* ---------- 執行總結/翻譯 ---------- */
+let aiBusy = false;
+async function runAi(kind, scopeLabel, getText) {
+  if (aiBusy) { B.status('AI 正在處理中，請等目前這次完成'); return; }
+  if (!B.needDoc()) return;
+  const cfg = llmConfig();
+  const langSel = $('#ai-lang');
+  if (langSel && langSel.value) cfg.targetLang = langSel.value;
+  const invalid = Llm.validateConfig(cfg);
+  openAiPane();
+  if (invalid) {
+    setResult('', kind === 'summarize' ? 'AI 總結' : 'AI 翻譯');
+    setProgress(invalid);
+    return;
+  }
+  aiBusy = true;
+  const title = (kind === 'summarize' ? 'AI 總結' : 'AI 翻譯') + '（' + scopeLabel + '）';
+  try {
+    setProgress('擷取文字中…');
+    const text = await getText();
+    if (!text || !text.trim())
+      throw new Error('沒有可處理的文字（此範圍可能沒有文字層，掃描檔請先做 OCR）。');
+    setResult('', title);
+    let streamed = '';
+    const onDelta = cfg.stream ? (delta) => {
+      streamed += delta;
+      const ta = $('#ai-result');
+      if (ta) { ta.value = streamed; ta.scrollTop = ta.scrollHeight; }
+    } : null;
+    const onProgress = (p) => {
+      setProgress(p.message + '（' + engineDescription(cfg) + '）');
+      if (p.stage !== 'merge' && p.index > 0) streamed = '';
+    };
+    const fn = (messages, opts) => chatFn(cfg, messages, opts);
+    const r = kind === 'summarize'
+      ? await Llm.summarize(text, cfg, fn, onProgress, onDelta)
+      : await Llm.translate(text, cfg, fn, onProgress, onDelta);
+    setResult(r.text, title);
+    updateEngineLabel(r.backend);
+    setProgress('完成：' + title + '，共 ' + r.chunks + ' 段，引擎 ' +
+      engineDescription(cfg) + '，傳輸 ' +
+      (r.backend === 'rust' ? 'Rust 後端' : 'JS（Electron 主程序）') + '。');
+  } catch (e) {
+    setProgress('AI 處理失敗：' + Llm.redactKey(e.message, cfg.apiKey));
+  } finally {
+    aiBusy = false;
+  }
+}
+
+/* ---------- 引擎狀態列 ---------- */
+function updateEngineLabel(backend) {
+  const el = $('#engine-label');
+  if (!el) return;
+  const runtime = window.__APP_RUNTIME__ === 'tauri' ? 'Tauri' : 'Electron';
+  el.textContent = '引擎：' + runtime +
+    (backend === 'rust' ? ' + Rust 後端'
+      : backend === 'js' ? ' + JS 傳輸' : '');
+}
+async function refreshEngineLabel() {
+  const el = $('#engine-label');
+  if (!el) return;
+  if (window.__APP_RUNTIME__ === 'tauri') {
+    updateEngineLabel('rust');
+    return;
+  }
+  let rustOk = false;
+  try {
+    const r = window.Engine && await window.Engine.rustPing();
+    rustOk = !!(r && r.ok);
+  } catch (e) { /* sidecar 不可用，走 JS */ }
+  el.textContent = '引擎：Electron' + (rustOk ? ' + Rust 核心' : ' + JS');
+}
+
+/* ---------- 註冊動作 ---------- */
+Object.assign(B.actions, {
+  v10SummarizeDoc: () => runAi('summarize', '整份文件',
+    () => pagesText(0, B.pages.length - 1)),
+  v10SummarizeRange: async () => {
+    if (!B.needDoc()) return;
+    const ok = await B.showModal('AI 總結頁面範圍',
+      '<div class="row"><label>頁面範圍</label>' +
+      '<input id="v10-range" type="text" placeholder="例如 1-5 或 3" value="' +
+      (B.current + 1) + '"></div>' +
+      '<p class="hint">共 ' + B.pages.length + ' 頁；長範圍會自動分段總結再合併。</p>',
+      '開始總結');
+    if (!ok) return;
+    const range = parseRange($('#v10-range').value, B.pages.length);
+    if (!range) { B.status('頁面範圍格式不對，請輸入例如 1-5'); return; }
+    runAi('summarize', '第 ' + (range[0] + 1) + '–' + (range[1] + 1) + ' 頁',
+      () => pagesText(range[0], range[1]));
+  },
+  v10TranslateSelection: () => {
+    if (!B.selection || !B.selection.text) {
+      openAiPane();
+      setProgress('請先拖曳選取原文文字，再按「翻譯選取文字」。');
+      return;
+    }
+    const sel = B.selection.text;
+    runAi('translate', '選取文字', async () => sel);
+  },
+  v10TranslatePage: () => runAi('translate', '第 ' + (B.current + 1) + ' 頁',
+    () => pagesText(B.current, B.current)),
+  v10TranslateDoc: () => runAi('translate', '整份文件',
+    () => pagesText(0, B.pages.length - 1)),
+  v10AiPanel: () => openAiPane(),
+  v10AiSettings: async () => {
+    if (B.actions.prefs) await B.actions.prefs();
+    refreshPrivacyNote();
+    refreshEngineLabel();
+  },
+  v10AiTest: async () => {
+    const cfg = llmConfig();
+    openAiPane();
+    const invalid = Llm.validateConfig(cfg);
+    if (invalid) { setProgress(invalid); return; }
+    setProgress('測試連線中（' + engineDescription(cfg) + '）…');
+    try {
+      const r = await window.api.llmTest({
+        llmEngine: cfg.engine, llmApiBaseUrl: cfg.apiBaseUrl,
+        llmApiKey: cfg.apiKey, llmApiModel: cfg.apiModel,
+        llmOllamaUrl: cfg.ollamaUrl, llmOllamaModel: cfg.ollamaModel
+      });
+      updateEngineLabel(r.backend);
+      setProgress('連線正常：' + engineDescription(cfg) + ' 回覆「' + r.reply +
+        '」（傳輸 ' + (r.backend === 'rust' ? 'Rust 後端' : 'JS') + '）');
+    } catch (e) {
+      setProgress('連線失敗：' + Llm.redactKey(e.message, cfg.apiKey));
+    }
+  }
+});
+
+refreshPrivacyNote();
+setTimeout(refreshEngineLabel, 600);
+window.V10UI = { openAiPane, runAi, llmConfig, refreshEngineLabel };

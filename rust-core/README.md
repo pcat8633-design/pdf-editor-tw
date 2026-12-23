@@ -1,5 +1,11 @@
 # Rust core sidecar（v6 工具鏈驗證原型）
 
+> **v10 起已併入 Tauri 後端**：本目錄功能（條碼/向量解析/向量改寫/
+> 運算子計數）已複製到 `../src-tauri/core-lib/src/ops.rs`，Tauri 版
+> 不再需要 sidecar exe。本目錄保留不刪：Electron fallback 版仍以
+> sidecar 方式呼叫 `dist/pdf-editor-rust-core.exe`，toolchain/ 也供
+> 交叉編譯使用。新功能請改 core-lib，不要再改這裡的 main.rs。
+
 隔離目錄，未整合進 app、未複製進 dist。協定依 `../src/engine.js` 檔頭：
 stdin/stdout、一行一個 JSON。
 
