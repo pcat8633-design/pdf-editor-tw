@@ -43,12 +43,12 @@ aiPane.innerHTML =
   '<button id="ai-llama-stop">停止</button></div>' +
   '<p class="hint" id="ai-llama-status"></p></div>' +
   '<p class="hint" id="ai-privacy"></p>' +
-  '<div class="row"><label>目標語言</label><select id="ai-lang">' +
+  '<div class="row"><label>翻譯目標語言</label><select id="ai-lang">' +
   Llm.LANGUAGES.map(([code, label]) =>
     '<option value="' + code + '">' + esc(label) + '</option>').join('') +
   '</select></div>' +
   '<p class="hint" id="ai-progress"></p>' +
-  '<textarea id="ai-result" rows="18" style="width:100%" ' +
+  '<textarea id="ai-result" rows="9" style="width:100%" ' +
   'placeholder="AI 總結/翻譯結果會顯示在這裡（可直接編輯後再複製或存檔）"></textarea>' +
   '<div class="row" style="flex-wrap:wrap;gap:6px">' +
   '<button id="ai-copy">複製結果</button>' +
@@ -62,6 +62,10 @@ aiPane.innerHTML =
   '<div class="row"><label>上下文範圍</label><select id="ai-chat-scope">' +
   '<option value="page">目前頁</option><option value="selection">選取文字</option>' +
   '<option value="doc">整份文件（過長截斷）</option></select></div>' +
+  '<div class="row"><label>回覆語言</label><select id="ai-chat-lang">' +
+  Llm.LANGUAGES.map(([code, label]) =>
+    '<option value="' + code + '">' + esc(label) + '</option>').join('') +
+  '</select></div>' +
   '<div id="ai-chat-log" style="border:1px solid var(--border);border-radius:8px;' +
   'padding:8px;min-height:140px;max-height:320px;overflow:auto;white-space:pre-wrap"></div>' +
   '<textarea id="ai-chat-input" rows="3" style="width:100%" ' +
@@ -89,6 +93,8 @@ function refreshPrivacyNote() {
   const box = $('#ai-llama-box'); if (box) box.style.display = cfg.engine === 'llama' ? '' : 'none';
   const lang = $('#ai-lang');
   if (lang) lang.value = cfg.targetLang;
+  const chatLang = $('#ai-chat-lang');
+  if (chatLang) chatLang.value = cfg.chatLang || 'zh-TW';
 }
 function openAiPane() {
   document.querySelector('#sidebar').classList.remove('pane-collapsed');
@@ -196,7 +202,13 @@ $('#ai-lang').addEventListener('change', async (e) => {
   B.store.prefs = B.store.prefs || {};
   B.store.prefs.llmTargetLang = e.target.value;
   await window.api.storeSet({ prefs: B.store.prefs });
-  B.status('AI 目標語言：' + Llm.languageLabel(e.target.value));
+  B.status('AI 翻譯目標語言：' + Llm.languageLabel(e.target.value));
+});
+$('#ai-chat-lang').addEventListener('change', async (e) => {
+  B.store.prefs = B.store.prefs || {};
+  B.store.prefs.llmChatLang = e.target.value;
+  await window.api.storeSet({ prefs: B.store.prefs });
+  B.status('AI 對話回覆語言：' + Llm.languageLabel(e.target.value));
 });
 
 /* ---------- LLM 呼叫（串流 delta 路由） ---------- */
@@ -343,7 +355,9 @@ async function sendChat() {
   renderChatLog('');
   try {
     const ctx = await chatContextText();
-    const built = Llm.buildChatMessages(chatHistory, ctx, cfg.targetLang,
+    const chatLangSel = $('#ai-chat-lang');
+    const built = Llm.buildChatMessages(chatHistory, ctx,
+      (chatLangSel && chatLangSel.value) || cfg.chatLang || 'zh-TW',
       Math.max(4000, cfg.chunkChars * 2));
     statusEl.textContent = '生成中（' + engineDescription(cfg) + '）' +
       (built.contextChars ? '，上下文 ' + built.contextChars + ' 字' +

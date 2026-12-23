@@ -38,6 +38,7 @@
     llamaUrl: 'http://localhost:8080/v1',
     llamaModel: '',
     targetLang: 'zh-TW',
+    chatLang: 'zh-TW',
     chunkChars: 6000,
     stream: true
   };
@@ -59,6 +60,7 @@
       llamaUrl: String(get('llamaUrl', 'llmLlamaUrl') || '').trim().replace(/\/+$/, ''),
       llamaModel: String(get('llamaModel', 'llmLlamaModel') || '').trim(),
       targetLang: String(get('targetLang', 'llmTargetLang') || 'zh-TW'),
+      chatLang: String(get('chatLang', 'llmChatLang') || 'zh-TW'),
       chunkChars: Math.max(1000, Math.min(60000,
         parseInt(get('chunkChars', 'llmChunkChars'), 10) || DEFAULTS.chunkChars)),
       stream: get('stream', 'llmStream') !== false

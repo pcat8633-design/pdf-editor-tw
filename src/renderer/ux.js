@@ -313,6 +313,7 @@
           { label: '刪除線標記', fn: () => B.actions.stSel && B.actions.stSel() },
           { label: '對選取文字加註解', fn: () => B.actions.noteSel && B.actions.noteSel() },
           { label: '加入書籤', fn: () => B.actions.addBookmarkFromSelection && B.actions.addBookmarkFromSelection() },
+          { label: '翻譯選取文字', fn: () => B.actions.v10TranslateSelection && B.actions.v10TranslateSelection() },
           '-',
           { label: '全選本頁文字', fn: () => B.selectAllText && B.selectAllText() }
         ]);
@@ -330,6 +331,7 @@
         showMenu(e.clientX, e.clientY, [
           { label: '貼上註解', fn: () => B.actions.pasteAnn && B.actions.pasteAnn() },
           { label: '加入書籤', fn: () => B.actions.addBookmarkFromSelection && B.actions.addBookmarkFromSelection() },
+          { label: '翻譯本頁', fn: () => B.actions.v10TranslatePage && B.actions.v10TranslatePage() },
           { label: '全選註解', fn: () => B.actions.selectAllAnns && B.actions.selectAllAnns() },
           '-',
           { label: '符合頁面', fn: () => B.actions.fitPage && B.actions.fitPage() },

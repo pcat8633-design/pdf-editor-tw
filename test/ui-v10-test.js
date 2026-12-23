@@ -100,6 +100,39 @@ app.whenReady().then(async () => {
     await sleep(420);
   }
 
+  const pdfClient = (x, y) => ev(`(() => {
+    const r = document.querySelector('#overlay').getBoundingClientRect();
+    const v = window.AppBridge.pdfToView(${x}, ${y});
+    return { x: r.left + v[0], y: r.top + v[1] };
+  })()`);
+  async function dragPts(a, b) {
+    mouse('mouseDown', a.x, a.y);
+    for (let i = 1; i <= 10; i++) {
+      wc.sendInputEvent({ type: 'mouseMove', x: Math.round(a.x + (b.x - a.x) * i / 10),
+        y: Math.round(a.y + (b.y - a.y) * i / 10), button: 'left', buttons: 1 });
+      await sleep(25);
+    }
+    mouse('mouseUp', b.x, b.y);
+    await sleep(300);
+  }
+  async function rightClickMenu(pt) {
+    wc.sendInputEvent({ type: 'mouseDown', x: Math.round(pt.x), y: Math.round(pt.y), button: 'right', clickCount: 1 });
+    await sleep(60);
+    wc.sendInputEvent({ type: 'mouseUp', x: Math.round(pt.x), y: Math.round(pt.y), button: 'right', clickCount: 1 });
+    await sleep(400);
+    return ev(`(() => { const m = document.querySelector('.ux-menu'); return m ? m.textContent : ''; })()`);
+  }
+  async function clickMenuItem(label) {
+    const pt = await ev(`(() => { const it = [...document.querySelectorAll('.ux-menu > div')]
+      .find(i => i.textContent.trim() === 'LABEL');
+      if (!it) return null; const r = it.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`.replace('LABEL', label));
+    if (!pt) return false;
+    mouse('mouseDown', pt.x, pt.y); await sleep(60); mouse('mouseUp', pt.x, pt.y);
+    await sleep(400);
+    return true;
+  }
+
   try {
     check('AppBridge 載入', await waitFor('!!window.AppBridge && !!window.V10UI'));
     await ev(`(async () => {
@@ -140,6 +173,65 @@ app.whenReady().then(async () => {
     await clickSel('.panel[data-panel="ai"] [data-act="v10AiTest"]');
     check('測試連線回報正常', await waitFor(
       `document.querySelector('#ai-progress').textContent.includes('連線正常')`));
+
+    /* #48 右鍵選單翻譯：選取文字 -> 翻譯選取文字；無選取 -> 翻譯本頁 */
+    await ev(`window.AppBridge.setTool('textsel')`);
+    await dragPts(await pdfClient(60, 734), await pdfClient(330, 734));
+    const selMenu = await rightClickMenu(await pdfClient(150, 734));
+    check('#48 選取文字右鍵選單有翻譯選取文字', selMenu.includes('翻譯選取文字'), selMenu.slice(0, 80));
+    const callsBeforeSel = llmCalls.length;
+    check('#48 點翻譯選取文字觸發翻譯流程',
+      await clickMenuItem('翻譯選取文字') &&
+      await waitFor(`document.querySelector('#ai-progress').textContent.includes('完成：AI 翻譯（選取文字）')`) &&
+      llmCalls.length > callsBeforeSel &&
+      JSON.stringify(llmCalls[llmCalls.length - 1].messages || llmCalls[llmCalls.length - 1])
+        .includes('Revenue grew'),
+      'calls=' + llmCalls.length);
+    await ev(`window.AppBridge.clearTextSelection && window.AppBridge.clearTextSelection()`);
+    await sleep(200);
+    const pageMenu = await rightClickMenu(await pdfClient(300, 400));
+    check('#48 頁面右鍵選單有翻譯本頁', pageMenu.includes('翻譯本頁'), pageMenu.slice(0, 80));
+    const callsBeforePage = llmCalls.length;
+    check('#48 點翻譯本頁觸發翻譯流程',
+      await clickMenuItem('翻譯本頁') &&
+      await waitFor(`document.querySelector('#ai-progress').textContent.includes('完成：AI 翻譯（第 1 頁）')`) &&
+      llmCalls.length > callsBeforePage,
+      'calls=' + llmCalls.length);
+
+    /* #49 對話回覆語言與翻譯目標語言分開；翻譯結果框高度減半 */
+    check('翻譯結果框高度減半（rows 18→9）', await ev(
+      `document.querySelector('#ai-result').rows === 9`));
+    await ev(`(() => { const s = document.querySelector('#ai-lang');
+      s.value = 'vi'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(300);
+    check('#49 翻譯目標語言改越南文不影響回覆語言（預設繁中）', await ev(
+      `document.querySelector('#ai-lang').value === 'vi' &&
+       document.querySelector('#ai-chat-lang').value === 'zh-TW'`));
+    await ev(`(() => { document.querySelector('#ai-chat-input').value = '這頁重點是什麼？'; })()`);
+    const callsBeforeChat = llmCalls.length;
+    await clickSel('#ai-chat-send');
+    check('#49 對話 system prompt 用繁體中文（非翻譯目標語言）',
+      await waitFor(`document.querySelector('#ai-chat-status').textContent.includes('完成')`) &&
+      llmCalls.length > callsBeforeChat &&
+      llmCalls[llmCalls.length - 1].messages[0].role === 'system' &&
+      llmCalls[llmCalls.length - 1].messages[0].content.includes('繁體中文') &&
+      !llmCalls[llmCalls.length - 1].messages[0].content.includes('越南文'),
+      llmCalls.length > callsBeforeChat
+        ? llmCalls[llmCalls.length - 1].messages[0].content.slice(0, 40) : 'no call');
+    await ev(`(() => { const s = document.querySelector('#ai-chat-lang');
+      s.value = 'ja'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(300);
+    check('#49 回覆語言改日文不影響翻譯目標語言', await ev(
+      `document.querySelector('#ai-chat-lang').value === 'ja' &&
+       document.querySelector('#ai-lang').value === 'vi'`));
+    await ev(`(() => { document.querySelector('#ai-chat-input').value = 'もう一度要約して'; })()`);
+    const callsBeforeChat2 = llmCalls.length;
+    await clickSel('#ai-chat-send');
+    check('#49 對話改用日文回覆',
+      await waitFor(`document.querySelector('#ai-chat-status').textContent.includes('完成')`) &&
+      llmCalls.length > callsBeforeChat2 &&
+      llmCalls[llmCalls.length - 1].messages[0].content.includes('日文'),
+      'calls=' + llmCalls.length);
 
     /* 偏好設定 AI 分類 */
     await ev(`window.AppBridge.actions.prefs(); true`); /* 不 await：偏好對話框等使用者關閉 */
