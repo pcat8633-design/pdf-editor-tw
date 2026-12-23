@@ -376,7 +376,7 @@ Object.assign(B.actions, {
     () => pagesText(0, B.pages.length - 1)),
   v10AiPanel: () => openAiPane(),
   v10AiSettings: async () => {
-    if (B.actions.prefs) await B.actions.prefs();
+    if (B.actions.prefs) await B.actions.prefs('ai');
     refreshPrivacyNote();
     refreshEngineLabel();
   },
