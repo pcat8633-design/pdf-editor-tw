@@ -337,7 +337,8 @@ function enterScroll() {
       layoutScroll();
       updateScrollVisible();
     },
-    zoomBy: (f) => scrollZoom(f)
+    zoomBy: (f) => scrollZoom(f),
+    refreshAnns: () => { scrollPool.forEach((holder, idx) => refreshScrollAnns(idx)); }
   };
   $('#scroll-zoom-in').addEventListener('click', () => scrollZoom(1.2));
   $('#scroll-zoom-out').addEventListener('click', () => scrollZoom(1 / 1.2));
@@ -363,7 +364,7 @@ function enterScroll() {
     if (!scrollMode) return;
     const hash = B.pages.map(pg => (pg.anns || []).length + ':' +
       (pg.anns || []).map(a => a.id + ',' + (a.x || 0) + ',' + (a.y || 0) + ',' +
-        (a.color || '') + ',' + (a.fill || '') + ',' + (a.text || '')).join(';')).join('|');
+        (a.color || '') + ',' + (a.fill || '') + ',' + (a.arrowStyle || '') + ',' + (a.lineWidth || '') + ',' + (a.text || '')).join(';')).join('|');
     if (hash !== scrollAnnHash) {
       scrollAnnHash = hash;
       scrollPool.forEach((holder, idx) => refreshScrollAnns(idx));
