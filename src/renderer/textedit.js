@@ -31,7 +31,7 @@ function blockAt(px, py) {
   const ann = (pg.anns || []).filter(a => a.type === 'textblock')
     .find(a => px >= a.x - 4 && px <= a.x + a.w + 4 && py >= a.y - 4 && py <= a.y + a.h + 4);
   if (ann) return { ann, x: ann.x, y: ann.y, w: ann.w, h: ann.h, text: ann.text,
-    fontSize: ann.size, lineHeight: ann.lineHeight || 1.3 };
+    fontSize: ann.size, lineHeight: ann.lineHeight || 1.3, eraseRect: ann.eraseRect };
   return blocks.find(b => px >= b.x - 4 && px <= b.x + b.w + 4 &&
     py >= b.y - 3 && py <= b.y + b.h + 3) || null;
 }
@@ -90,7 +90,12 @@ function commitEditor(save) {
     text, size: ed.style.size, color: ed.style.color,
     bold: ed.style.bold, italic: ed.style.italic, underline: ed.style.underline,
     align: ed.style.align, lineHeight: ed.style.lineHeight,
-    fontFamily: ed.style.fontFamily, cover: ed.cover
+    fontFamily: ed.style.fontFamily, cover: ed.cover,
+    // 原文位置獨立記錄：區塊被拖移/縮放後，存檔仍要擦掉原文處（#53），
+    // 不能只擦新位置，否則新舊文字同時存在
+    eraseRect: ed.cover === false ? undefined
+      : (ed.origEraseRect || { x: Math.min(px1, px2) - 2, y: Math.min(py1, py2) - 2,
+          w: Math.abs(px2 - px1) + 4, h: Math.abs(py2 - py1) + 4 })
   };
   if (ed.ann) {
     if (!text && ed.cover === false) {
@@ -170,8 +175,12 @@ function openEditor(block, opts) {
     '<button type="button" class="te-done primary" title="完成（Esc）">✓ 完成</button>';
   document.body.appendChild(toolbar);
 
+  const coverOrig = opts.cover !== false && !(block.ann && block.ann.cover === false);
   editor = { el, wrap, toolbar, ann: block.ann || null, pageIdx: B.current,
-    style, cover: opts.cover !== false, currentRect: r,
+    style, cover: coverOrig, currentRect: r,
+    origEraseRect: !coverOrig ? null
+      : (block.eraseRect || (block.ann && block.ann.eraseRect) ||
+         { x: block.x - 2, y: block.y - 2, w: block.w + 4, h: block.h + 4 }),
     origText: normText(block.text || ''), origStyle: JSON.stringify(style),
     origRect: { left: r.left, top: r.top, width: Math.max(80, r.width) } };
   const applyStyle = () => {

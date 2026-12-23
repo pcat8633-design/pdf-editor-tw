@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const ExportCore = require('../src/export-core.js');
 const BarcodeCore = require('../src/barcode.js');
+const ContentRewrite = require('../src/content-rewrite.js');
 
 let pass = 0, fail = 0;
 function check(name, ok, detail) {
@@ -77,6 +78,46 @@ function check(name, ok, detail) {
   check('舊圖 XObject 已被新圖取代（1x1）',
     dims.length > 0 && dims.every((d) => d[1] === 1 && d[2] === 1), JSON.stringify(dims));
   check('原始位元組無舊金額 hex', !Buffer.from(out).includes(Buffer.from('31322C333435')));
+
+  /* #53：編輯區塊被拖移到原文下方後存檔，原文必須真移除（只剩新文字）。
+     舊行為只擦區塊目前位置，原文殘留且擷取得到新舊兩份。 */
+  const src2 = await L.PDFDocument.create();
+  const f2 = await src2.embedFont(L.StandardFonts.HelveticaBold);
+  const p2 = src2.addPage([595, 842]);
+  p2.drawText('ORIGINAL TITLE V11', { x: 100, y: 700, size: 28, font: f2 });
+  p2.drawText('USER MANUAL', { x: 100, y: 660, size: 28, font: f2 });
+  p2.drawText('Keep footer', { x: 100, y: 100, size: 12, font: f2 });
+  const warn2 = [];
+  const out2 = await ExportCore.buildPdf({
+    PDFLib: L, fontkit, fontBytes, sources: [await src2.save()],
+    pages: [{ src: 0, srcIndex: 0, blank: false, rot: 0, anns: [
+      { type: 'textblock', x: 140, y: 585, w: 380, h: 70,
+        text: 'EDITED TITLE V11\nUSER MANUAL', size: 20, color: '#000000', cover: true,
+        eraseRect: { x: 98, y: 653, w: 400, h: 82 } }
+    ] }],
+    formValues: {}, metadata: {}, onWarning: (m) => warn2.push(m)
+  });
+  const doc2 = await pdfjs.getDocument({ data: out2.slice() }).promise;
+  const tc2 = await (await doc2.getPage(1)).getTextContent();
+  const text2 = tc2.items.map((i) => i.str).join(' ');
+  check('#53 拖移後存檔重開原文已移除', !text2.includes('ORIGINAL TITLE'), text2);
+  check('#53 新文字只剩一份', (text2.match(/USER MANUAL/g) || []).length === 1, text2);
+  check('#53 新文字可擷取且其他內容保留',
+    text2.includes('EDITED TITLE') && text2.includes('Keep footer'), text2);
+  check('#53 真改寫無警告', warn2.length === 0, warn2.join('|'));
+
+  /* #53：縮放 Tm 下的 Td 位移（手冊類 PDF 常見）原點須含縮放，否則擦不到 */
+  const scaled = 'BT /F1 1 Tf 28 0 0 28 100 700 Tm (Line One) Tj 0 -1.4 Td (Line Two) Tj ET';
+  const rwScaled = ContentRewrite.rewriteContent(scaled,
+    { eraseRects: [{ x: 95, y: 652, w: 300, h: 24 }] });
+  check('#53 縮放 Tm+Td 第二行可擦除',
+    rwScaled.erasedPerRect[0] === 1 && !rwScaled.content.includes('Line Two') &&
+    rwScaled.content.includes('Line One'), rwScaled.content);
+  const quote = "BT /F1 12 Tf 14 TL 100 700 Td (Line One) Tj (Line Two) ' ET";
+  const rwQuote = ContentRewrite.rewriteContent(quote,
+    { eraseRects: [{ x: 95, y: 678, w: 300, h: 16 }] });
+  check("#53 ' 運算子下一行原點正確",
+    rwQuote.erasedPerRect[0] === 1 && !rwQuote.content.includes('Line Two'), rwQuote.content);
 
   console.log('\nv5 測試結果：' + pass + '/' + (pass + fail) + ' 通過');
   process.exit(fail ? 1 : 0);

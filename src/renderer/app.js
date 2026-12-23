@@ -779,6 +779,12 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
       if (a.type === 'polygon') ctx.closePath();
       ctx.stroke();
     } else if (['text', 'typewriter', 'textblock', 'cover'].includes(a.type) && a.text) {
+      if (a.type === 'textblock' && a.cover !== false) {
+        ctx.fillStyle = a.bg || '#ffffff';
+        if (a.eraseRect) ctx.fillRect(X(a.eraseRect.x), Y(a.eraseRect.y + a.eraseRect.h),
+          a.eraseRect.w * k, a.eraseRect.h * k);
+        ctx.fillRect(X(a.x - 2), Y(a.y + a.h + 3), (a.w + 4) * k, (a.h + 6) * k);
+      }
       ctx.fillStyle = a.color || '#000';
       ctx.font = ((a.size || 14) * k) + 'px "Noto Sans TC", sans-serif';
       String(a.text).split('\n').forEach((line, li) =>
@@ -1015,8 +1021,12 @@ function drawAnn(ctx, a) {
       break;
     case 'textblock': {
       if (a.cover !== false) {
-        const [cx, cy] = pdfToView(a.x - 2, a.y + a.h + 3);
         ctx.fillStyle = a.bg || '#ffffff';
+        if (a.eraseRect) { // 區塊拖移後原文處也要遮住（#53）
+          const [ex, ey] = pdfToView(a.eraseRect.x, a.eraseRect.y + a.eraseRect.h);
+          ctx.fillRect(ex, ey, a.eraseRect.w * scale, a.eraseRect.h * scale);
+        }
+        const [cx, cy] = pdfToView(a.x - 2, a.y + a.h + 3);
         ctx.fillRect(cx, cy, (a.w + 4) * scale, (a.h + 6) * scale);
       }
       textAt(a.text, a.x, a.y + a.h - (a.size || 14) * 0.25, a.size || 14, a.color || '#000', a.w,
