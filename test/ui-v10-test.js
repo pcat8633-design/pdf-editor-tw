@@ -44,6 +44,11 @@ ipcMain.handle('llm-chat', async (e, req) => {
   return { text, backend: 'js' };
 });
 ipcMain.handle('llm-test', async () => ({ ok: true, reply: '正常', backend: 'js' }));
+ipcMain.handle('model-status', async () => ({ dir: '/tmp/models',
+  inference: { running: false }, llamaServer: { found: false },
+  ollama: { running: false, url: 'http://localhost:11434', models: [] },
+  llamaRuntime: {} }));
+ipcMain.handle('model-list', async () => ({ dir: '/tmp/models', recommended: [], models: [] }));
 for (const ch of ['open-pdf', 'open-files', 'open-external', 'encrypt-pdf', 'sign-pdf',
   'clipboard-read', 'office-to-pdf', 'scanner-list', 'scanner-scan', 'verify-signatures',
   'tsa-request', 'open-app-folder', 'watch-folder-start', 'watch-folder-stop',
@@ -146,7 +151,19 @@ app.whenReady().then(async () => {
       `document.querySelector('#pref-llmApiKey')?.type === 'password' &&
        !!document.querySelector('#pref-llmOllamaUrl') &&
        !!document.querySelector('#pref-llmEngine')`));
-    await clickSel('#modal-cancel');
+    check('#38 AI 對話面板無模型管理入口（只留狀態）', await ev(
+      `!document.querySelector('#ai-pane-body #mm-open-btn') &&
+       ![...document.querySelectorAll('#ai-pane-body button')]
+         .some(b => b.textContent.includes('模型管理')) &&
+       !!document.querySelector('#ai-pane-body #mm-pane-status')`));
+    check('#38 AI 設定內有模型管理入口', await ev(
+      `!!document.querySelector('.v8-pref-page[data-page="ai"] #mm-open-btn')`));
+    await clickSel('.v8-pref-page[data-page="ai"] #mm-open-btn');
+    check('#38 設定內點模型管理開啟面板（偏好先儲存關閉）', await waitFor(
+      `document.querySelector('#mm-back') && !document.querySelector('#mm-back').hidden &&
+       document.querySelector('#modal-back').hidden &&
+       document.querySelector('#mm-panel').textContent.includes('本機模型管理')`));
+    await clickSel('#mm-close');
 
     check('無 console 錯誤', consoleErrors.length === 0, consoleErrors.join(' | '));
   } catch (e) {

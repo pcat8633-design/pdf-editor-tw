@@ -49,18 +49,19 @@ function prefInputHtml(s, val) {
   return '<div class="row"><label>' + esc(s.label) + '</label>' +
     '<input id="' + id + '" type="' + type + '" value="' + B.escapeAttr(val == null ? '' : val) + '"></div>';
 }
-async function openPrefs() {
+async function openPrefs(initialCat) {
   const p = prefs();
   const cats = V8.PREF_CATEGORIES;
+  const initIdx = Math.max(0, cats.findIndex(c => c.id === initialCat));
   const body =
     '<div class="v8-prefs">' +
     '<div class="v8-prefs-cats" role="listbox" aria-label="偏好設定分類">' +
-    cats.map((c, i) => '<button type="button" class="v8-pref-cat' + (i === 0 ? ' active' : '') +
+    cats.map((c, i) => '<button type="button" class="v8-pref-cat' + (i === initIdx ? ' active' : '') +
       '" data-cat="' + c.id + '">' + esc(c.name) +
       (c.settings.length ? '' : ' <small>（無設定）</small>') + '</button>').join('') +
     '</div><div class="v8-prefs-main">' +
     cats.map((c, i) => '<section class="v8-pref-page" data-page="' + c.id + '"' +
-      (i === 0 ? '' : ' hidden') + '><h4>' + esc(c.name) + '</h4>' +
+      (i === initIdx ? '' : ' hidden') + '><h4>' + esc(c.name) + '</h4>' +
       (c.settings.length
         ? c.settings.map(s => prefInputHtml(s, p[s.key])).join('')
         : '<p class="hint">此類別目前沒有可調整的設定。</p>') +
