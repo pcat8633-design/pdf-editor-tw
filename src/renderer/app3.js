@@ -81,10 +81,12 @@ function exitScroll() {
   delete window.ScrollView;
   const sv = $('#scroll-view');
   if (sv) sv.remove();
-  $('#viewer').hidden = false;
+  $('#viewer').hidden = !(B.pages && B.pages.length);
   $('#btn-scroll').classList.remove('active');
-  B.goPage(B.current);
-  if (B.fitW) B.fitW(); // 回單頁重新 fit，版面正確
+  if (B.pages && B.pages.length) {
+    B.goPage(B.current);
+    if (B.fitW) B.fitW(); // 回單頁重新 fit，版面正確
+  }
 }
 async function renderScrollPage(idx, holder) {
   const pg = B.pages[idx];
@@ -207,7 +209,14 @@ function bindScrollPageEdit(holder, idx) {
   ov.addEventListener('pointerdown', async (e) => {
     if (e.button !== 0 || !scrollMode) return;
     const tool = B.tool;
-    if (tool === 'hand') return; // 手形交給原生捲動/拖曳
+    if (tool === 'hand') {
+      // 手形：拖曳平移連續捲動區（舊版直接 return，拖了沒反應=空包）
+      const sv = $('#scroll-view');
+      drag = { kind: 'pan', startX: e.clientX, startY: e.clientY,
+        scrollLeft: sv ? sv.scrollLeft : 0, scrollTop: sv ? sv.scrollTop : 0 };
+      ov.setPointerCapture(e.pointerId);
+      return;
+    }
     e.preventDefault(); e.stopPropagation();
     ov.setPointerCapture(e.pointerId);
     B.setCurrent(idx);
@@ -225,14 +234,24 @@ function bindScrollPageEdit(holder, idx) {
       refreshScrollAnns(idx);
       return;
     }
-    if (tool === 'select' || tool === 'editannot' || tool === 'textsel') {
+    if (tool === 'textsel') {
+      // 選取文字：拖曳流動選取本頁文字（舊版當選擇物件，選不到字=空包）
+      const lines = await B.getTextLines(B.pages[idx]).catch(() => []);
+      const caret = B.caretFromPoint(lines, px, py);
+      drag = { kind: 'textsel', lines, anchor: caret };
+      if (caret) B.setTextSelection(B.selectionFromCarets(lines, caret, caret, idx), true);
+      B.status('選取文字：拖曳選取第 ' + (idx + 1) + ' 頁文字，放開後 Ctrl+C 複製');
+      return;
+    }
+    if (tool === 'select' || tool === 'editannot') {
       const hit = B.hitTestPage(idx, px, py);
       B.selectedId = hit ? hit.id : null;
       if (B.multiSel) B.multiSel.clear();
       if (hit) { B.pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false }; }
       refreshScrollAnns(idx);
       B.updateProps();
-      if (hit) B.status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
+      B.status(hit ? '已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性'
+        : '選擇物件：此處沒有註解/物件，點註解可選取拖曳');
       return;
     }
     if (SCROLL_DRAG_TOOLS.includes(tool)) {
@@ -241,7 +260,23 @@ function bindScrollPageEdit(holder, idx) {
   });
   ov.addEventListener('pointermove', (e) => {
     if (!drag) return;
+    if (drag.kind === 'pan') {
+      const sv = $('#scroll-view');
+      if (sv) {
+        sv.scrollLeft = drag.scrollLeft - (e.clientX - drag.startX);
+        sv.scrollTop = drag.scrollTop - (e.clientY - drag.startY);
+      }
+      return;
+    }
     const { px, py } = pos(e);
+    if (drag.kind === 'textsel') {
+      if (drag.anchor) {
+        const caret = B.caretFromPoint(drag.lines, px, py);
+        if (caret) B.setTextSelection(
+          B.selectionFromCarets(drag.lines, drag.anchor, caret, idx), true);
+      }
+      return;
+    }
     if (drag.kind === 'move') {
       const dx = px - drag.last[0], dy = py - drag.last[1];
       if (dx || dy) {
@@ -279,6 +314,14 @@ function bindScrollPageEdit(holder, idx) {
       B.updateProps();
       return;
     }
+    if (d.kind === 'pan') return;
+    if (d.kind === 'textsel') {
+      const sel = B.selection;
+      B.status(sel && sel.text
+        ? '已選取 ' + sel.text.length + ' 字，Ctrl+C 複製'
+        : '選取文字：拖曳經過文字即可選取');
+      return;
+    }
     const r = rectFrom(d.start, [px, py]);
     if (d.tool === 'crop') {
       B.pushHistory();
@@ -298,6 +341,7 @@ function enterScroll() {
   if (!B.needDoc()) return;
   if (B.viewMode && B.viewMode !== 'single' && B.setViewMode) B.setViewMode('single');
   scrollMode = true;
+  if (B.setFitMode) B.setFitMode('width'); // 進入即符合寬度，之後窗格/視窗變化自動重算（#11）
   scrollPool.clear();
   const wrap = $('#viewer-wrap');
   wrap.scrollLeft = 0; wrap.scrollTop = 0; // 殘留捲動會讓 absolute scroll-view 偏移露出底層
@@ -318,6 +362,7 @@ function enterScroll() {
   $('#scroll-exit').addEventListener('click', exitScroll);
   // 連續捲動縮放以滑鼠/畫面中心為錨點，內容不跳走（v3.1）
   const scrollZoom = (factor, clientY) => {
+    if (B.setFitMode) B.setFitMode(null); // 手動縮放離開符合模式
     const rect = sv.getBoundingClientRect();
     const mouseOff = clientY != null ? clientY - rect.top : sv.clientHeight / 2;
     const contentY = sv.scrollTop + mouseOff;
@@ -483,7 +528,12 @@ const v3actions = {
   v3Clipboard: async () => {
     const clip = await window.api.clipboardRead();
     const kind = Core3.classifyClipboard(clip);
-    if (kind.kind === 'empty') { B.status('剪貼簿是空的，請先複製圖片或文字'); return; }
+    if (kind.kind === 'empty') {
+      await B.showModal('從剪貼簿建立', '<p>剪貼簿目前是空的（或讀不到內容）。</p>' +
+        '<p class="hint">請先在其他程式複製圖片或文字（Ctrl+C），再回來按「從剪貼簿建立」，會自動建立新 PDF。</p>');
+      B.status('剪貼簿是空的，請先複製圖片或文字');
+      return;
+    }
     if (kind.kind === 'image') {
       const b64 = clip.imageDataUrl.split(',')[1];
       const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));

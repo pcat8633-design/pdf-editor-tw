@@ -35,7 +35,15 @@ function applyPrefs(startup) {
 }
 
 /* ---------- 偏好設定中心 ---------- */
+const UNWIRED_PREFS = new Set(['smoothZoom','notePopup','highlightFields','ocrLang',
+  'ocrDpi','ocrPreprocess','optimizeOnSave','printFit','encryptMethod','warnCoverText',
+  'organization','uiLanguage','docLanguage','altAccessKeys','thumbBatch','renderScaleCap',
+  'textCachePages','a11yLang','a11yTitleFromFile','readRate','readPitch','colorIntent',
+  'embedFonts','fallbackFont','measureUnit','measureDecimals','stampDefault',
+  'stampDateFormat','bookmarkZoom','newPageSize','attachWarnSize','layerDefaultVisible',
+  'jsEnabled','jsConsoleLimit','updateAutoCheck','recoveryEnabled']);
 function prefInputHtml(s, val) {
+  if (UNWIRED_PREFS.has(s.key)) s = Object.assign({}, s, { label: s.label + '（尚未接線，改了暫無效果）' });
   const id = 'pref-' + s.key;
   if (s.type === 'checkbox')
     return '<div class="row"><label>' + esc(s.label) + '</label>' +

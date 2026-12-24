@@ -320,10 +320,54 @@
         break;
       }
       case 'callout': {
+        // #60 標註：引線折線+箭頭、雲朵/填滿/虛線樣式，存入 PDF 內容
+        var CC = (typeof window !== 'undefined' && window.CalloutCore) ||
+          (typeof globalThis !== 'undefined' && globalThis.CalloutCore);
         var tp = ann.points && ann.points[0];
-        if (tp) page.drawLine({ start: { x: tp[0], y: tp[1] }, end: { x: ann.x, y: ann.y + ann.h / 2 }, thickness: lw, color: color, opacity: op });
-        page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, color: PDFLib.rgb(1, 1, 1), borderColor: color, borderWidth: lw, opacity: op });
-        drawTextBlock(page, font, PDFLib, ann.text, ann.x + 6, ann.y + ann.h - 4, ann.size || 12, ann.color || '#000000', ann.w - 12);
+        if (tp && CC) {
+          var lp = CC.leaderPoints(tp, ann);
+          for (var li = 1; li < lp.length; li++)
+            page.drawLine({ start: { x: lp[li - 1][0], y: lp[li - 1][1] },
+              end: { x: lp[li][0], y: lp[li][1] }, thickness: lw, color: color, opacity: op });
+          var ang = Math.atan2(lp[0][1] - lp[1][1], lp[0][0] - lp[1][0]);
+          var head = 10 + lw * 3;
+          [[ang - Math.PI / 6], [ang + Math.PI / 6]].forEach(function (aa) {
+            page.drawLine({ start: { x: tp[0], y: tp[1] },
+              end: { x: tp[0] - head * Math.cos(aa[0]), y: tp[1] - head * Math.sin(aa[0]) },
+              thickness: lw, color: color, opacity: op });
+          });
+        } else if (tp) {
+          page.drawLine({ start: { x: tp[0], y: tp[1] }, end: { x: ann.x, y: ann.y + ann.h / 2 }, thickness: lw, color: color, opacity: op });
+        }
+        var fillC = ann.fill ? hexToRgb(PDFLib, ann.fill) : PDFLib.rgb(1, 1, 1);
+        if (ann.cloud && CC) {
+          var pts = CC.cloudPoints(ann.x, ann.y, ann.w, ann.h, 7);
+          var path = pts.map(function (q, i) {
+            return (i ? 'L' : 'M') + ' ' + q[0].toFixed(1) + ' ' + (-q[1]).toFixed(1);
+          }).join(' ') + ' Z';
+          page.drawSvgPath(path, { x: 0, y: 0, color: fillC, borderColor: color,
+            borderWidth: lw, opacity: ann.fill ? 0.85 * op : op, borderOpacity: op });
+        } else if (ann.dashed) {
+          page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
+            color: fillC, opacity: op });
+          var dashSeg = function (x1, y1, x2, y2) {
+            var len = Math.hypot(x2 - x1, y2 - y1), n = Math.max(1, Math.floor(len / 9));
+            for (var d = 0; d < n; d += 2)
+              page.drawLine({ start: { x: x1 + (x2 - x1) * d / n, y: y1 + (y2 - y1) * d / n },
+                end: { x: x1 + (x2 - x1) * Math.min(d + 1, n) / n, y: y1 + (y2 - y1) * Math.min(d + 1, n) / n },
+                thickness: lw, color: color, opacity: op });
+          };
+          dashSeg(ann.x, ann.y, ann.x + ann.w, ann.y);
+          dashSeg(ann.x + ann.w, ann.y, ann.x + ann.w, ann.y + ann.h);
+          dashSeg(ann.x + ann.w, ann.y + ann.h, ann.x, ann.y + ann.h);
+          dashSeg(ann.x, ann.y + ann.h, ann.x, ann.y);
+        } else {
+          page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
+            color: fillC, borderColor: color, borderWidth: lw,
+            opacity: ann.fill ? 0.85 * op : op, borderOpacity: op });
+        }
+        drawTextBlock(page, font, PDFLib, ann.text, ann.x + 8, ann.y + ann.h - 6,
+          ann.size || 12, ann.textColor || (ann.fill ? '#ffffff' : (ann.color || '#000000')), ann.w - 16);
         break;
       }
       case 'stamp': {

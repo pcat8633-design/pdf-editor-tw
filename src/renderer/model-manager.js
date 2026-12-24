@@ -372,6 +372,58 @@ function renderRecommended() {
   });
 }
 
+/* #40/#42 後續：多模態模型 mmproj 配對檢查（同資料夾才算配對） */
+function isVisionModel(m) {
+  const t = ((m && m.name) || '') + ' ' + ((m && (m.repoId || m.repoFolder)) || '');
+  return /gemma[-_ ]?[34]|llava|qwen[^ ]*vl|vision|minicpm[-_ ]?v|moondream|pixtral|internvl|smolvlm|[-_]e[24]b[-_]/i.test(t);
+}
+function pairedMmproj(m, list) {
+  const dirOf = p => String(p || '').replace(/\\/g, '/').replace(/\/[^/]*$/, '');
+  return (list || localModels).find(x => /mmproj/i.test(x.name) && !x.partial &&
+    ((m.repoFolder && x.repoFolder === m.repoFolder) ||
+     (m.path && x.path && dirOf(x.path) === dirOf(m.path)))) || null;
+}
+function mmprojState(m, list) {
+  if (!isVisionModel(m)) return { vision: false, paired: null, missing: false };
+  const paired = pairedMmproj(m, list);
+  return { vision: true, paired, missing: !paired };
+}
+async function supplementMmproj(model) {
+  const repoId = model.repoId || decodeRepoFolder(model.repoFolder);
+  if (!repoId) {
+    msg('無法從資料夾名還原 repo，無法自動補下載 mmproj；請用搜尋重新下載主模型（會自動配對）。');
+    return false;
+  }
+  let mmproj = null;
+  try {
+    const detail = await window.api.hfFiles({ repoId, token: prefs().hfToken || '' });
+    const cands = detail.files.filter(x => /mmproj/i.test(x.name));
+    mmproj = cands.find(x => /f16|bf16/i.test(x.name)) || cands[0] || null;
+  } catch (e) {
+    msg('查詢 mmproj 失敗：' + e.message);
+    return false;
+  }
+  if (!mmproj) {
+    await B.showModal('找不到視覺模型',
+      '<p>' + esc(repoId) + ' 內沒有 mmproj 檔案，視覺功能無法配對。</p>' +
+      '<p class="hint">此模型只能以純文字模式使用；要視覺功能請改下載有 mmproj 配對的多模態模型。</p>');
+    return false;
+  }
+  const ok = await B.showModal('補下載視覺 mmproj',
+    '<p>主模型 <b>' + esc(model.name) + '</b> 是多模態模型，但資料夾缺少視覺 mmproj。</p>' +
+    '<p>將從 ' + esc(repoId) + ' 下載 <b>' + esc(mmproj.name) + '</b>（' +
+    fmtBytes(mmproj.size) + '）到同一資料夾，啟動時自動帶 --mmproj。</p>', '補下載');
+  if (!ok) return false;
+  try {
+    await runDownload(repoId, mmproj.name);
+    await refreshLocal();
+    msg('視覺 mmproj 補下載完成：' + mmproj.name + '，視覺功能可用。');
+    return true;
+  } catch (e) {
+    msg('mmproj 補下載失敗：' + e.message + '。視覺功能仍不可用。');
+    return false;
+  }
+}
 function renderLocal() {
   const box = $('#mm-local', panel);
   if (!localModels.length) {
@@ -382,7 +434,11 @@ function renderLocal() {
   box.innerHTML = visible.map(({ m, i }) =>
     '<div class="mm-item"><div class="mm-item-main"><b>' + esc(m.name) + '</b>' +
     ((m.repoId || m.repoFolder) ? ' <span class="hint">' + esc(m.repoId || decodeRepoFolder(m.repoFolder)) + '</span>' : '') +
-    (localModels.some(x => /mmproj/i.test(x.name) && !x.partial) ? ' <span class="hint">＋視覺 mmproj 已配對</span>' : '') +
+    (mmprojState(m).vision
+      ? (mmprojState(m).paired
+          ? ' <span class="hint">＋視覺 mmproj 已配對（' + esc(mmprojState(m).paired.name) + '）</span>'
+          : ' <span class="hint" style="color:#c62828">⚠ 多模態模型缺視覺 mmproj，視覺不可用</span>')
+      : '') +
     '<br><span class="hint">' +
     (m.partial
       ? (downloadingFile === m.name
@@ -396,11 +452,16 @@ function renderLocal() {
       : (runningInf && runningInf.kind === 'llama' && runningInf.model === m.name
           ? '<span class="hint">運行中・埠 ' + runningInf.port + '</span>' +
             '<button data-stop-model="' + i + '">停止</button>'
-          : '<button data-start="' + i + '">' +
+          : (mmprojState(m).missing
+              ? '<button data-mmproj="' + i + '">補下載視覺 mmproj</button>' : '') +
+            '<button data-start="' + i + '">' +
             (runningInf ? '切換啟動（先停舊）' : '啟動（llama-server）') + '</button>')) +
     '</div>').join('');
   box.querySelectorAll('[data-start]').forEach(btn => {
     btn.addEventListener('click', () => startLlama(localModels[Number(btn.dataset.start)]));
+  });
+  box.querySelectorAll('[data-mmproj]').forEach(btn => {
+    btn.addEventListener('click', () => supplementMmproj(localModels[Number(btn.dataset.mmproj)]));
   });
   box.querySelectorAll('[data-stop-model]').forEach(btn => {
     btn.addEventListener('click', stopInference);
@@ -648,6 +709,20 @@ async function installRuntime(confirmFirst) {
 
 async function startLlama(model) {
   if (busy) { msg('已有下載/啟動進行中，請等它完成。'); return; }
+  /* 啟動前驗證 mmproj 配對：缺失時明確提示，不假裝視覺可用 */
+  const mmState = mmprojState(model);
+  if (mmState.missing) {
+    const ok = await B.showModal('缺視覺 mmproj',
+      '<p><b>' + esc(model.name) + '</b> 是多模態模型，但資料夾只有主模型、缺少視覺 mmproj。</p>' +
+      '<p>按「補下載後啟動」先一鍵補下載對應 mmproj；按取消則以<b>純文字模式</b>啟動（視覺功能不可用）。</p>',
+      '補下載後啟動');
+    if (ok) {
+      const done = await supplementMmproj(model);
+      if (!done) { msg('mmproj 未補齊，未啟動（避免假裝視覺可用）。'); return; }
+    } else {
+      msg('以純文字模式啟動 ' + model.name + '（缺 mmproj，視覺功能不可用）。');
+    }
+  }
   /* 缺 llama-server 時先一鍵取得，不要讓使用者按了啟動才吃錯誤訊息 */
   try {
     const s = await window.api.modelStatus({
@@ -715,4 +790,4 @@ async function stopInference() {
   await refreshStatus();
 }
 
-window.ModelManagerUI = { openPanel, refreshAll };
+window.ModelManagerUI = { openPanel, refreshAll, _test: { isVisionModel, pairedMmproj, mmprojState } };

@@ -138,7 +138,42 @@ ipcMain.handle('save-to-folder', async (_e, folder, files) => {
   }
   return saved;
 });
-ipcMain.handle('print-pdf', async (_e, bytes) => {
+ipcMain.handle('web-search', async (_e, opts) => {
+  const { searchWeb } = require('./web-search.js');
+  return searchWeb(opts && opts.query, opts || {});
+});
+ipcMain.handle('list-printers', async () => {
+  const win = BrowserWindow.getAllWindows()[0];
+  if (!win) return [];
+  const printers = await win.webContents.getPrintersAsync();
+  return printers.map(p => ({ name: p.name, displayName: p.displayName || p.name,
+    isDefault: !!p.isDefault, status: p.status }));
+});
+/* 程式內列印（#58）：隱藏視窗載入列印 HTML，silent 指定印表機，不跳外部程式 */
+ipcMain.handle('print-html', async (_e, opts) => {
+  opts = opts || {};
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+  try {
+    await w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(opts.html || ''));
+    await new Promise(r => setTimeout(r, 350));
+    const result = await new Promise(resolve => {
+      w.webContents.print({
+        silent: true,
+        deviceName: opts.printer || undefined,
+        copies: Math.max(1, Math.min(99, opts.copies || 1)),
+        duplexMode: opts.duplex === 'long' ? 'longEdge'
+          : opts.duplex === 'short' ? 'shortEdge' : 'simplex',
+        landscape: !!opts.landscape,
+        pageSize: opts.pageSize || 'A4',
+        printBackground: true,
+        margins: { marginType: 'none' }
+      }, (success, failureReason) => resolve({ success, failureReason }));
+    });
+    if (!result.success) throw new Error(result.failureReason || '列印失敗');
+    return true;
+  } finally { w.destroy(); }
+});
+ipcMain.handle('print-pdf', async (_e, bytes, opts) => {
   const tmp = path.join(os.tmpdir(), 'pdf-editor-tw-print-' + Date.now() + '.pdf');
   fs.writeFileSync(tmp, Buffer.from(bytes));
   const err = await shell.openPath(tmp);

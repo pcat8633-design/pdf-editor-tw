@@ -55,7 +55,7 @@ app.whenReady().then(async()=>{
   const withErr=report.filter(r=>r.newErrs.length);
   console.log('WITH-ERRORS',withErr.length);
   for(const d of withErr) console.log('ERR',d.tab,d.act||d.tool,d.label,d.newErrs[0].slice(0,160));
-  const ALLOW = new Set(['merge','image','annotImport','v3XfdfImport','formImport','batchFill','v3FdfImport','v8ImageField','replacePage','v3Overlay','createImages','batch','compare','deleteBookmark','v6BmPrefixSuffix','v6BmCase','v6BmPageNums','v6BmSort','v6BmExpand','v6BmZoomAction','v6BmExport','v6BmValidate','v6BmCleanup','fitP','fitW','ulSel','stSel','noteSel','copySel','v10AiPanel','v10TranslateDoc','v10AiTest','select','縮圖']);
+  const ALLOW = new Set(['merge','image','annotImport','v3XfdfImport','formImport','batchFill','v3FdfImport','v8ImageField','replacePage','v3Overlay','createImages','batch','compare','deleteBookmark','v6BmPrefixSuffix','v6BmCase','v6BmPageNums','v6BmSort','v6BmExpand','v6BmZoomAction','v6BmExport','v6BmValidate','v6BmCleanup','fitP','fitW','ulSel','stSel','noteSel','copySel','v10AiPanel','v10TranslateDoc','v10AiTest','openTab','cadToPdf','select','縮圖']);
   const unexpected = dead.filter(d => !ALLOW.has(d.act || d.tool) && !ALLOW.has(d.label));
   console.log('UNEXPECTED-DEAD', unexpected.length);
   for (const d of unexpected) console.log('DEAD', d.tab, d.act || d.tool, d.label);

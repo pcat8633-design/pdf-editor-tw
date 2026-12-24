@@ -193,6 +193,21 @@ pub async fn http_get_json(url: String) -> Result<Value, String> {
         .map_err(|e| format!("連線工作失敗：{}", e))?
 }
 
+/// AI 上網搜尋（#63）
+#[tauri::command]
+pub async fn web_search(
+    query: String,
+    api_url: Option<String>,
+    api_key: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        llm::web_search(&query, api_url.as_deref().unwrap_or(""),
+            api_key.as_deref().unwrap_or(""))
+    })
+    .await
+    .map_err(|e| format!("搜尋工作失敗：{}", e))?
+}
+
 /// TSA 時間戳記（RFC 3161）：Rust 組請求、解析回應（core-lib protect）。
 #[tauri::command]
 pub async fn tsa_request(url: String, hash_hex: String) -> Result<Value, String> {
@@ -330,10 +345,55 @@ fn temp_file(name: &str, base64: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// 列印：寫暫存 PDF 並以系統預設程式開啟供列印
-/// （Tauri 無 Electron printToPDF 等效 API，誠實標示於 ENGINE.md）。
+/// 系統印表機清單（#58）：Windows 用 PowerShell Win32_Printer，
+/// 其他平台用 lpstat。回傳 [{name, displayName, isDefault, status}]。
 #[tauri::command]
-pub fn print_pdf(app: tauri::AppHandle, base64: String) -> Result<String, String> {
+pub fn list_printers() -> Result<Value, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command",
+                "Get-CimInstance Win32_Printer | ForEach-Object { \"$($_.Name)|$($_.Default)|$($_.PrinterStatus)\" }"])
+            .output()
+            .map_err(|e| format!("列印表機失敗：{}", e))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut list = Vec::new();
+        for line in text.lines() {
+            let parts: Vec<&str> = line.trim().split('|').collect();
+            if parts.is_empty() || parts[0].is_empty() { continue; }
+            list.push(json!({
+                "name": parts[0], "displayName": parts[0],
+                "isDefault": parts.get(1).map(|v| *v == "True").unwrap_or(false),
+                "status": parts.get(2).cloned().unwrap_or("")
+            }));
+        }
+        return Ok(json!(list));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let out = std::process::Command::new("lpstat")
+            .args(["-e"])
+            .output()
+            .map_err(|e| format!("列印表機失敗：{}", e))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let list: Vec<Value> = text.lines().map(|l| l.trim()).filter(|l| !l.is_empty())
+            .map(|n| json!({ "name": n, "displayName": n, "isDefault": false, "status": "" }))
+            .collect();
+        Ok(json!(list))
+    }
+}
+
+/// 列印（#58）：指定印表機時以 Windows PrintTo 動詞靜默送印
+/// （不開外部 PDF 程式介面）；未指定則寫暫存 PDF 以預設程式開啟。
+#[tauri::command]
+pub fn print_pdf(
+    app: tauri::AppHandle,
+    base64: String,
+    printer: Option<String>,
+    copies: Option<u32>,
+    duplex: Option<String>,
+) -> Result<String, String> {
+    let _ = (copies, duplex); // 份數/雙面由前端拼版與印表機預設處理，誠實標示
     let name = format!(
         "pdf-editor-tw-print-{}.pdf",
         std::time::SystemTime::now()
@@ -342,6 +402,22 @@ pub fn print_pdf(app: tauri::AppHandle, base64: String) -> Result<String, String
             .unwrap_or(0)
     );
     let path = temp_file(&name, &base64)?;
+    #[cfg(target_os = "windows")]
+    if let Some(printer_name) = printer.as_deref().filter(|p| !p.is_empty()) {
+        let script = format!(
+            "Start-Process -FilePath '{}' -Verb PrintTo -ArgumentList '{}'",
+            path.to_string_lossy().replace('\'', "''"),
+            printer_name.replace('\'', "''")
+        );
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .status()
+            .map_err(|e| format!("送印失敗：{}", e))?;
+        if !status.success() {
+            return Err(format!("送印到「{}」失敗（PrintTo）", printer_name));
+        }
+        return Ok(format!("已送印到 {}", printer_name));
+    }
     app.opener()
         .open_path(path.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|e| format!("開啟列印檔案失敗：{}", e))?;

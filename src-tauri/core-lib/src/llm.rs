@@ -368,6 +368,138 @@ pub fn http_get_json(url: &str) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("回應不是 JSON：{}", e))
 }
 
+/// AI 上網搜尋（#63）：免金鑰 DuckDuckGo Lite 解析，
+/// 或使用者自填搜尋 API（URL 含 {q}，JSON results/items/data）。
+pub fn web_search(query: &str, api_url: &str, api_key: &str) -> Result<Value, String> {
+    let q: String = query.trim().chars().take(300).collect();
+    if q.is_empty() {
+        return Err("搜尋關鍵字是空的".to_string());
+    }
+    let enc = percent_encode(&q);
+    let strip_tags = |s: &str| -> String {
+        let mut out = String::new();
+        let mut in_tag = false;
+        for c in s.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ if !in_tag => out.push(c),
+                _ => {}
+            }
+        }
+        out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+            .replace("&quot;", "\"").replace("&#x27;", "'").trim().to_string()
+    };
+    if !api_url.trim().is_empty() {
+        let url = if api_url.contains("{q}") {
+            api_url.replace("{q}", &enc)
+        } else {
+            format!("{}{}q={}", api_url, if api_url.contains('?') { "&" } else { "?" }, enc)
+        };
+        let mut req = agent(Duration::from_secs(15)).get(&url);
+        if !api_key.trim().is_empty() {
+            req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
+        }
+        let resp = req.call().map_err(|e| format!("搜尋 API 連線失敗：{}", e))?;
+        let mut text = String::new();
+        resp.into_reader().read_to_string(&mut text).map_err(|e| e.to_string())?;
+        let json: Value = serde_json::from_str(&text)
+            .map_err(|_| "搜尋 API 回應不是 JSON".to_string())?;
+        let arr = json.get("results").or_else(|| json.get("items"))
+            .or_else(|| json.get("data"))
+            .or_else(|| json.pointer("/webPages/value"))
+            .and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let results: Vec<Value> = arr.iter().take(6).filter_map(|r| {
+            let url = r.get("url").or_else(|| r.get("link"))?.as_str()?;
+            if !url.starts_with("http") { return None; }
+            Some(json!({
+                "title": r.get("title").or_else(|| r.get("name")).and_then(|v| v.as_str()).unwrap_or(""),
+                "url": url,
+                "snippet": r.get("snippet").or_else(|| r.get("description"))
+                    .or_else(|| r.get("content")).and_then(|v| v.as_str()).unwrap_or("")
+            }))
+        }).collect();
+        if results.is_empty() {
+            return Err("搜尋 API 沒有回傳結果".to_string());
+        }
+        return Ok(json!({ "query": q, "source": "custom-api", "results": results }));
+    }
+    let url = format!("https://lite.duckduckgo.com/lite/?q={}", enc);
+    let resp = agent(Duration::from_secs(15)).get(&url)
+        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PDF-Editor-TW")
+        .call()
+        .map_err(|e| format!("搜尋連線失敗（可能離線）：{}", e))?;
+    let mut html = String::new();
+    resp.into_reader().read_to_string(&mut html).map_err(|e| e.to_string())?;
+    let mut snippets: Vec<String> = Vec::new();
+    let mut rest = html.as_str();
+    while let Some(i) = rest.find("result-snippet'>") {
+        rest = &rest[i + 16..];
+        if let Some(j) = rest.find("</td>") {
+            snippets.push(strip_tags(&rest[..j]));
+            rest = &rest[j..];
+        } else { break; }
+    }
+    let mut results: Vec<Value> = Vec::new();
+    let mut rest = html.as_str();
+    while results.len() < 6 {
+        let Some(i) = rest.find("result-link'") else { break };
+        rest = &rest[i..];
+        let Some(h) = rest.find("href=\"") else { break };
+        rest = &rest[h + 6..];
+        let Some(e) = rest.find('"') else { break };
+        let mut link = strip_tags(&rest[..e]);
+        rest = &rest[e..];
+        if let Some(u) = link.find("uddg=") {
+            let tail = &link[u + 5..];
+            let end = tail.find('&').unwrap_or(tail.len());
+            link = percent_decode(&tail[..end]);
+        }
+        let title = match (rest.find('>'), rest.find("</a>")) {
+            (Some(a), Some(b)) if b > a => strip_tags(&rest[a + 1..b]),
+            _ => String::new(),
+        };
+        if link.starts_with("http") {
+            let idx = results.len();
+            results.push(json!({ "title": title, "url": link,
+                "snippet": snippets.get(idx).cloned().unwrap_or_default() }));
+        }
+    }
+    if results.is_empty() {
+        return Err("搜尋沒有結果（可能離線或服務暫時不可用）".to_string());
+    }
+    Ok(json!({ "query": q, "source": "duckduckgo-lite", "results": results }))
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' =>
+                out.push(b as char),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -32,6 +32,8 @@ pub fn run() {
             commands::list_dir,
             commands::pending_open,
             commands::print_pdf,
+            commands::list_printers,
+            commands::web_search,
             commands::email_document,
             commands::open_app_folder,
             commands::hf_search,

@@ -164,7 +164,7 @@ function startMock(handler) {
 
   /* ---------- 偏好設定 AI 分類 ---------- */
   const aiCat = V8.PREF_CATEGORIES.find(c => c.id === 'ai');
-  ok(!!aiCat && aiCat.settings.length === 11, '偏好設定新增 AI / LLM 分類（11 項）');
+  ok(!!aiCat && aiCat.settings.length === 13, '偏好設定新增 AI / LLM 分類（13 項，含搜尋 API）');
   ok(V8.PREF_CATEGORIES.length === 37, '偏好設定共 37 類');
   const defaults = V8.prefDefaults();
   ok(defaults.llmEngine === 'ollama' && defaults.llmApiKey === '' &&

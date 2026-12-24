@@ -59,6 +59,8 @@ aiPane.innerHTML =
   '<hr><h3 style="margin:8px 0">AI 對話</h3>' +
   '<label class="row" style="gap:6px"><input type="checkbox" id="ai-chat-ctx" checked>' +
   '<span>帶入文件內容作上下文</span></label>' +
+  '<label class="row" style="gap:6px"><input type="checkbox" id="ai-web-search">' +
+  '<span>上網搜尋（即時查證，附來源引用；查詢字詞會送到搜尋服務）</span></label>' +
   '<div class="row"><label>上下文範圍</label><select id="ai-chat-scope">' +
   '<option value="page">目前頁</option><option value="selection">選取文字</option>' +
   '<option value="doc">整份文件（過長截斷）</option></select></div>' +
@@ -298,10 +300,20 @@ async function runAi(kind, scopeLabel, getText) {
       if (p.stage !== 'merge' && p.index > 0) streamed = '';
     };
     const fn = (messages, opts) => chatFn(cfg, messages, opts);
+    let searchNote = '';
+    if (kind === 'summarize' && $('#ai-web-search') && $('#ai-web-search').checked) {
+      const query = text.split('\n').find(l => l.trim().length > 4) || scopeLabel;
+      const search = await webSearchOrNote(query.slice(0, 120), null);
+      if (Array.isArray(search) && search.length)
+        searchNote = window.SearchCore.citationFooter(search);
+      else if (search && search.error)
+        searchNote = '\n\n（上網搜尋失敗：' + search.error + '，總結未經網路查證）';
+      if (searchNote) setProgress('已上網搜尋比對，來源附在總結下方。');
+    }
     const r = kind === 'summarize'
       ? await Llm.summarize(text, cfg, fn, onProgress, onDelta)
       : await Llm.translate(text, cfg, fn, onProgress, onDelta);
-    setResult(r.text, title);
+    setResult(r.text + searchNote, title);
     updateEngineLabel(r.backend);
     setProgress('完成：' + title + '，共 ' + r.chunks + ' 段，引擎 ' +
       engineDescription(cfg) + '，傳輸 ' +
@@ -338,6 +350,20 @@ async function chatContextText() {
     ? pagesText(0, B.pages.length - 1)
     : pagesText(B.current, B.current);
 }
+async function webSearchOrNote(query, statusEl) {
+  if (!$('#ai-web-search') || !$('#ai-web-search').checked) return null;
+  const p = B.store.prefs || {};
+  if (statusEl) statusEl.textContent = '上網搜尋中：「' + query.slice(0, 60) + '」…';
+  try {
+    const r = await window.api.webSearch({ query,
+      apiUrl: p.searchApiUrl || '', apiKey: p.searchApiKey || '' });
+    return r.results || [];
+  } catch (e) {
+    if (statusEl) statusEl.textContent = '上網搜尋失敗（' + e.message +
+      '），以下回覆未經網路查證。';
+    return { error: e.message };
+  }
+}
 async function sendChat() {
   if (chatBusy) return;
   const input = $('#ai-chat-input');
@@ -355,8 +381,12 @@ async function sendChat() {
   renderChatLog('');
   try {
     const ctx = await chatContextText();
+    const search = await webSearchOrNote(q, statusEl);
+    const searchCtx = Array.isArray(search) && search.length
+      ? window.SearchCore.searchContext(search) : '';
     const chatLangSel = $('#ai-chat-lang');
-    const built = Llm.buildChatMessages(chatHistory, ctx,
+    const built = Llm.buildChatMessages(chatHistory,
+      [searchCtx, ctx].filter(Boolean).join('\n\n'),
       (chatLangSel && chatLangSel.value) || cfg.chatLang || 'zh-TW',
       Math.max(4000, cfg.chunkChars * 2));
     statusEl.textContent = '生成中（' + engineDescription(cfg) + '）' +
@@ -371,7 +401,11 @@ async function sendChat() {
     const r = await chatFn(cfg, built.messages, { onDelta });
     const reply = (chatStopFlag ? streamed : (r.text || streamed)).trim();
     chatHistory.push({ role: 'assistant',
-      content: reply + (chatStopFlag ? '\n（已停止生成）' : '') });
+      content: (search && search.error
+          ? '（上網搜尋失敗：' + search.error + '，以下未經網路查證）\n' : '') +
+        reply + (Array.isArray(search) && search.length
+          ? window.SearchCore.citationFooter(search) : '') +
+        (chatStopFlag ? '\n（已停止生成）' : '') });
     renderChatLog();
     statusEl.textContent = chatStopFlag ? '已停止生成。' :
       '完成（' + engineDescription(cfg) + '）。';

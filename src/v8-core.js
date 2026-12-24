@@ -168,7 +168,9 @@
       S('llmLlamaModel', 'llama.cpp 模型名（啟動後自動填）', 'text', ''),
       S('llmTargetLang', '總結/翻譯目標語言', 'select', 'zh-TW', [['zh-TW', '繁體中文（台灣用語）'], ['zh-CN', '簡體中文'], ['en', '英文'], ['ja', '日文'], ['ko', '韓文'], ['vi', '越南文'], ['th', '泰文'], ['id', '印尼文'], ['fr', '法文'], ['de', '德文'], ['es', '西班牙文']]),
       S('llmChunkChars', '長文件每段字數上限', 'number', 6000),
-      S('llmStream', '串流輸出（邊產生邊顯示）', 'checkbox', true)
+      S('llmStream', '串流輸出（邊產生邊顯示）', 'checkbox', true),
+      S('searchApiUrl', '上網搜尋 API URL（空白=免金鑰公開搜尋，可含 {q}）', 'text', ''),
+      S('searchApiKey', '搜尋 API 金鑰（只存本機）', 'password', '')
     ], note: '隱私：選 API 引擎時，文件內容會送到你填的服務；選內建 llama.cpp 或本機 Ollama 則內容不出本機。API 金鑰只存本機設定檔，匯出設定 JSON 時會自動排除金鑰。' },
     { id: 'advanced', name: '進階', settings: [
       S('enginePreferRust', '優先使用 Rust 核心（失敗自動 fallback JS）', 'checkbox', true),

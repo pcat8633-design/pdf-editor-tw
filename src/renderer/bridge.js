@@ -623,8 +623,19 @@
       }
       return saved;
     },
-    printPdf: function (bytes) {
-      return invoke('print_pdf', { base64: bytesToBase64(bytes) });
+    printPdf: function (bytes, opts) {
+      opts = opts || {};
+      return invoke('print_pdf', { base64: bytesToBase64(bytes),
+        printer: opts.printer || null, copies: opts.copies || 1, duplex: opts.duplex || null });
+    },
+    listPrinters: function () { return invoke('list_printers', {}); },
+    webSearch: function (opts) {
+      opts = opts || {};
+      return invoke('web_search', { query: opts.query || '',
+        apiUrl: opts.apiUrl || null, apiKey: opts.apiKey || null });
+    },
+    printHtml: function () {
+      return Promise.reject(new Error('Tauri 版以 PDF 送印（PrintTo 指定印表機）'));
     },
     readFont: function () { return readAsset('NotoSansTC-Regular.otf'); },
     readIcc: function () { return readAsset('sRGB.icc'); },

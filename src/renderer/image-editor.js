@@ -25,14 +25,16 @@
     ['rect', '矩形', '拖曳畫出矩形框標示'],
     ['ellipse', '橢圓', '拖曳畫出橢圓框標示'],
     ['highlight', '螢光標示', '拖曳框出半透明螢光標示範圍'],
-    ['text', '標註文字', '先在右側輸入文字，再點圖片位置放上文字']
+    ['text', '標註文字', '先在右側輸入文字，再點圖片位置放上文字'],
+    ['callout', '標註', '先點目標位置，再拖出文字框（右側選樣式與文字）'],
+    ['image', '圖片調整', '縮放大小、旋轉翻轉、亮度對比、濾鏡']
   ];
 
   var S = {
     built: false, open: false, ann: null, onApply: null,
     origW: 0, origH: 0, tool: 'crop', dirty: false,
     undoStack: [], redoStack: [], session: null,
-    cropRect: null, drag: null, viewScale: 1, fitMode: true,
+    cropRect: null, drag: null, viewScale: 1, fitMode: true, calloutStyle: '紅色', calloutTarget: null,
     els: {}
   };
 
@@ -68,55 +70,65 @@
           '<canvas id="ie-canvas"></canvas><canvas id="ie-preview"></canvas>' +
         '</div></div>' +
         '<div id="ie-panel">' +
-          '<section><h4>裁切</h4>' +
+          '<section data-tools="crop"><h4>裁切</h4>' +
             '<div class="row"><button id="ie-crop-apply" disabled>套用裁切</button>' +
             '<button id="ie-crop-clear" disabled>清除框選</button></div>' +
             '<p class="hint" id="ie-crop-info">用左側「裁切」工具拖曳框選。</p></section>' +
-          '<section><h4>縮放大小</h4>' +
+          '<section data-tools="crop image"><h4>縮放大小</h4>' +
             '<div class="row"><label>寬（像素）</label><input id="ie-rw" type="number" min="1" max="20000"></div>' +
             '<div class="row"><label>高（像素）</label><input id="ie-rh" type="number" min="1" max="20000"></div>' +
             '<div class="row"><label>百分比</label><input id="ie-rpct" type="number" min="1" max="1000" value="100"><span>%</span></div>' +
             '<div class="row"><label>鎖定比例</label><input id="ie-rlock" type="checkbox" checked>' +
             '<button id="ie-resize-apply">套用縮放</button></div></section>' +
-          '<section><h4>背景透明</h4>' +
+          '<section data-tools="bg magic image"><h4>背景透明</h4>' +
             '<div class="row"><label>容差</label><input id="ie-tol" type="range" min="0" max="200" value="32">' +
             '<span id="ie-tol-val">32</span></div>' +
             '<div class="row"><label>去背顏色</label><span id="ie-bg-swatch"></span><span id="ie-bg-hex" class="hint">尚未點選</span></div>' +
             '<div class="row"><label>整體不透明度</label><input id="ie-opacity" type="range" min="0" max="100" value="100">' +
             '<span id="ie-opacity-val">100%</span></div>' +
             '<p class="hint">點選去背／魔術棒在左側工具；不透明度即時預覽，按下方「套用調整」確定（直接按右上「套用」也會包含）。</p></section>' +
-          '<section><h4>畫筆與標示</h4>' +
-            '<div class="row"><label>顏色</label><input id="ie-color" type="color" value="#d32f2f"></div>' +
-            '<div class="row"><label>粗細</label><input id="ie-brush-size" type="range" min="0.5" max="120" step="0.5" value="6">' +
+          '<section data-tools="brush arrow rect ellipse highlight text callout"><h4 id="ie-mark-title">畫筆與標示</h4>' +
+            '<div class="row" data-row="color"><label>顏色</label><input id="ie-color" type="color" value="#d32f2f"></div>' +
+            '<div class="row" data-row="size"><label>粗細</label><input id="ie-brush-size" type="range" min="0.5" max="120" step="0.5" value="6">' +
             '<input id="ie-brush-size-num" type="number" min="0.5" max="300" step="0.5" value="6" title="粗細數值（可自訂，像素）"></div>' +
-            '<div class="row"><label>不透明度</label><input id="ie-brush-opacity" type="range" min="0" max="100" value="100">' +
+            '<div class="row" data-row="opacity"><label>不透明度</label><input id="ie-brush-opacity" type="range" min="0" max="100" value="100">' +
             '<span id="ie-brush-opacity-val">100%</span></div>' +
-            '<div class="row"><label>箭頭形式</label><select id="ie-arrow-style" title="箭頭形式">' +
+            '<div class="row" data-row="arrow"><label>箭頭形式</label><select id="ie-arrow-style" title="箭頭形式">' +
             '<option value="solid">實心箭頭</option><option value="hollow">空心箭頭</option>' +
             '<option value="double">雙向箭頭</option><option value="curved">彎曲箭頭</option>' +
             '<option value="thick">粗箭頭</option><option value="open">線條箭頭</option></select></div>' +
-            '<div class="row"><label>填滿</label><input id="ie-fill-on" type="checkbox" title="圓圈/方框填滿開關">' +
+            '<div class="row" data-row="fill"><label>填滿</label><input id="ie-fill-on" type="checkbox" title="圓圈/方框填滿開關">' +
             '<input id="ie-fill-color" type="color" value="#ffee58" title="填滿色"></div>' +
-            '<div class="row"><label>填滿透明</label><input id="ie-fill-opacity" type="range" min="0" max="100" value="50">' +
+            '<div class="row" data-row="fillop"><label>填滿透明</label><input id="ie-fill-opacity" type="range" min="0" max="100" value="50">' +
             '<input id="ie-fill-opacity-num" type="number" min="0" max="100" value="50" title="填滿不透明度 %（可自訂）"></div>' +
-            '<p class="hint">填滿套用到矩形/橢圓（及空心、粗箭頭內部）；粗細滑桿與數值可互相同步自訂。</p></section>' +
-          '<section><h4>標註文字</h4>' +
+            '<p class="hint" data-row="fillhint">填滿套用到矩形/橢圓（及空心、粗箭頭內部）；粗細滑桿與數值可互相同步自訂。</p></section>' +
+          '<section data-tools="text callout"><h4>標註文字</h4>' +
             '<div class="row"><input id="ie-text" type="text" placeholder="輸入文字後點圖片位置" style="flex:1;min-width:0"></div>' +
-            '<div class="row"><label>字級</label><input id="ie-text-size" type="number" min="8" max="400" value="36"><span>像素</span></div></section>' +
-          '<section><h4>旋轉與翻轉</h4>' +
+            '<div class="row"><label>字型</label><select id="ie-text-font">' +
+            '<option value="\"Microsoft JhengHei\",\"Noto Sans TC\",sans-serif">微軟正黑體</option>' +
+            '<option value="\"DFKai-SB\",\"BiauKai\",serif">標楷體</option>' +
+            '<option value="\"PMingLiU\",\"MingLiU\",serif">新細明體</option>' +
+            '<option value="sans-serif">無襯線</option><option value="serif">襯線</option>' +
+            '<option value="monospace">等寬</option></select></div>' +
+            '<div class="row"><label>字級</label><input id="ie-text-size" type="number" min="8" max="400" value="36"><span>像素</span>' +
+            '<label class="chk"><input id="ie-text-bold" type="checkbox" checked> 粗體</label>' +
+            '<label class="chk"><input id="ie-text-italic" type="checkbox"> 斜體</label></div></section>' +
+          '<section data-tools="callout"><h4>標註樣式</h4><div id="ie-callout-styles" class="callout-style-grid"></div>' +
+            '<p class="hint">點選樣式即用；先點目標、再拖出文字框，文字用上方「標註文字」。</p></section>' +
+          '<section data-tools="crop image"><h4>旋轉與翻轉</h4>' +
             '<div class="row wrap"><button id="ie-rot-left">左轉 90°</button>' +
             '<button id="ie-rot-right">右轉 90°</button></div>' +
             '<div class="row"><label>任意角度</label><input id="ie-angle" type="number" min="-360" max="360" value="15"><span>°</span>' +
             '<button id="ie-rot-apply">旋轉</button></div>' +
             '<div class="row wrap"><button id="ie-flip-h">水平翻轉</button>' +
             '<button id="ie-flip-v">垂直翻轉</button></div></section>' +
-          '<section><h4>調整（即時預覽）</h4>' +
+          '<section data-tools="image"><h4>調整（即時預覽）</h4>' +
             '<div class="row"><label>亮度</label><input id="ie-bright" type="range" min="-100" max="100" value="0"><span id="ie-bright-val">0</span></div>' +
             '<div class="row"><label>對比</label><input id="ie-contrast" type="range" min="-100" max="100" value="0"><span id="ie-contrast-val">0</span></div>' +
             '<div class="row"><label>飽和度</label><input id="ie-sat" type="range" min="-100" max="100" value="0"><span id="ie-sat-val">0</span></div>' +
             '<div class="row wrap"><button id="ie-adjust-apply">套用調整</button>' +
             '<button id="ie-adjust-reset">重設調整</button></div></section>' +
-          '<section><h4>濾鏡</h4>' +
+          '<section data-tools="image"><h4>濾鏡</h4>' +
             '<div class="row wrap"><button id="ie-f-gray">灰階</button>' +
             '<button id="ie-f-invert">反相</button>' +
             '<button id="ie-f-blur">模糊</button>' +
@@ -132,7 +144,7 @@
       'ie-tol', 'ie-tol-val', 'ie-bg-swatch', 'ie-bg-hex', 'ie-opacity', 'ie-opacity-val',
       'ie-color', 'ie-brush-size', 'ie-brush-size-num', 'ie-brush-opacity',
       'ie-arrow-style', 'ie-fill-on', 'ie-fill-color', 'ie-fill-opacity', 'ie-fill-opacity-num',
-      'ie-brush-opacity-val', 'ie-text', 'ie-text-size', 'ie-rot-left', 'ie-rot-right',
+      'ie-brush-opacity-val', 'ie-text', 'ie-text-size', 'ie-text-font', 'ie-text-bold', 'ie-text-italic', 'ie-callout-styles', 'ie-mark-title', 'ie-rot-left', 'ie-rot-right',
       'ie-angle', 'ie-rot-apply', 'ie-flip-h', 'ie-flip-v', 'ie-bright', 'ie-bright-val',
       'ie-contrast', 'ie-contrast-val', 'ie-sat', 'ie-sat-val', 'ie-adjust-apply',
       'ie-adjust-reset', 'ie-f-gray', 'ie-f-invert', 'ie-f-blur', 'ie-f-sharpen', 'ie-hint'];
@@ -366,6 +378,27 @@
     Array.prototype.forEach.call(document.querySelectorAll('.ie-tool'), function (b) {
       b.classList.toggle('active', b.dataset.tool === tool);
     });
+    // #59 右側面板依工具顯示，不全攤開
+    Array.prototype.forEach.call(document.querySelectorAll('#ie-panel section'), function (sec) {
+      var tools = (sec.dataset.tools || '').split(' ');
+      sec.hidden = tools.indexOf(tool) < 0;
+    });
+    var rowMap = {
+      brush: ['color', 'size', 'opacity'],
+      arrow: ['color', 'size', 'opacity', 'arrow', 'fill', 'fillop', 'fillhint'],
+      rect: ['color', 'size', 'opacity', 'fill', 'fillop', 'fillhint'],
+      ellipse: ['color', 'size', 'opacity', 'fill', 'fillop', 'fillhint'],
+      highlight: ['color', 'opacity'],
+      text: ['color', 'opacity'],
+      callout: ['color', 'size', 'opacity']
+    };
+    var rows = rowMap[tool] || [];
+    Array.prototype.forEach.call(document.querySelectorAll('#ie-panel [data-row]'), function (r) {
+      r.hidden = rows.indexOf(r.dataset.row) < 0;
+    });
+    var titles = { brush: '畫筆', arrow: '箭頭', rect: '矩形', ellipse: '橢圓',
+      highlight: '螢光標示', text: '文字顏色', callout: '標註線條' };
+    if (el('ie-mark-title')) el('ie-mark-title').textContent = titles[tool] || '畫筆與標示';
     var found = TOOLS.find(function (t) { return t[0] === tool; });
     if (found) setHint(found[1] + '：' + found[2]);
     canvas().style.cursor =
@@ -604,7 +637,8 @@
     pushUndo();
     var c = ctx();
     var size = Math.max(8, +el('ie-text-size').value || 36);
-    c.font = 'bold ' + size + 'px "Microsoft JhengHei","Noto Sans TC",sans-serif';
+    c.font = (el('ie-text-italic').checked ? 'italic ' : '') +
+      (el('ie-text-bold').checked ? 'bold ' : '') + size + 'px ' + el('ie-text-font').value;
     c.fillStyle = el('ie-color').value;
     c.globalAlpha = +el('ie-brush-opacity').value / 100;
     c.textBaseline = 'top';
@@ -613,6 +647,55 @@
     });
     c.globalAlpha = 1;
     setHint('已放上標註文字');
+  }
+
+  function drawCallout(c, target, box) {
+    var CC = window.CalloutCore;
+    var st = CC ? CC.styleByName(S.calloutStyle) : { color: '#d32f2f' };
+    var col = el('ie-color').value || st.color;
+    c.save();
+    c.strokeStyle = col; c.fillStyle = col;
+    c.lineWidth = lineWidthVal();
+    c.globalAlpha = +el('ie-brush-opacity').value / 100;
+    c.lineCap = 'round'; c.lineJoin = 'round';
+    if (CC) {
+      var lp = CC.leaderPoints(target, box);
+      c.beginPath();
+      lp.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
+      c.stroke();
+      var ang = Math.atan2(lp[0][1] - lp[1][1], lp[0][0] - lp[1][0]);
+      var head = Math.max(12, lineWidthVal() * 3.5);
+      c.beginPath();
+      c.moveTo(target[0], target[1]);
+      c.lineTo(target[0] - head * Math.cos(ang - Math.PI / 6),
+               target[1] - head * Math.sin(ang - Math.PI / 6));
+      c.lineTo(target[0] - head * Math.cos(ang + Math.PI / 6),
+               target[1] - head * Math.sin(ang + Math.PI / 6));
+      c.closePath(); c.fill();
+    }
+    var pts = st.cloud && CC ? CC.cloudPoints(box.x, box.y, box.w, box.h, 9)
+      : [[box.x, box.y], [box.x + box.w, box.y], [box.x + box.w, box.y + box.h], [box.x, box.y + box.h]];
+    c.beginPath();
+    pts.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
+    c.closePath();
+    c.fillStyle = st.fill || '#ffffff';
+    c.globalAlpha = (+el('ie-brush-opacity').value / 100) * (st.fill ? 0.9 : 1);
+    c.fill();
+    c.globalAlpha = +el('ie-brush-opacity').value / 100;
+    c.strokeStyle = col;
+    if (st.dashed) c.setLineDash([8, 6]);
+    c.stroke();
+    c.setLineDash([]);
+    var text = el('ie-text').value.trim() || '標註文字';
+    var size = Math.max(8, +el('ie-text-size').value || 36);
+    c.font = (el('ie-text-italic').checked ? 'italic ' : '') +
+      (el('ie-text-bold').checked ? 'bold ' : '') + size + 'px ' + el('ie-text-font').value;
+    c.fillStyle = st.fill ? '#ffffff' : col;
+    c.textBaseline = 'top';
+    text.split('\n').forEach(function (line, i) {
+      c.fillText(line, box.x + 10, box.y + 8 + i * size * 1.3, Math.max(10, box.w - 20));
+    });
+    c.restore();
   }
 
   /* ---------------- 指標操作 ---------------- */
@@ -668,6 +751,17 @@
       return;
     }
     if (S.tool === 'text') { placeText(p.x, p.y); return; }
+    if (S.tool === 'callout') {
+      if (!S.calloutTarget) {
+        S.calloutTarget = [p.x, p.y];
+        setHint('標註：已點目標，現在拖出文字框');
+        return;
+      }
+      S.drag = { tool: 'callout', x0: p.x, y0: p.y, lastX: p.x, lastY: p.y };
+      finalizeSession();
+      return;
+    }
+    if (S.tool === 'image') return;
     S.drag = { tool: S.tool, x0: p.x, y0: p.y, lastX: p.x, lastY: p.y };
     if (S.tool === 'brush') {
       finalizeSession();
@@ -701,6 +795,11 @@
       };
       drawCropPreview();
       updateCropUi();
+    } else if (d.tool === 'callout') {
+      clearPreview();
+      drawCallout(el('ie-preview').getContext('2d'), S.calloutTarget, {
+        x: Math.min(d.x0, p.x), y: Math.min(d.y0, p.y),
+        w: Math.abs(p.x - d.x0), h: Math.abs(p.y - d.y0) });
     } else {
       clearPreview();
       drawShape(el('ie-preview').getContext('2d'), d.tool, d.x0, d.y0, p.x, p.y);
@@ -712,7 +811,17 @@
     var d = S.drag;
     S.drag = null;
     var p = imagePos(e);
-    if (['arrow', 'rect', 'ellipse', 'highlight'].indexOf(d.tool) >= 0) {
+    if (d.tool === 'callout') {
+      clearPreview();
+      var box = { x: Math.min(d.x0, p.x), y: Math.min(d.y0, p.y),
+        w: Math.abs(p.x - d.x0), h: Math.abs(p.y - d.y0) };
+      if (box.w > 30 && box.h > 20) {
+        pushUndo();
+        drawCallout(ctx(), S.calloutTarget, box);
+        setHint('已畫入標註（' + S.calloutStyle + '）');
+      } else setHint('文字框太小，請拖大一點');
+      S.calloutTarget = null;
+    } else if (['arrow', 'rect', 'ellipse', 'highlight'].indexOf(d.tool) >= 0) {
       clearPreview();
       if (Math.abs(p.x - d.x0) > 2 || Math.abs(p.y - d.y0) > 2) {
         pushUndo();
@@ -777,6 +886,24 @@
 
   /* ---------------- 事件綁定 ---------------- */
   function bindEvents() {
+    if (window.CalloutCore && el('ie-callout-styles')) {
+      el('ie-callout-styles').innerHTML = window.CalloutCore.STYLES.map(function (st) {
+        return '<button type="button" class="callout-style-btn" data-style="' + st.name + '">' +
+          '<span class="cs-box' + (st.cloud ? ' cs-cloud' : '') + (st.dashed ? ' cs-dashed' : '') +
+          '" style="border-color:' + st.color + ';background:' + (st.fill || '#fff') +
+          ';color:' + (st.fill ? '#fff' : st.color) + '">T</span>' +
+          '<span class="cs-name">' + st.name + '</span></button>';
+      }).join('');
+      Array.prototype.forEach.call(el('ie-callout-styles').querySelectorAll('.callout-style-btn'),
+        function (btn) {
+          btn.addEventListener('click', function () {
+            S.calloutStyle = btn.dataset.style;
+            var st = window.CalloutCore.styleByName(S.calloutStyle);
+            el('ie-color').value = st.color;
+            setHint('標註樣式：' + st.name + '，先點目標、再拖出文字框');
+          });
+        });
+    }
     Array.prototype.forEach.call(document.querySelectorAll('.ie-tool'), function (b) {
       b.addEventListener('click', function () { setTool(b.dataset.tool); });
     });

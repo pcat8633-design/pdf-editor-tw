@@ -141,6 +141,41 @@
     if (applyFromPrefs() || tries > 40) clearInterval(timer);
   }, 150);
 
+
+  /* ribbon 溢出「更多」按鈕：面板比視窗寬時出現，點擊橫捲，所有功能可達 */
+  var moreBtn = document.createElement('button');
+  moreBtn.id = 'ribbon-more';
+  moreBtn.type = 'button';
+  moreBtn.title = '更多功能（向右捲動功能區）';
+  moreBtn.textContent = '›';
+  moreBtn.hidden = true;
+  var ribbon = document.querySelector('#ribbon');
+  if (ribbon) ribbon.appendChild(moreBtn);
+  function activePanel() { return document.querySelector('.panel.active'); }
+  function syncMore() {
+    var p = activePanel();
+    if (!p) { moreBtn.hidden = true; return; }
+    var overflow = p.scrollWidth > p.clientWidth + 4;
+    var atEnd = p.scrollLeft + p.clientWidth >= p.scrollWidth - 4;
+    moreBtn.hidden = !overflow || atEnd;
+    moreBtn.textContent = '›';
+  }
+  moreBtn.addEventListener('click', function () {
+    var p = activePanel();
+    if (p) p.scrollBy({ left: Math.max(240, p.clientWidth * 0.6), behavior: 'smooth' });
+    setTimeout(syncMore, 350);
+  });
+  document.addEventListener('click', function (e) {
+    if (e.target.closest && e.target.closest('#tabs .tab')) setTimeout(syncMore, 60);
+  });
+  document.querySelectorAll('.panel').forEach(function (p) {
+    p.addEventListener('scroll', syncMore);
+  });
+  window.addEventListener('resize', syncMore);
+  setInterval(syncMore, 800);
+  syncMore();
+  window.RibbonOverflow = { sync: syncMore };
+
   window.RibbonDisplay = {
     apply: apply,
     applyFromPrefs: applyFromPrefs,

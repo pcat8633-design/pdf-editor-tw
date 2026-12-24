@@ -16,6 +16,7 @@ let sources = [], pages = [], current = 0, formValues = {}, metadata = { title: 
 let extras = freshExtras();
 let undoStack = [], redoStack = [];
 let scale = 1.2, tool = 'select', selectedId = null, multiSel = new Set();
+let calloutStyleName = '紅色'; // #60 標註樣式庫目前選取
 let fontBytes = null, pendingPlace = null, curViewport = null, curDims = null, renderToken = 0, uid = 1;
 let store = { stamps: [], recent: [], prefs: { author: '', dark: false }, dict: [] };
 let viewMode = 'single'; // single | two | split
@@ -141,6 +142,7 @@ function saveDocState() {
 }
 async function switchDoc(i) {
   if (i === activeDoc) return;
+  if (window.ScrollView) window.ScrollView.exit();
   saveDocState();
   activeDoc = i;
   const d = docs[i];
@@ -155,6 +157,50 @@ async function switchDoc(i) {
   if (fitMode) refitIfFitMode(); // 換文件後維持符合寬度/頁面，避免舊倍率裁切
   status('已切換到 ' + d.name);
 }
+/* #61 關閉文件：最後一份關閉回初始畫面（歡迎+最近文件），狀態全清理 */
+function showWelcome() {
+  if (window.ScrollView) window.ScrollView.exit();
+  const sv = document.getElementById('scroll-view');
+  if (sv) sv.remove();
+  setViewMode('single');
+  $('#welcome').hidden = false;
+  $('#viewer').hidden = true;
+  $('#docname').textContent = '';
+  $('#page-input').value = 1;
+  $('#page-total').textContent = '0';
+  if (typeof renderRecent === 'function') renderRecent();
+  status('已關閉文件');
+}
+async function closeDoc(i) {
+  if (i == null) i = activeDoc;
+  if (i < 0 || !docs[i]) { showWelcome(); return false; }
+  const name = docs[i].name;
+  const ok = await showModal('關閉文件', '<p>確定關閉「' + esc(name) + '」？未另存的修改會遺失。</p>');
+  if (!ok) return false;
+  const wasActive = i === activeDoc;
+  docs.splice(i, 1);
+  if (!docs.length) {
+    activeDoc = -1; sources = []; pages = []; current = 0;
+    undoStack = []; redoStack = []; extras = freshExtras(); formValues = {}; metadata = {};
+    selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1;
+    docDirty = false; draftAnn = null; drag = null;
+    renderDocTabs(); buildThumbs(); buildFormPanel(); buildAnnotList();
+    renderOutline(); updateProps();
+    $('#attach-list').innerHTML = '<p class="hint">尚無附件</p>';
+    $('#layer-list').innerHTML = '<p class="hint">此文件沒有圖層</p>';
+    showWelcome();
+    return true;
+  }
+  if (wasActive) {
+    activeDoc = -1;
+    await switchDoc(Math.min(i, docs.length - 1));
+  } else {
+    if (i < activeDoc) activeDoc--;
+    renderDocTabs();
+  }
+  status('已關閉「' + name + '」');
+  return true;
+}
 function renderDocTabs() {
   const box = $('#doctabs');
   box.innerHTML = '';
@@ -168,21 +214,7 @@ function renderDocTabs() {
     x.className = 'x'; x.textContent = '✕'; x.title = '關閉分頁';
     x.addEventListener('click', async (e) => {
       e.stopPropagation();
-      const ok = await showModal('關閉分頁', '<p>確定關閉「' + esc(d.name) + '」？未另存的修改會遺失。</p>');
-      if (!ok) return;
-      docs.splice(i, 1);
-      if (!docs.length) {
-        activeDoc = -1; sources = []; pages = []; current = 0;
-        undoStack = []; redoStack = []; extras = freshExtras(); formValues = {}; metadata = {};
-        selectedId = null; multiSel.clear(); docDirty = false;
-        $('#welcome').hidden = false; $('#viewer').hidden = true; $('#docname').textContent = '';
-        renderDocTabs(); buildThumbs(); buildFormPanel(); buildAnnotList(); renderOutline(); updateProps();
-        $('#attach-list').innerHTML = '<p class="hint">尚無附件</p>';
-        $('#layer-list').innerHTML = '<p class="hint">此文件沒有圖層</p>';
-        return;
-      }
-      activeDoc = -1;
-      switchDoc(Math.min(i, docs.length - 1));
+      await closeDoc(i);
     });
     div.appendChild(span); div.appendChild(x);
     div.addEventListener('click', () => switchDoc(i));
@@ -270,9 +302,9 @@ async function openDocument(name, bytes, path, newTab) {
     // #9 偏好接線：預設檢視模式 + 預設縮放（0=符合寬度）
     const prefs = store.prefs || {};
     if (prefs.defaultView === 'two' && pages.length > 1 && viewMode !== 'two') {
-      viewMode = 'two'; syncViewButtons();
+      setViewMode('two');
     } else if (prefs.defaultView === 'single' && viewMode !== 'single') {
-      viewMode = 'single'; syncViewButtons();
+      setViewMode('single');
     }
     if (prefs.defaultZoom > 0) setScale(Math.max(0.1, prefs.defaultZoom / 100));
     else {
@@ -692,7 +724,9 @@ function bindAltOverlay() {
     }
     const { px, py } = pos(e);
     const o = opts();
-    if (drag.kind === 'move') {
+    if (drag.kind === 'callout-leader') {
+      drag.ann.points[0] = [px, py]; drag.moved = true; drawOverlay();
+    } else if (drag.kind === 'move') {
       const dx = px - drag.last[0], dy = py - drag.last[1];
       if (dx || dy) {
         translateAnn(drag.ann, dx, dy);
@@ -901,6 +935,7 @@ function drawGuides(ctx) {
   ctx.restore();
 }
 function snapToGuides(a) {
+  if (store.prefs.snapGuides === false) return;
   if (!guides.v.length && !guides.h.length) return;
   const b = annBBox(a), tol = 6 / Math.max(scale, 0.2);
   guides.v.forEach(x => { [b.x, b.x + b.w / 2, b.x + b.w].forEach(edge => {
@@ -976,7 +1011,7 @@ function drawAnn(ctx, a) {
     ctx.save();
     ctx.translate(v[0], v[1]); ctx.rotate(rotRad);
     ctx.fillStyle = color; ctx.textBaseline = 'top';
-    ctx.font = (rich.bold ? 'bold ' : '') + (size * scale) + 'px "Microsoft JhengHei","Noto Sans TC",sans-serif';
+    ctx.font = (rich.italic ? 'italic ' : '') + (rich.bold ? 'bold ' : '') + (size * scale) + 'px ' + (rich.fontFamily || '"Microsoft JhengHei","Noto Sans TC",sans-serif');
     const lines = maxW ? wrapCanvas(ctx, text, maxW * scale) : String(text || '').split('\n');
     if (rich.bg && maxW) { ctx.fillStyle = rich.bg; ctx.fillRect(-3, -3, maxW * scale + 6, lines.length * size * (rich.lineSpacing || 1.35) * scale + 6); ctx.fillStyle = color; }
     lines.forEach((ln, i) => {
@@ -1161,12 +1196,32 @@ function drawAnn(ctx, a) {
       ctx.strokeStyle = '#d9b310'; ctx.lineWidth = 1; poly(rectPts(), false);
       textAt(a.text, a.x + 6, a.y + a.h - 4, a.size || 12, '#333', a.w - 12);
       break;
-    case 'callout':
-      if (a.points && a.points[0]) lineSeg(a.points[0], [a.x, a.y + a.h / 2]);
-      ctx.fillStyle = '#fff'; poly(rectPts(), true, 1);
-      ctx.strokeStyle = a.color || '#d32f2f'; poly(rectPts(), false);
-      textAt(a.text, a.x + 6, a.y + a.h - 4, a.size || 12, a.color || '#000', a.w - 12);
+    case 'callout': {
+      const st = window.CalloutCore ? window.CalloutCore.styleByName(a.styleName) : null;
+      const col = a.color || (st && st.color) || '#d32f2f';
+      ctx.strokeStyle = col; ctx.fillStyle = col;
+      if (a.points && a.points[0] && window.CalloutCore) {
+        const lp = window.CalloutCore.leaderPoints(a.points[0], a);
+        for (let i = 1; i < lp.length; i++) lineSeg(lp[i - 1], lp[i]);
+        const ang = Math.atan2(lp[0][1] - lp[1][1], lp[0][0] - lp[1][0]);
+        arrowHead(lp[0], ang, 'solid');
+      } else if (a.points && a.points[0]) lineSeg(a.points[0], [a.x, a.y + a.h / 2]);
+      const fill = a.fill !== undefined ? a.fill : (st && st.fill);
+      const cloud = a.cloud !== undefined ? a.cloud : (st && st.cloud);
+      const dashed = a.dashed !== undefined ? a.dashed : (st && st.dashed);
+      const borderPts = cloud && window.CalloutCore
+        ? window.CalloutCore.cloudPoints(a.x, a.y, a.w, a.h, 7) : rectPts();
+      ctx.fillStyle = fill || '#ffffff';
+      poly(borderPts, true, fill ? 0.85 : 1);
+      ctx.strokeStyle = col;
+      if (dashed) ctx.setLineDash([6, 4]);
+      poly(borderPts, false);
+      ctx.setLineDash([]);
+      textAt(a.text, a.x + 8, a.y + a.h - 6, a.size || 12,
+        a.textColor || (fill ? '#ffffff' : col), a.w - 16,
+        { bold: a.bold, italic: a.italic, fontFamily: a.fontFamily });
       break;
+    }
     case 'stamp': {
       if (a.dataUrl) { drawImageAnn(ctx, a, rotRad); break; }
       ctx.lineWidth = 2.5 * scale; poly(rectPts(), false);
@@ -1684,7 +1739,7 @@ function buildFormPanel() {
 
 /* ---------- 註解清單 ---------- */
 const ANN_LABEL = { text: '文字框', typewriter: '打字機', cover: '覆蓋改字', highlight: '螢光筆（拖曳選字標記）', underline: '底線（拖曳選字標記）', strikethrough: '刪除線（拖曳選字標記）',
-  underline: '底線', strikethrough: '刪除線', note: '便利貼', callout: '引出線', stamp: '圖章',
+  underline: '底線', strikethrough: '刪除線', note: '便利貼', callout: '標註', stamp: '圖章',
   rect: '矩形', ellipse: '橢圓', line: '直線', arrow: '箭頭', polygon: '多邊形', polyline: '折線',
   cloud: '雲朵', freehand: '手繪', image: '圖片', signature: '簽名', link: '連結', formfield: '表單欄位',
   placeholder: '簽名提示框', measure: '測量', redact: '遮蔽標記', attachment: '附件註解', barcode: '條碼/QR', proof: '校對標記', freehighlight: '自由螢光' };
@@ -1775,6 +1830,21 @@ function updateProps() {
             ((a.arrowStyle || 'open') === v ? ' selected' : '') + '>' + t + '</option>').join('') +
         '</select></div>'
       : '') +
+    (a.type === 'callout'
+      ? '<div class="row"><label>標註樣式</label><select id="prop-callout-style">' +
+        window.CalloutCore.STYLES.map(st => '<option value="' + st.name + '"' +
+          ((a.styleName || '紅色') === st.name ? ' selected' : '') + '>' + st.name + '</option>').join('') +
+        '</select></div>' +
+        '<div class="row"><label>字型</label><select id="prop-font">' +
+        [['"Microsoft JhengHei","Noto Sans TC",sans-serif', '微軟正黑體'],
+         ['"DFKai-SB","BiauKai",serif', '標楷體'],
+         ['"PMingLiU","MingLiU",serif', '新細明體'],
+         ['sans-serif', '無襯線'], ['serif', '襯線'], ['monospace', '等寬']]
+          .map(([v, t]) => '<option value="' + escapeAttr(v) + '"' +
+            ((a.fontFamily || '') === v ? ' selected' : '') + '>' + t + '</option>').join('') +
+        '</select></div>' +
+        '<div class="row"><label>斜體</label><input id="prop-italic" type="checkbox" ' + (a.italic ? 'checked' : '') + '></div>'
+      : '') +
     '<div class="row"><label>字級</label><input id="prop-size" type="number" min="6" max="96" value="' + (a.size || a.fontSize || 14) + '"></div>' +
     '<div class="row"><label>粗體</label><input id="prop-bold" type="checkbox" ' + (a.bold ? 'checked' : '') + '></div>' +
     '<div class="row"><label>對齊</label><select id="prop-align">' +
@@ -1783,6 +1853,20 @@ function updateProps() {
     '<div class="row"><label>行距</label><input id="prop-ls" type="number" step="0.1" min="1" max="3" value="' + (a.lineSpacing || 1.35) + '"></div>' +
     '<div class="row"><label>背景色</label><input id="prop-bg" type="color" value="' + (a.bg || '#fff59d') + '"><button id="prop-bg-clear">無背景</button></div>' +
     '<div class="row"><button id="prop-apply" class="primary">套用屬性</button><button id="prop-delete">刪除</button></div>';
+  if ($('#prop-callout-style')) {
+    $('#prop-callout-style').addEventListener('change', e => {
+      const st = window.CalloutCore.styleByName(e.target.value);
+      pushHistory();
+      a.styleName = st.name; a.color = st.color; a.fill = st.fill;
+      a.cloud = st.cloud; a.dashed = st.dashed;
+      drawOverlay(); updateProps();
+      status('標註樣式已套用：' + st.name);
+    });
+    $('#prop-font').addEventListener('change', e => { a.fontFamily = e.target.value; drawOverlay(); });
+    $('#prop-italic').addEventListener('change', e => { a.italic = e.target.checked; drawOverlay(); });
+    $('#prop-text').addEventListener('input', e => { a.text = e.target.value; drawOverlay(); });
+    $('#prop-color').addEventListener('input', e => { a.color = e.target.value; drawOverlay(); });
+  }
   $('#prop-apply').addEventListener('click', () => {
     pushHistory();
     if ($('#prop-text')) a.text = $('#prop-text').value;
@@ -1938,7 +2022,7 @@ function overlayPos(e) {
 function addAnn(ann, pageIdx) {
   pushHistory();
   ann.id = uid++;
-  if (ann.author == null && store.prefs.author) ann.author = store.prefs.author;
+  if (ann.author == null && (store.prefs.annotAuthor || store.prefs.author)) ann.author = store.prefs.annotAuthor || store.prefs.author;
   const pg = pageIdx == null ? curPage() : pages[pageIdx];
   pg.anns.push(ann);
   selectedId = ann.id;
@@ -2346,7 +2430,13 @@ function bindOverlay() {
         }
         multiSel.clear();
         selectedId = hit ? hit.id : null;
-        if (hit) { pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false }; }
+        // #60 引線目標點可拖：點在 callout 箭頭端附近時拖引線
+        const leaderAnn = curPage().anns.find(a => a.type === 'callout' && a.points && a.points[0] &&
+          Math.hypot(a.points[0][0] - px, a.points[0][1] - py) < 12 / Math.max(scale, 0.5));
+        if (leaderAnn) {
+          selectedId = leaderAnn.id; pushHistory();
+          drag = { kind: 'callout-leader', ann: leaderAnn, moved: false };
+        } else if (hit) { pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false }; }
         else if (tool === 'select') startTextDrag(px, py, 'select', clickCount);
         drawOverlay(); updateProps();
         break;
@@ -2386,7 +2476,7 @@ function bindOverlay() {
       }
       case 'callout':
         drag = { kind: 'callout-target', target: [px, py] };
-        status('引出線：先點了目標位置，現在拖曳畫出註解框');
+        status('標註（' + calloutStyleName + '）：先點了目標位置，現在拖曳畫出文字框');
         break;
       case 'stamp': {
         const st = stampText();
@@ -2452,7 +2542,9 @@ function bindOverlay() {
     if (textDrag) { updateTextDrag(px, py); return; }
     if (!drag) return;
     const o = opts();
-    if (drag.kind === 'move') {
+    if (drag.kind === 'callout-leader') {
+      drag.ann.points[0] = [px, py]; drag.moved = true; drawOverlay();
+    } else if (drag.kind === 'move') {
       const dx = px - drag.last[0], dy = py - drag.last[1];
       if (dx || dy) {
         const targets = multiSel.size && multiSel.has(drag.ann.id)
@@ -2476,7 +2568,10 @@ function bindOverlay() {
       drawOverlay();
     } else if (drag.kind === 'callout-target') {
       const r = rectFromDrag(drag.target, [px, py]);
-      draftAnn = { type: 'callout', points: [drag.target], ...r, text: '', color: o.color, lineWidth: o.lineWidth };
+      const cst = window.CalloutCore.styleByName(calloutStyleName);
+      draftAnn = { type: 'callout', points: [drag.target], ...r, text: '標註文字',
+        color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+        styleName: cst.name, lineWidth: o.lineWidth, size: 12 };
       drawOverlay();
     } else if (drag.kind === 'line') {
       draftAnn = { type: tool, points: [drag.start, [px, py]], color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle, fill: o.fill, fillOpacity: o.fillOpacity };
@@ -2507,9 +2602,9 @@ function bindOverlay() {
     if (!drag) return;
     const d = drag; drag = null;
     const o = opts();
-    if (d.kind === 'move') {
+    if (d.kind === 'move' || d.kind === 'callout-leader') {
       if (!d.moved) undoStack.pop();
-      else snapToGuides(d.ann);
+      else if (d.kind === 'move') snapToGuides(d.ann);
       drawOverlay();
       return;
     }
@@ -2517,7 +2612,7 @@ function bindOverlay() {
     if (!ann) { drawOverlay(); return; }
     if (d.kind === 'callout-target') {
       if (ann.w < 30 || ann.h < 20) { drawOverlay(); status('註解框太小，請拖大一點'); return; }
-      const text = await textModal('引出線註解', '輸入註解文字');
+      const text = await textModal('標註文字', '輸入標註文字');
       if (!text) { drawOverlay(); return; }
       ann.text = text; ann.size = 12;
       addAnn(ann);
@@ -2801,6 +2896,7 @@ function paneAvail() {
 function fitWidth() {
   if (!pages.length) return;
   if (document.querySelector('#scroll-view') && window.ScrollView) {
+    fitMode = 'width'; // 連續模式也要記住，窗格/視窗變化時 ResizeObserver 才會重算（#11）
     const wrap = $('#viewer-wrap');
     const vs = pageViewSize(curPage());
     window.ScrollView.setScale((wrap.clientWidth - 44) / vs.w);
@@ -2834,6 +2930,7 @@ function secondViewSize() {
 function fitPage() {
   if (!pages.length) return;
   if (document.querySelector('#scroll-view') && window.ScrollView) {
+    fitMode = 'page';
     const wrap = $('#viewer-wrap');
     const vs = pageViewSize(curPage());
     window.ScrollView.setScale(Math.min((wrap.clientWidth - 44) / vs.w, (wrap.clientHeight - 44) / vs.h));
@@ -3045,7 +3142,7 @@ function restoreView(page, storedScale) {
 const TOOL_LABEL = { select: '選取工具', editannot: '編輯註解工具（點選註解編輯）', hand: '手形（拖曳平移）', zoomtool: '縮放（框選放大，Alt 縮小）', editobjects: '編輯所有內容物件（點頁面物件選取）', editimage: '編輯既有圖片（點頁面圖片開啟圖片編輯器）', textsel: '選取文字（拖曳流動選取，雙擊選詞）', edittext: '編輯文字（點文字區塊原地編輯）',
   typewriter: '打字機', text: '文字框', cover: '覆蓋改字（拖曳框選）', highlight: '螢光筆（拖曳選字標記）', underline: '底線（拖曳選字標記）', strikethrough: '刪除線（拖曳選字標記）', freehand: '手繪',
   rect: '矩形', ellipse: '橢圓', line: '直線', arrow: '箭頭', polygon: '多邊形（逐點點擊，雙擊完成）',
-  polyline: '折線（逐點點擊，雙擊完成）', cloud: '雲朵（拖曳框選）', note: '便利貼', callout: '引出線（先點目標再拖框）',
+  polyline: '折線（逐點點擊，雙擊完成）', cloud: '雲朵（拖曳框選）', note: '便利貼', callout: '標註（先點目標再拖出文字框）',
   stamp: '蓋章', placeholder: '簽名提示框', attachann: '附件註解', link: '連結（拖曳框選）', redact: '標記遮蔽（拖曳框選）',
   snapshot: '快照（拖曳框選）', crop: '裁切（拖曳框選）', measureDist: '測量距離（點兩點，雙擊完成）',
   measurePerim: '測量周長（逐點點擊）', measureArea: '測量面積（逐點點擊）',
@@ -3176,75 +3273,233 @@ function parsePageRange(text, total) {
   });
   return out;
 }
-/* 一站式列印對話框（依手冊第 12 章欄位）：印表機/份數/逐份、頁面範圍/子集/反向、
-   放置與縮放（符合/實際/自訂%/多頁合一/小冊子）、紙張/方向/灰階。
-   產生列印用 PDF 後交系統列印對話框選印表機。 */
+/* 列印對話框（#58 重新設計）：左設定（印表機/份數/雙面/範圍/縮放/進階）
+   右即時預覽（紙張 mm/縮放%/頁碼導覽）。在本程式內選印表機直接送印，
+   不跳外部 PDF 程式。邏輯在 print-core.js。 */
 async function printDoc() {
   if (!pages.length) { status('請先開啟 PDF'); return; }
-  const ok = await showModal('列印',
-    '<h4>印表機</h4>' +
-    '<div class="row"><label>份數</label><input id="pr-copies" type="number" value="1" min="1" max="99">' +
-    '<label><input id="pr-collate" type="checkbox" checked> 逐份列印</label></div>' +
-    '<h4>頁面範圍</h4>' +
-    '<div class="row"><label><input type="radio" name="pr-range" value="all" checked> 全部（' + pages.length + ' 頁）</label>' +
-    '<label><input type="radio" name="pr-range" value="current"> 目前頁（第 ' + (current + 1) + ' 頁）</label>' +
-    '<label><input type="radio" name="pr-range" value="custom"> 自訂</label>' +
-    '<input id="pr-custom" type="text" placeholder="如 1-3,5,8-10"></div>' +
-    '<div class="row"><label>子集</label><select id="pr-subset"><option value="all">全部</option>' +
+  let printers = [];
+  try { printers = await window.api.listPrinters(); } catch (e) { printers = []; }
+  const printerOpts = printers.length
+    ? printers.map(p => '<option value="' + escapeAttr(p.name) + '"' +
+        (p.isDefault ? ' selected' : '') + '>' + esc(p.displayName || p.name) +
+        (p.isDefault ? '（預設）' : '') + '</option>').join('')
+    : '<option value="">（找不到印表機，將用系統預設）</option>';
+  const body =
+    '<div class="print-layout"><div class="print-settings">' +
+    '<fieldset><legend>印表機</legend>' +
+    '<div class="row"><label>名稱</label><select id="pr-printer">' + printerOpts + '</select></div>' +
+    '<div class="row"><label>份數</label><input id="pr-copies" type="number" value="' + (store.prefs.printCopies || 1) + '" min="1" max="99">' +
+    '<label class="chk"><input id="pr-collate" type="checkbox" checked> 逐份列印</label></div>' +
+    '<div class="row"><label>雙面列印</label><select id="pr-duplex">' +
+    '<option value="none">單面</option><option value="long">雙面（長邊）</option>' +
+    '<option value="short">雙面（短邊）</option></select></div></fieldset>' +
+    '<fieldset><legend>頁面範圍</legend>' +
+    '<div class="row seg" id="pr-range-seg">' +
+    '<button type="button" data-v="all" class="on">全部</button>' +
+    '<button type="button" data-v="current">當前：' + (current + 1) + '</button>' +
+    '<button type="button" data-v="custom">自定義</button></div>' +
+    '<div class="row"><label>自定義</label><input id="pr-custom" type="text" placeholder="如 1-3,5,8-"></div>' +
+    '<div class="row"><label>子集合</label><select id="pr-subset"><option value="all">全部</option>' +
     '<option value="odd">奇數頁</option><option value="even">偶數頁</option></select>' +
-    '<label><input id="pr-reverse" type="checkbox"> 反向列印</label></div>' +
-    '<h4>頁面放置與縮放</h4>' +
-    '<div class="row"><label>類型</label><select id="pr-type">' +
-    '<option value="fit">符合紙張</option><option value="actual">實際大小</option>' +
-    '<option value="custom">自訂縮放</option><option value="nup2">多頁合一 2 合 1</option>' +
-    '<option value="nup4">多頁合一 4 合 1</option><option value="booklet">小冊子</option></select>' +
-    '<label>縮放 %</label><input id="pr-zoom" type="number" value="100" min="10" max="400"></div>' +
-    '<h4>紙張與進階</h4>' +
-    '<div class="row"><label>紙張</label><select id="pr-paper"><option value="a4">A4</option>' +
-    '<option value="a3">A3</option><option value="letter">Letter</option><option value="legal">Legal</option></select>' +
-    '<label>方向</label><select id="pr-orient"><option value="portrait">直向</option>' +
-    '<option value="landscape">橫向</option></select>' +
-    '<label><input id="pr-gray" type="checkbox"> 灰階列印</label></div>' +
-    '<p class="hint">按「列印」後會產生列印用 PDF 並開啟系統列印視窗，在那裡選印表機與雙面設定。</p>',
-    '列印');
+    '<label class="chk"><input id="pr-reverse" type="checkbox"> 反向順序</label></div>' +
+    '<p class="hint" id="pr-range-info"></p></fieldset>' +
+    '<fieldset><legend>頁面排布與縮放</legend>' +
+    '<div class="row"><label>縮放類型</label><select id="pr-type">' +
+    '<option value="fit">符合印表機邊界</option><option value="none">無（實際大小）</option>' +
+    '<option value="shrink">拉遠（只縮小）</option><option value="custom">自定義</option>' +
+    '<option value="tile">分塊（大圖切多張）</option><option value="nup">每張多頁</option>' +
+    '<option value="booklet">小冊子</option></select></div>' +
+    '<div class="row"><label>頁面縮放 %</label><input id="pr-zoom" type="number" value="100" min="10" max="400">' +
+    '<label>多頁</label><select id="pr-nup"><option value="2x1">2 合 1</option>' +
+    '<option value="2x2" selected>4 合 1</option><option value="3x3">9 合 1</option></select></div>' +
+    '<div class="row"><label>紙張</label><select id="pr-paper">' +
+    '<option value="a4">A4</option><option value="a3">A3</option><option value="a5">A5</option>' +
+    '<option value="letter">Letter</option><option value="legal">Legal</option></select>' +
+    '<label>方向</label><select id="pr-orient"><option value="auto">自動</option>' +
+    '<option value="portrait">直向</option><option value="landscape">橫向</option></select></div>' +
+    '<label class="chk"><input id="pr-autorotate" type="checkbox" checked> 自動旋轉</label>' +
+    '<label class="chk"><input id="pr-center" type="checkbox" checked> 頁面自動置中</label>' +
+    '<label class="chk"><input id="pr-nomargin" type="checkbox"> 忽略印表機邊距</label></fieldset>' +
+    '<fieldset><legend>進階列印選項</legend>' +
+    '<div class="row"><label>列印</label><select id="pr-content">' +
+    '<option value="all">所有內容</option><option value="doc">文件（不含註解）</option></select></div>' +
+    '<label class="chk"><input id="pr-asimage" type="checkbox" checked> 列印為圖像</label>' +
+    '<label class="chk"><input id="pr-gray" type="checkbox"' + (store.prefs.printGrayscale ? ' checked' : '') + '> 灰階列印</label></fieldset>' +
+    '</div><div class="print-preview">' +
+    '<div class="pr-paper-label" id="pr-paper-label"></div>' +
+    '<div class="pr-sheet" id="pr-sheet"><canvas id="pr-canvas"></canvas></div>' +
+    '<div class="pr-nav"><button type="button" id="pr-prev">‹</button>' +
+    '<span id="pr-nav-label"></span><button type="button" id="pr-next">›</button>' +
+    '<span id="pr-scale-label"></span></div>' +
+    '</div></div>';
+  const modal = $('#modal');
+  modal.classList.add('modal-wide');
+  const okPromise = showModal('列印', body, '列印');
+  let rangeKind = 'all', sheetIdx = 0, plan = null;
+  const pageSizes = pages.map(pg => { const vs = pageViewSize(pg); return { w: vs.w, h: vs.h }; });
+  function readOpts() {
+    const nup = ($('#pr-nup').value || '2x2').split('x').map(Number);
+    return {
+      total: pages.length, current, rangeKind,
+      custom: $('#pr-custom').value, subset: $('#pr-subset').value,
+      reverse: $('#pr-reverse').checked,
+      copies: Math.max(1, Math.min(99, parseInt($('#pr-copies').value, 10) || 1)),
+      collate: $('#pr-collate').checked,
+      scaleType: $('#pr-type').value,
+      zoom: parseFloat($('#pr-zoom').value) || 100,
+      nupCols: nup[0], nupRows: nup[1],
+      paper: $('#pr-paper').value, orient: $('#pr-orient').value,
+      autoRotate: $('#pr-autorotate').checked,
+      center: $('#pr-center').checked,
+      ignoreMargins: $('#pr-nomargin').checked
+    };
+  }
+  async function refreshPreview() {
+    const opts = readOpts();
+    plan = window.PrintCore.printPlan(opts, pageSizes);
+    sheetIdx = Math.max(0, Math.min(sheetIdx, plan.sheets.length - 1));
+    $('#pr-range-info').textContent = '共 ' + pages.length + ' 頁中已選取 ' +
+      plan.indices.length + ' 頁，列印 ' + plan.sheets.length + ' 張紙';
+    $('#pr-paper-label').textContent = '紙張：' + plan.sheet.name +
+      ' (' + plan.sheet.mm[0] + ' x ' + plan.sheet.mm[1] + ' mm)';
+    $('#pr-scale-label').textContent = '縮放：' + plan.scalePercent + '%';
+    const sheet = plan.sheets[sheetIdx];
+    $('#pr-nav-label').textContent = sheet
+      ? '紙張 ' + (sheetIdx + 1) + ' / ' + plan.sheets.length +
+        '（頁 ' + sheet.pages.filter(i => i >= 0).map(i => i + 1).join(',') + '）'
+      : '沒有頁面';
+    const canvas = $('#pr-canvas');
+    if (!canvas || !sheet) return;
+    const W = 420, H = Math.round(W * plan.sheet.h / plan.sheet.w);
+    canvas.width = W; canvas.height = H;
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = '#999'; ctx.setLineDash([4, 3]);
+    ctx.strokeRect(18, 18, W - 36, H - 36); ctx.setLineDash([]);
+    const k = W / plan.sheet.w;
+    for (let ci = 0; ci < sheet.pages.length; ci++) {
+      const idx = sheet.pages[ci];
+      if (idx < 0) continue;
+      const pg = pages[idx];
+      const ps = pageSizes[idx];
+      const cellW = plan.sheet.w / plan.cols, cellH = plan.sheet.h / plan.rows;
+      const sc = window.PrintCore.scaleFor(opts, ps.w, ps.h, cellW, cellH);
+      const dw = ps.w * sc * k, dh = ps.h * sc * k;
+      const col = ci % plan.cols, row = Math.floor(ci / plan.cols);
+      let dx = col * cellW * k + (opts.center ? (cellW * k - dw) / 2 : 18);
+      let dy = row * cellH * k + (opts.center ? (cellH * k - dh) / 2 : 18);
+      if (sheet.tile) {
+        dx = 18 - (sheet.tile.index % sheet.tile.cols) * (cellW * k - 36);
+        dy = 18 - Math.floor(sheet.tile.index / sheet.tile.cols) * (cellH * k - 36);
+      }
+      try {
+        const { canvas: pc } = await renderPageToCanvas(pg, Math.max(0.3, dw / ps.w));
+        ctx.save();
+        ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
+        ctx.drawImage(pc, dx, dy, dw, dh);
+        ctx.restore();
+      } catch (e) { /* 預覽失敗留白 */ }
+    }
+  }
+  document.querySelectorAll('#pr-range-seg button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      rangeKind = btn.dataset.v;
+      document.querySelectorAll('#pr-range-seg button').forEach(b => b.classList.toggle('on', b === btn));
+      sheetIdx = 0; refreshPreview();
+    });
+  });
+  ['pr-custom','pr-subset','pr-reverse','pr-copies','pr-collate','pr-type','pr-zoom',
+   'pr-nup','pr-paper','pr-orient','pr-autorotate','pr-center','pr-nomargin'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) { el.addEventListener('change', refreshPreview); el.addEventListener('input', refreshPreview); }
+  });
+  $('#pr-prev').addEventListener('click', () => { sheetIdx--; refreshPreview(); });
+  $('#pr-next').addEventListener('click', () => { sheetIdx++; refreshPreview(); });
+  refreshPreview();
+  const ok = await okPromise;
+  modal.classList.remove('modal-wide');
   if (!ok) return;
-  const rangeKind = document.querySelector('input[name="pr-range"]:checked').value;
-  let indices = rangeKind === 'current' ? [current]
-    : rangeKind === 'custom' ? parsePageRange($('#pr-custom').value, pages.length)
-    : pages.map((_, i) => i);
-  const subset = $('#pr-subset').value;
-  if (subset === 'odd') indices = indices.filter((i) => i % 2 === 0);
-  if (subset === 'even') indices = indices.filter((i) => i % 2 === 1);
-  if ($('#pr-reverse').checked) indices.reverse();
-  if (!indices.length) { status('列印範圍沒有頁面，請檢查自訂範圍'); return; }
-  const copies = Math.max(1, Math.min(99, parseInt($('#pr-copies').value, 10) || 1));
-  const collate = $('#pr-collate').checked;
-  let order = [];
-  if (collate) { for (let c = 0; c < copies; c++) order.push(...indices); }
-  else indices.forEach((i) => { for (let c = 0; c < copies; c++) order.push(i); });
-  const type = $('#pr-type').value;
-  const paperSizes = { a4: [595, 842], a3: [842, 1191], letter: [612, 792], legal: [612, 1008] };
-  let [sheetW, sheetH] = paperSizes[$('#pr-paper').value] || paperSizes.a4;
-  if ($('#pr-orient').value === 'landscape') [sheetW, sheetH] = [sheetH, sheetW];
+  const opts = readOpts();
+  plan = window.PrintCore.printPlan(opts, pageSizes);
+  if (!plan.indices.length) { status('列印範圍沒有頁面，請檢查自訂範圍'); return; }
+  const printer = $('#pr-printer') ? $('#pr-printer').value : '';
+  const duplex = $('#pr-duplex').value;
+  const asImage = $('#pr-asimage').checked;
+  const gray = $('#pr-gray').checked;
+  const content = $('#pr-content').value;
   status('準備列印…');
   try {
-    let bytes = await buildOutput(order);
-    if (type === 'nup2' || type === 'nup4' || type === 'booklet') {
-      const cols = 2, rows = type === 'nup4' ? 2 : 1;
-      bytes = await window.ExportCore.imposePdf({ PDFLib, bytes, cols, rows,
-        sheetW: Math.max(sheetW, sheetH), sheetH: Math.min(sheetW, sheetH),
-        order: type === 'booklet' ? window.ExportCore.bookletOrder(order.length) : undefined });
-    } else if (type === 'fit' || type === 'custom') {
-      const zoom = type === 'fit' ? null : (parseFloat($('#pr-zoom').value) || 100) / 100;
+    // 產生列印用 PDF（拼版/縮放/分塊），註解依內容選項
+    const savedPages = pages;
+    let bytes;
+    if (content === 'doc') {
+      const stripped = pages.map(pg => Object.assign({}, pg, { anns: [] }));
+      bytes = await window.ExportCore.buildPdf({
+        PDFLib, fontkit: window.fontkit, fontBytes: fontBytes || await window.api.readFont(),
+        sources: sources.map(s => s.bytes), sourceFields: sources.map(s => s.fields),
+        pages: stripped, formValues, metadata, onlyIndices: plan.order.filter(i => i >= 0)
+      });
+    } else {
+      bytes = await buildOutput(plan.order.filter(i => i >= 0));
+    }
+    void savedPages;
+    const type = opts.scaleType;
+    if (type === 'nup' || type === 'booklet') {
+      bytes = await window.ExportCore.imposePdf({ PDFLib, bytes,
+        cols: plan.cols, rows: plan.rows, sheetW: plan.sheet.w, sheetH: plan.sheet.h,
+        order: type === 'booklet' ? window.PrintCore.bookletOrder(plan.order.length) : undefined });
+    } else if (type !== 'tile') {
+      const zoom = type === 'custom' ? opts.zoom / 100
+        : type === 'none' ? 1 : null;
       bytes = await window.ExportCore.imposePdf({ PDFLib, bytes, cols: 1, rows: 1,
-        sheetW, sheetH, zoom });
+        sheetW: plan.sheet.w, sheetH: plan.sheet.h, zoom });
     }
-    if ($('#pr-gray').checked && window.Core3 && window.Core3.grayscaleConvert) {
-      const gr = await window.Core3.grayscaleConvert({ PDFLib, bytes }); bytes = gr.bytes || gr;
+    // 灰階：Electron 圖像路徑以 canvas filter 處理；Tauri PDF 路徑維持原色（誠實限制）
+    if (window.__APP_RUNTIME__ === 'tauri' || !asImage) {
+      await window.api.printPdf(bytes, { printer, copies: 1, duplex });
+      status('已送印' + (printer ? '到 ' + printer : '') + '（' + plan.sheets.length + ' 張紙）');
+    } else {
+      // Electron：每張紙渲染成圖像，silent 指定印表機列印
+      const imgs = [];
+      for (const sheet of plan.sheets) {
+        const sheetCanvas = document.createElement('canvas');
+        const dpiScale = 200 / 72;
+        sheetCanvas.width = Math.round(plan.sheet.w * dpiScale);
+        sheetCanvas.height = Math.round(plan.sheet.h * dpiScale);
+        const sctx = sheetCanvas.getContext('2d');
+        sctx.fillStyle = '#fff'; sctx.fillRect(0, 0, sheetCanvas.width, sheetCanvas.height);
+        for (let ci = 0; ci < sheet.pages.length; ci++) {
+          const idx = sheet.pages[ci];
+          if (idx < 0) continue;
+          const ps = pageSizes[idx];
+          const cellW = plan.sheet.w / plan.cols, cellH = plan.sheet.h / plan.rows;
+          const sc = window.PrintCore.scaleFor(opts, ps.w, ps.h, cellW, cellH);
+          const { canvas: pc } = await renderPageToCanvas(pages[idx], sc * dpiScale);
+          const col = ci % plan.cols, row = Math.floor(ci / plan.cols);
+          let dx = col * cellW * dpiScale + (opts.center ? (cellW - ps.w * sc) / 2 * dpiScale : 0);
+          let dy = row * cellH * dpiScale + (opts.center ? (cellH - ps.h * sc) / 2 * dpiScale : 0);
+          if (sheet.tile) {
+            dx = -(sheet.tile.index % sheet.tile.cols) * (cellW - 36) * dpiScale;
+            dy = -Math.floor(sheet.tile.index / sheet.tile.cols) * (cellH - 36) * dpiScale;
+          }
+          if (gray) sctx.filter = 'grayscale(1)';
+          sctx.drawImage(pc, dx, dy);
+          sctx.filter = 'none';
+        }
+        imgs.push(sheetCanvas.toDataURL('image/png'));
+      }
+      const html = '<!DOCTYPE html><html><head><meta charset="utf-8"><style>' +
+        '@page{size:' + plan.sheet.mm[0] + 'mm ' + plan.sheet.mm[1] + 'mm;margin:0}' +
+        'body{margin:0}img{width:100vw;height:100vh;object-fit:contain;page-break-after:always}' +
+        '</style></head><body>' + imgs.map(src => '<img src="' + src + '">').join('') + '</body></html>';
+      await window.api.printHtml({ html, printer, copies: 1, duplex,
+        landscape: plan.sheet.landscape,
+        pageSize: { width: Math.round(plan.sheet.mm[0] * 1000), height: Math.round(plan.sheet.mm[1] * 1000) } });
+      status('已送印' + (printer ? '到 ' + printer : '') + '（' + plan.sheets.length + ' 張紙）');
     }
-    await window.api.printPdf(bytes);
-    status('已產生列印用 PDF（' + order.length + ' 頁次），請在系統列印視窗選印表機');
-  } catch (err) { status('列印準備失敗：' + err.message); }
+  } catch (err) { status('列印失敗：' + err.message); }
 }
 async function extractAllText(indices) {
   const out = [];
@@ -3394,7 +3649,8 @@ async function buildAttachPanel() {
 /* ---------- 功能動作 ---------- */
 async function openFlow(newTab) {
   const files = await window.api.openPdf(false);
-  if (files.length) openDocument(files[0].name, files[0].bytes, files[0].path, newTab);
+  if (files.length) openDocument(files[0].name, files[0].bytes, files[0].path,
+    newTab || store.prefs.openInNewTab !== false && docs.length > 0);
 }
 async function imagesToPages(files) {
   const newPages = [];
@@ -3454,7 +3710,52 @@ async function createFromText() {
   status('已建立文字 PDF，共 ' + newPages.length + ' 頁');
 }
 
+
+/* CAD：DWG 函式庫（acad-ts，MIT）需要時才載入，避免拖慢啟動 */
+let acadTsPromise = null;
+function loadAcadTs() {
+  if (window.AcadTs) return Promise.resolve(window.AcadTs);
+  if (!acadTsPromise) acadTsPromise = new Promise((resolve, reject) => {
+    const sc = document.createElement('script');
+    sc.src = 'acad-ts.min.js';
+    sc.onload = () => window.AcadTs ? resolve(window.AcadTs) : reject(new Error('DWG 函式庫載入失敗'));
+    sc.onerror = () => reject(new Error('DWG 函式庫載入失敗'));
+    document.head.appendChild(sc);
+  });
+  return acadTsPromise;
+}
+async function calloutStylesFlow() {
+  const grid = window.CalloutCore.STYLES.map(st =>
+    '<button type="button" class="callout-style-btn" data-style="' + st.name + '" title="' + st.name + '">' +
+    '<span class="cs-box' + (st.cloud ? ' cs-cloud' : '') + (st.dashed ? ' cs-dashed' : '') +
+    '" style="border-color:' + st.color + ';background:' + (st.fill || '#fff') +
+    ';color:' + (st.fill ? '#fff' : st.color) + '">T</span>' +
+    '<span class="cs-name">' + st.name + '</span></button>').join('');
+  const p = showModal('標註樣式庫', '<div class="callout-style-grid">' + grid + '</div>' +
+    '<p class="hint">點選樣式即用：之後在頁面上先點目標、再拖出文字框。已選取標註時直接套用到該標註。</p>', '關閉');
+  document.querySelectorAll('.callout-style-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const st = window.CalloutCore.styleByName(btn.dataset.style);
+      calloutStyleName = st.name;
+      const sel = selectedAnn();
+      if (sel && sel.type === 'callout') {
+        pushHistory();
+        sel.styleName = st.name; sel.color = st.color; sel.fill = st.fill;
+        sel.cloud = st.cloud; sel.dashed = st.dashed;
+        drawOverlay(); updateProps();
+        status('已套用標註樣式：' + st.name);
+      } else {
+        setTool('callout');
+        status('標註樣式：' + st.name + '，先點目標位置，再拖出文字框');
+      }
+      const okBtn = $('#modal-ok'); if (okBtn) okBtn.click();
+    });
+  });
+  await p;
+}
 const actions = {
+  calloutStyles: () => calloutStylesFlow(),
+  closeDoc: () => closeDoc(),
   open: () => openFlow(false),
   openTab: () => openFlow(true),
   // #7：Ctrl+S 原地儲存（無原路徑時另存），Ctrl+Shift+S 另存新檔
@@ -3640,7 +3941,11 @@ const actions = {
     status('註解已複製');
   },
   copySel: async () => {
-    if (!selection) { status('請先拖曳選取原文文字'); return; }
+    if (!selection) {
+      setTool('textsel');
+      status('複製選取文字：請先在頁面上拖曳選取文字，再按一次複製（或 Ctrl+C）');
+      return;
+    }
     await window.api.clipboardText(selection.text);
     status('已複製 ' + selection.text.length + ' 字到剪貼簿');
   },
@@ -3653,7 +3958,7 @@ const actions = {
     if (!text) return;
     const r = selection.rects[0];
     addAnn({ type: 'note', text: '「' + selection.text.slice(0, 60) + '」\n' + text,
-      x: Math.min(r.x + r.w + 10, 400), y: r.y - 60, w: 190, h: 90, size: 12, color: '#d9b310' });
+      x: Math.min(r.x + r.w + 10, 400), y: r.y - 60, w: 190, h: 90, size: store.prefs.fieldFontSize || 12, color: '#d9b310' });
   },
 
   /* 檢視 */
@@ -4672,11 +4977,93 @@ Object.assign(actions, {
     if (idx) ocrPages(idx);
   },
   compare: compareFlow,
+  cadToPdf: async () => {
+    const files = await window.api.openFiles({ title: '選擇 CAD 圖檔（DXF / DWG）', multi: false,
+      filters: [{ name: 'CAD 圖檔', extensions: ['dxf', 'dwg'] }] });
+    if (!files.length) return;
+    const f = files[0];
+    const ext = (f.name.split('.').pop() || '').toLowerCase();
+    status('讀取 CAD 圖檔中：' + f.name);
+    try {
+      let parsed;
+      if (ext === 'dwg') {
+        const AcadTs = await loadAcadTs();
+        parsed = window.DxfCore.dwgBytesToEntities(AcadTs, f.bytes);
+      } else {
+        parsed = window.DxfCore.parseDxf(new TextDecoder('utf-8').decode(f.bytes));
+      }
+      if (!parsed.entities.length) {
+        await showModal('CAD 轉 PDF', '<p>這份圖檔沒有可轉換的圖元（可能只有不支援的物件，或圖面在圖紙空間）。</p>' +
+          '<p class="hint">支援：線、多段線、圓、弧、橢圓、點、文字、圖塊插入；DWG 版本 ' + window.DxfCore.DWG_VERSIONS + '。</p>');
+        status('CAD 轉 PDF：無可轉換圖元');
+        return;
+      }
+      if (!fontBytes) { try { fontBytes = await window.api.readFont(); } catch (e) { /* ignore */ } }
+      const bytes = await window.DxfCore.entitiesToPdf(window.PDFLib, parsed.entities,
+        { title: f.name.replace(/\.(dxf|dwg)$/i, ''), fontBytes, fontkit: window.fontkit });
+      await openDocument(f.name.replace(/\.(dxf|dwg)$/i, '.pdf'), bytes, null, true);
+      const skipped = parsed.skipped ? Object.entries(parsed.skipped).map(([k, v]) => k + '×' + v).join('、') : '';
+      status('已轉換 ' + f.name + '：' + parsed.entities.length + ' 個圖元' +
+        (parsed.version ? '（DWG ' + parsed.version + '）' : '') +
+        (skipped ? '；略過不支援物件：' + skipped : ''));
+    } catch (err) {
+      await showModal('CAD 轉 PDF 失敗', '<p>' + esc(err.message) + '</p>' +
+        '<p class="hint">DWG 支援版本 ' + window.DxfCore.DWG_VERSIONS +
+        '；較新版本、加密或損壞的圖檔可能無法讀取，可先在 CAD 軟體另存為 DXF 或較舊版 DWG 再試。</p>');
+      status('CAD 轉 PDF 失敗：' + err.message);
+    }
+  },
+  pdfToCad: async () => {
+    if (!needDoc()) return;
+    const ok = await showModal('PDF 轉 CAD（DXF / DWG）',
+      '<div class="row"><label>輸出格式</label><select id="cad-fmt">' +
+      '<option value="dxf">DXF（通用交換格式）</option><option value="dwg">DWG（R2018）</option></select></div>' +
+      '<div class="row"><label>頁面範圍</label><input id="cad-range" type="text" value="1-' + pages.length + '"></div>' +
+      '<p class="hint">抽取 PDF 向量路徑與文字，向量/文字分圖層、多頁上下排列。掃描圖（圖片）沒有向量，無法轉成可編輯線條。</p>');
+    if (!ok) return;
+    const fmt = $('#cad-fmt').value;
+    const idx = Core2.parsePageRange($('#cad-range').value, pages.length);
+    if (!idx.length) return;
+    status('抽取向量中…');
+    try {
+      let entities = [], totalPaths = 0, totalImages = 0, yOffset = 0;
+      for (const i of idx) {
+        const pg = pages[i];
+        if (pg.blank || pg.imageDataUrl) { totalImages++; continue; }
+        const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
+        const vp = page.getViewport({ scale: 1 });
+        const ops = await page.getOperatorList();
+        const vec = window.DxfCore.extractPdfVectors(ops, pdfjsLib.OPS);
+        totalPaths += vec.paths.length; totalImages += vec.images;
+        const { items } = await pageText(pg);
+        entities = entities.concat(window.DxfCore.pdfPageToEntities(vec, items, i, yOffset));
+        yOffset -= (vp.height + 50);
+      }
+      if (!totalPaths) {
+        await showModal('PDF 轉 CAD', '<p>選取頁面沒有向量路徑' +
+          (totalImages ? '，只有圖片（掃描圖）' : '') +
+          '，無法轉成可編輯的 CAD 線條。</p><p class="hint">掃描圖請先 OCR 或重新描圖；向量型 PDF（CAD 出圖、繪圖軟體匯出）才能轉換。</p>');
+        status('PDF 轉 CAD：無向量，已取消');
+        return;
+      }
+      let bytes;
+      if (fmt === 'dwg') {
+        const AcadTs = await loadAcadTs();
+        bytes = window.DxfCore.entitiesToDwgBytes(AcadTs, entities);
+      } else {
+        bytes = new TextEncoder().encode(window.DxfCore.entitiesToDxf(entities));
+      }
+      const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.' + fmt));
+      status(saved ? '已轉出 ' + fmt.toUpperCase() + '：' + entities.length + ' 個圖元（向量 ' + totalPaths + ' 條）→ ' + saved : '已取消');
+    } catch (err) {
+      status('PDF 轉 CAD 失敗：' + err.message);
+    }
+  },
   exportImages: async () => {
     if (!needDoc()) return;
     const ok = await showModal('匯出頁面圖片',
-      '<div class="row"><label>格式</label><select id="ei-fmt"><option value="png">PNG</option><option value="jpeg">JPG</option></select></div>' +
-      '<div class="row"><label>解析度 dpi</label><input id="ei-dpi" type="number" value="200" min="72" max="400"></div>' +
+      '<div class="row"><label>格式</label><select id="ei-fmt"><option value="png"' + (store.prefs.exportFormat === 'jpeg' ? '' : ' selected') + '>PNG</option><option value="jpeg"' + (store.prefs.exportFormat === 'jpeg' ? ' selected' : '') + '>JPG</option></select></div>' +
+      '<div class="row"><label>解析度 dpi</label><input id="ei-dpi" type="number" value="' + (store.prefs.exportDpi || 200) + '" min="72" max="400"></div>' +
       '<div class="row"><label>頁面範圍</label><input id="ei-range" type="text" value="1-' + pages.length + '"></div>' +
       '<div class="row"><label>JPG 品質</label><input id="ei-quality" type="number" value="92" min="40" max="100"></div>' +
       '<div class="row"><label>灰階</label><input id="ei-gray" type="checkbox"></div>');
@@ -5148,7 +5535,7 @@ window.AppBridge = {
   openDocument, pushHistory, buildAnnotList, buildFormPanel, renderPage,
   drawOverlay, esc, escapeAttr, defaultSaveName,
   getFontBytes: async () => { if (!fontBytes) fontBytes = await window.api.readFont(); return fontBytes; },
-  addAnn, setTool, refreshAll, buildThumbs, renderOutline,
+  addAnn, setTool, refreshAll, buildThumbs, renderOutline, closeDoc, showWelcome,
   setCurrent: (i) => { current = i; },
   get tool() { return tool; },
   get selectedId() { return selectedId; },
@@ -5157,6 +5544,7 @@ window.AppBridge = {
   get actions() { return actions; },
   deleteSelected, updateProps, applyArrowStyle: (v) => setArrowStyle(v),
   pageText, pdfToView, viewToPdf, getTextLines, buildTextLines, clearTextSelection, selectAllText,
+  caretFromPoint, selectionFromCarets, setTextSelection,
   get selection() { return selection; },
   get curDims() { return curDims; },
   newId: () => uid++,
@@ -5165,6 +5553,8 @@ window.AppBridge = {
   get selectedBookmark() { return selectedBookmark; },
   set selectedBookmark(v) { selectedBookmark = v; },
   setScaleValue: (v) => { scale = v; fitMode = null; },
+  setFitMode: (v) => { fitMode = v; },
+  get fitMode() { return fitMode; },
   restoreView, fitW: fitWidth, fitP: fitPage,
   setExtrasBookmarks: (bms) => { extras.bookmarks = bms; },
   loadSource, markDirty, showProgress, setProgress, hideProgress,

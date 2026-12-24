@@ -1,0 +1,140 @@
+/* 圖片編輯器面板切換（#59）+ 標註 callout（#60）UI 實測。
+   執行：xvfb-run -a npx electron --no-sandbox test/ui-callout-test.js */
+const { app, BrowserWindow, ipcMain } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const ROOT = path.join(__dirname, '..');
+app.commandLine.appendSwitch('no-sandbox');
+app.disableHardwareAcceleration();
+let store = {};
+ipcMain.handle('store-get', async () => store);
+ipcMain.handle('store-set', async (_e, d) => { store = Object.assign({}, store, d); return store; });
+ipcMain.handle('read-font', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/NotoSansTC-Regular.otf'))));
+ipcMain.handle('read-icc', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/sRGB.icc'))));
+for (const ch of ['open-pdf','open-files','open-external','save-pdf','save-file','choose-folder',
+  'clipboard-read','clipboard-write-text','clipboard-write-image','encrypt-pdf','sign-pdf',
+  'office-to-pdf','scanner-list','scanner-scan','verify-signatures','tsa-request','pending-open',
+  'app-version','read-file-path','open-image','save-overwrite','save-to-folder','email-document',
+  'url-to-pdf','html-to-pdf','ocr-start','ocr-recognize','ocr-cancel','check-update',
+  'open-app-folder','watch-folder-start','watch-folder-stop','rust-engine','llm-chat','llm-test',
+  'model-search','model-files','model-download','model-cancel','model-list','model-start',
+  'model-stop','model-status','model-runtime-install','list-printers','print-html','print-pdf'])
+  ipcMain.handle(ch, async () => null);
+let pass = 0, fail = 0;
+const ok = (c, n) => { if (c) { pass++; console.log('  ok', n); } else { fail++; console.log('  FAIL', n); } };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+app.whenReady().then(async () => {
+  const win = new BrowserWindow({ width: 1600, height: 972, show: true,
+    webPreferences: { preload: path.join(ROOT, 'src/preload.js'), contextIsolation: true } });
+  const errors = [];
+  win.webContents.on('console-message', (_e, level, msg) => { if (level >= 3) errors.push(msg); });
+  await win.loadFile(path.join(ROOT, 'src/renderer/index.html'));
+  await sleep(1500);
+  const js = s => win.webContents.executeJavaScript(s);
+
+  /* ---- #59 圖片編輯器面板依工具切換 ---- */
+  await js(`(()=>{const c=document.createElement('canvas');c.width=800;c.height=600;
+    const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,800,600);
+    x.fillStyle='#888';x.fillRect(300,200,200,200);
+    window.ImageEditor.openNew(c.toDataURL('image/png'),()=>{});})()`);
+  await sleep(800);
+  const visible = () => js(`(()=>Array.from(document.querySelectorAll('#ie-panel section'))
+    .filter(s=>!s.hidden).map(s=>s.querySelector('h4').textContent))()`);
+  const rowsVisible = () => js(`(()=>Array.from(document.querySelectorAll('#ie-panel [data-row]'))
+    .filter(r=>!r.hidden).map(r=>r.dataset.row))()`);
+  const clickTool = t => js(`document.querySelector('.ie-tool[data-tool="${t}"]').click()`);
+  await clickTool('arrow'); await sleep(200);
+  let v = await visible(), r = await rowsVisible();
+  ok(v.length === 1 && v[0] === '箭頭', '箭頭工具只顯示箭頭面板 ' + v.join('/'));
+  ok(r.includes('arrow') && r.includes('size') && r.includes('color'), '箭頭面板含樣式/粗細/顏色');
+  await clickTool('brush'); await sleep(200);
+  v = await visible(); r = await rowsVisible();
+  ok(v[0] === '畫筆' && !r.includes('arrow') && !r.includes('fill'), '畫筆面板無箭頭/填滿列');
+  await clickTool('rect'); await sleep(200);
+  r = await rowsVisible();
+  ok(r.includes('fill') && !r.includes('arrow'), '矩形面板含填滿、無箭頭列');
+  await clickTool('text'); await sleep(200);
+  v = await visible();
+  const fontOk = await js(`!!(document.getElementById('ie-text-font') &&
+    document.getElementById('ie-text-bold') && document.getElementById('ie-text-italic'))`);
+  ok(v.includes('標註文字') && fontOk, '文字面板含字型/粗斜體 ' + v.join('/'));
+  await clickTool('crop'); await sleep(200);
+  v = await visible();
+  ok(v.includes('裁切') && !v.includes('畫筆與標示'), '裁切面板不攤開標示 ' + v.join('/'));
+  await clickTool('image'); await sleep(200);
+  v = await visible();
+  ok(v.some(t => t.includes('調整')) && v.includes('濾鏡'), '圖片調整面板 ' + v.join('/'));
+
+  /* ---- #60 圖片編輯標註畫入 ---- */
+  await clickTool('callout'); await sleep(200);
+  const styleCount = await js(`document.querySelectorAll('#ie-callout-styles .callout-style-btn').length`);
+  ok(styleCount === 14, '圖片標註樣式庫 14 種');
+  await js(`(()=>{document.querySelector('#ie-callout-styles [data-style="藍色雲"]').click();
+    document.getElementById('ie-text').value='檢查這裡';
+    document.getElementById('ie-text-size').value=32;})()`);
+  await js(`(()=>{const c=document.getElementById('ie-canvas');const r=c.getBoundingClientRect();
+    const ev=(type,x,y)=>c.dispatchEvent(new PointerEvent(type,{bubbles:true,button:0,pointerId:1,
+      clientX:r.left+x*r.width/c.width,clientY:r.top+y*r.height/c.height}));
+    ev('pointerdown',400,300);ev('pointerup',400,300);
+    ev('pointerdown',520,120);ev('pointermove',720,220);ev('pointerup',720,220);})()`);
+  await sleep(400);
+  const px = await js(`(()=>{const c=document.getElementById('ie-canvas');
+    const d=c.getContext('2d').getImageData(620,170,1,1).data;return [d[0],d[1],d[2]]})()`);
+  ok(px[2] > 150 && px[0] < 100, '藍色雲標註已畫入圖 ' + px.join(','));
+  const undoOn = await js(`!document.getElementById('ie-undo').disabled`);
+  ok(undoOn, '標註可復原');
+  await js(`window.confirm=()=>true;document.getElementById('ie-cancel').click()`);
+  await sleep(300);
+
+  /* ---- #60 PDF 標註樣式庫 + 註解 ---- */
+  const { PDFDocument } = require('pdf-lib');
+  const doc = await PDFDocument.create();
+  const pg = doc.addPage([595, 842]); pg.drawText('Page 1', { x: 50, y: 750, size: 20 });
+  const bytes = await doc.save();
+  await js(`window.__fixture = new Uint8Array(${JSON.stringify(Array.from(bytes))})`);
+  await js(`window.AppBridge.openDocument('callout.pdf', window.__fixture, null, false)`);
+  await sleep(1000);
+  await js(`document.querySelector('[data-act="calloutStyles"]').click()`);
+  await sleep(500);
+  const gridCount = await js(`document.querySelectorAll('#modal-body .callout-style-btn').length`);
+  ok(gridCount === 14, 'PDF 標註樣式庫 14 種');
+  await js(`document.querySelector('#modal-body .callout-style-btn[data-style="紫色雲"]').click()`);
+  await sleep(400);
+  const toolNow = await js(`window.AppBridge.tool`);
+  ok(toolNow === 'callout', '點選樣式即切到標註工具');
+  // 模擬 overlay：點目標 -> 拖框 -> 文字 modal
+  const rect = await js(`(()=>{const r=document.getElementById('overlay').getBoundingClientRect();
+    return {l:r.left,t:r.top,w:r.width,h:r.height}})()`);
+  const mouse = (type, fx, fy) => win.webContents.sendInputEvent({
+    type, x: Math.round(rect.l + fx * rect.w), y: Math.round(rect.t + fy * rect.h),
+    button: 'left', clickCount: 1 });
+  mouse('mouseDown', 0.35, 0.25); await sleep(200);
+  mouse('mouseMove', 0.6, 0.15); await sleep(150);
+  mouse('mouseUp', 0.7, 0.1);
+  await sleep(600);
+  const modalText = await js(`(()=>{const t=document.querySelector('#modal-body textarea,#modal-body input');
+    if(t){t.value='紫色雲標註';}return !!t})()`);
+  ok(modalText, '拖框後跳文字輸入');
+  await js(`document.getElementById('modal-ok').click()`);
+  await sleep(600);
+  const ann = await js(`(()=>{const a=window.AppBridge.pages[0].anns.find(x=>x.type==='callout');
+    return a?{style:a.styleName,cloud:a.cloud,fill:a.fill,text:a.text,pts:a.points}:null})()`);
+  ok(ann && ann.style === '紫色雲' && ann.cloud && ann.text === '紫色雲標註',
+    'PDF 標註註解建立 ' + JSON.stringify(ann));
+  // 屬性面板改樣式即時生效
+  await js(`(()=>{const a=window.AppBridge.pages[0].anns.find(x=>x.type==='callout');
+    window.AppBridge.selectedId=a.id;window.AppBridge.updateProps();})()`);
+  await sleep(300);
+  await js(`(()=>{const sel=document.getElementById('prop-callout-style');
+    sel.value='黑色虛線';sel.dispatchEvent(new Event('change'));})()`);
+  await sleep(300);
+  const ann2 = await js(`(()=>{const a=window.AppBridge.pages[0].anns.find(x=>x.type==='callout');
+    return {style:a.styleName,dashed:a.dashed,cloud:a.cloud}})()`);
+  ok(ann2.style === '黑色虛線' && ann2.dashed && !ann2.cloud, '屬性面板換樣式即時生效');
+  // 另存 PDF 含標註內容（buildOutput 不報錯且變大）
+  const outLen = await js(`window.AppBridge.buildOutput(null).then(b=>b.length)`);
+  ok(outLen > bytes.length, '另存 PDF 含標註 ' + outLen + ' > ' + bytes.length);
+  ok(errors.length === 0, 'console error 0' + (errors[0] ? ' ' + errors[0] : ''));
+  console.log(`ui-callout-test: ${pass} pass, ${fail} fail`);
+  app.exit(fail ? 1 : 0);
+});
