@@ -1,0 +1,70 @@
+/* #66 書籤層級 UI：拖曳成子書籤、Tab 縮排、展開/收合、工具列。
+   執行：xvfb-run -a npx electron --no-sandbox test/ui-bookmark-test.js */
+const { app, BrowserWindow, ipcMain } = require('electron');
+const fs = require('fs'); const path = require('path');
+const ROOT = path.join(__dirname, '..');
+app.commandLine.appendSwitch('no-sandbox'); app.disableHardwareAcceleration();
+let store = {};
+ipcMain.handle('read-file-path', async (_e, p) => fs.existsSync(p) ? { name: path.basename(p), path: p, bytes: new Uint8Array(fs.readFileSync(p)) } : null);
+ipcMain.handle('store-get', async () => store);
+ipcMain.handle('store-set', async (_e, d) => { store = Object.assign({}, store, d); return store; });
+ipcMain.handle('read-font', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/NotoSansTC-Regular.otf'))));
+ipcMain.handle('read-icc', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/sRGB.icc'))));
+ipcMain.handle('pending-open', async () => null);
+ipcMain.handle('app-version', async () => 'test');
+for (const ch of ['open-pdf','open-files','save-file','save-pdf','clipboard-read','clipboard-write-text',
+  'clipboard-write-image','rust-engine','llm-chat','llm-test','print-pdf','check-update'])
+  ipcMain.handle(ch, async () => null);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const results = [];
+const check = (n, ok, d) => { results.push(ok); console.log((ok ? 'PASS ' : 'FAIL ') + n + (d ? ' — ' + d : '')); };
+
+app.whenReady().then(async () => {
+  const L = require('@cantoo/pdf-lib');
+  const doc = await L.PDFDocument.create();
+  for (let i = 0; i < 4; i++) doc.addPage([595, 842]);
+  fs.writeFileSync('/tmp/bm-fixture.pdf', await doc.save());
+  const win = new BrowserWindow({ width: 1400, height: 900, show: true,
+    webPreferences: { preload: path.join(ROOT, 'src/preload.js'), contextIsolation: true, nodeIntegration: false } });
+  const errs = []; win.webContents.on('console-message', (_e, lv, m) => { if (lv >= 3) errs.push(m); });
+  await win.loadFile(path.join(ROOT, 'src/renderer/index.html'));
+  const js = s => win.webContents.executeJavaScript(s);
+  await sleep(1500);
+  await js(`(async()=>{const f=await window.api.readFilePath('/tmp/bm-fixture.pdf');
+    await window.AppBridge.openDocument(f.name,f.bytes,f.path,false);
+    window.AppBridge.extras.bookmarks=[
+      {title:'第一章',page:0,depth:0},{title:'1.1',page:1,depth:1},
+      {title:'第二章',page:2,depth:0},{title:'第三章',page:3,depth:0}];
+    window.AppBridge.renderOutline();})()`);
+  await sleep(400);
+  check('工具列存在', await js(`!!document.querySelector('.bm-toolbar [data-bm="indent"]')`));
+  check('縮排顯示', await js(`document.querySelector('[data-bm-index="1"]').style.paddingLeft==='26px'`));
+  // 拖曳第三章到第一章中間 = 成為子書籤
+  await js(`(()=>{const from=document.querySelector('[data-bm-index="3"]');
+    const to=document.querySelector('[data-bm-index="0"]');
+    const dt=new DataTransfer();
+    from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));
+    const r=to.getBoundingClientRect();
+    to.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:dt,clientY:r.top+r.height/2}));})()`);
+  await sleep(300);
+  let bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title+':'+b.depth)`);
+  check('拖曳成為子書籤', bms.includes('第三章:1'), bms.join(','));
+  // 收合第一章後子書籤隱藏
+  await js(`document.querySelector('[data-bm-index="0"] .bm-toggle').click()`);
+  await sleep(200);
+  check('收合隱藏子層', await js(`!document.querySelector('[data-bm-index="1"]')`));
+  await js(`document.querySelector('[data-bm-index="0"] .bm-toggle').click()`);
+  await sleep(200);
+  check('展開顯示子層', await js(`!!document.querySelector('[data-bm-index="1"]')`));
+  // Tab 縮排第二章
+  const idx = await js(`window.AppBridge.extras.bookmarks.findIndex(b=>b.title==='第二章')`);
+  await js(`(()=>{const el=document.querySelector('[data-bm-index="${idx}"]');el.focus();
+    el.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));})()`);
+  await sleep(300);
+  bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title+':'+b.depth)`);
+  check('Tab 縮排', bms.some(x => x === '第二章:1'), bms.join(','));
+  check('console error 0', errs.length === 0, errs[0] || '');
+  const ok = results.every(Boolean);
+  console.log('ui-bookmark: ' + (ok ? 'PASS' : 'FAIL') + ' ' + results.filter(Boolean).length + '/' + results.length);
+  app.exit(ok ? 0 : 1);
+});

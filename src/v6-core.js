@@ -90,6 +90,55 @@ function bmDeleteLevel(bms, depth) {
   });
   return { bookmarks: out, removed: removed };
 }
+
+/* ---------- #66 書籤層級：子樹、縮排、拖曳移動 ---------- */
+function bmSubtreeEnd(bms, i) { // 回傳子樹結束 index（不含）
+  var d = (bms[i] && bms[i].depth) || 0, j = i + 1;
+  while (j < bms.length && ((bms[j].depth || 0) > d)) j++;
+  return j;
+}
+function bmNormalize(bms) { // 修正層級跳躍：depth 至多比前一個多 1、至少 0
+  var prev = -1;
+  return bmList(bms).map(function (b) {
+    b.depth = Math.max(0, Math.min(b.depth || 0, prev + 1));
+    prev = b.depth; return b;
+  });
+}
+function bmIndent(bms, i) { // 連同子樹右移一層；第一個或已比前一個深一層則不動
+  var out = bmList(bms);
+  if (i <= 0 || i >= out.length) return { bookmarks: out, changed: false };
+  if ((out[i].depth || 0) > (out[i - 1].depth || 0)) return { bookmarks: out, changed: false };
+  var end = bmSubtreeEnd(out, i);
+  for (var j = i; j < end; j++) out[j].depth = (out[j].depth || 0) + 1;
+  return { bookmarks: bmNormalize(out), changed: true };
+}
+function bmOutdent(bms, i) { // 連同子樹左移一層
+  var out = bmList(bms);
+  if (i < 0 || i >= out.length || !(out[i].depth > 0)) return { bookmarks: out, changed: false };
+  var end = bmSubtreeEnd(out, i);
+  for (var j = i; j < end; j++) out[j].depth = Math.max(0, (out[j].depth || 0) - 1);
+  return { bookmarks: bmNormalize(out), changed: true };
+}
+/* 拖曳：把 i 的子樹移到 target 的 before/after（同層）或 child（成為子層）。
+   回傳新清單與被拖書籤的新 index；拖到自己子樹內拒絕。 */
+function bmMove(bms, i, target, where) {
+  var out = bmList(bms);
+  if (i < 0 || target < 0 || i >= out.length || target >= out.length)
+    return { bookmarks: out, index: i, changed: false };
+  var end = bmSubtreeEnd(out, i);
+  if (target >= i && target < end) return { bookmarks: out, index: i, changed: false };
+  var sub = out.splice(i, end - i);
+  var t = target > i ? target - sub.length : target;
+  var insertAt, baseDepth;
+  if (where === 'child') { insertAt = bmSubtreeEnd(out, t); baseDepth = (out[t].depth || 0) + 1; out[t].collapsed = false; }
+  else if (where === 'after') { insertAt = bmSubtreeEnd(out, t); baseDepth = out[t].depth || 0; }
+  else { insertAt = t; baseDepth = out[t].depth || 0; }
+  var delta = baseDepth - (sub[0].depth || 0);
+  sub.forEach(function (b) { b.depth = Math.max(0, (b.depth || 0) + delta); });
+  out.splice.apply(out, [insertAt, 0].concat(sub));
+  return { bookmarks: bmNormalize(out), index: insertAt, changed: true };
+}
+
 function bmSetZoom(bms, zoom) {
   return bmList(bms).map(function (b) {
     if (zoom == null || zoom === '' || zoom === 0) delete b.zoom;
@@ -283,7 +332,8 @@ var api = {
   bmAddPrefixSuffix: bmAddPrefixSuffix, bmFindReplace: bmFindReplace,
   bmChangeCase: bmChangeCase, bmAddPageNumbers: bmAddPageNumbers,
   bmSort: bmSort, bmDedupe: bmDedupe, bmDeleteLevel: bmDeleteLevel,
-  bmSetZoom: bmSetZoom, bmValidate: bmValidate,
+  bmSetZoom: bmSetZoom, bmSubtreeEnd: bmSubtreeEnd, bmNormalize: bmNormalize,
+  bmIndent: bmIndent, bmOutdent: bmOutdent, bmMove: bmMove, bmValidate: bmValidate,
   bmExportText: bmExportText, bmExportHtml: bmExportHtml, bmParseImport: bmParseImport,
   bmEveryNPages: bmEveryNPages, bmFromHeadingLines: bmFromHeadingLines,
   pageDuplicate: pageDuplicate, pageReverse: pageReverse, pageSwap: pageSwap,

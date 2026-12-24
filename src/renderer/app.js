@@ -958,6 +958,7 @@ function drawOverlay() {
   const ctx = overlay.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, overlay.width, overlay.height);
+  if (store.prefs && store.prefs.showGrid) drawGrid(ctx);
   if (rulersOn) drawRulers(ctx);
   drawGuides(ctx);
   drawWatermarkPreview(ctx);
@@ -986,6 +987,15 @@ function drawOverlay() {
     ctx.strokeRect(Math.min(p1[0], p2[0]), Math.min(p1[1], p2[1]), Math.abs(p2[0] - p1[0]), Math.abs(p2[1] - p1[1]));
     ctx.restore();
   }
+}
+
+function drawGrid(ctx) { // #64 showGrid 偏好：36pt 格線
+  if (!curDims) return;
+  ctx.save(); ctx.strokeStyle = 'rgba(90,140,220,.35)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = 36; x < curDims.w; x += 36) { const a = pdfToView(x, 0), b = pdfToView(x, curDims.h); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); }
+  for (let y = 36; y < curDims.h; y += 36) { const a = pdfToView(0, y), b = pdfToView(curDims.w, y); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); }
+  ctx.stroke(); ctx.restore();
 }
 function drawGuides(ctx) {
   if (!guides.v.length && !guides.h.length) return;
@@ -1490,6 +1500,13 @@ async function renderThumb(div) {
 }
 
 /* ---------- 書籤（可編輯） ---------- */
+function applyBookmarkChange(result, msg) {
+  if (!result || !result.changed) { status('書籤層級無法再調整'); return; }
+  pushHistory();
+  extras.bookmarks = result.bookmarks;
+  if (result.index != null) selectedBookmark = result.index;
+  markDirty(); renderOutline(); status(msg);
+}
 function renderOutline() {
   const box = $('#side-outline');
   box.innerHTML = '';
@@ -1498,6 +1515,24 @@ function renderOutline() {
     box.innerHTML = '<p class="hint pad">這份文件沒有書籤。可用「組織 → 新增書籤」在目前頁新增。</p>';
     return;
   }
+  // #66 層級工具列：縮排/取消縮排/展開收合（隨選立即生效）
+  const bar = document.createElement('div');
+  bar.className = 'bm-toolbar';
+  bar.innerHTML = '<button type="button" data-bm="outdent" title="取消縮排（Shift+Tab）">⇤ 升層</button>' +
+    '<button type="button" data-bm="indent" title="縮排為子書籤（Tab）">⇥ 降層</button>' +
+    '<button type="button" data-bm="expand" title="全部展開">展開</button>' +
+    '<button type="button" data-bm="collapse" title="全部收合">收合</button>' +
+    '<span class="hint">拖曳改順序/層級</span>';
+  bar.addEventListener('click', e => {
+    const act = e.target.dataset && e.target.dataset.bm; if (!act) return;
+    if (act === 'expand' || act === 'collapse') {
+      bms.forEach(b => { b.collapsed = act === 'collapse'; }); renderOutline(); return;
+    }
+    if (selectedBookmark < 0) { status('請先點選一個書籤'); return; }
+    applyBookmarkChange(act === 'indent' ? V6Core.bmIndent(bms, selectedBookmark)
+      : V6Core.bmOutdent(bms, selectedBookmark), act === 'indent' ? '書籤已降為子層' : '書籤已升層');
+  });
+  box.appendChild(bar);
   let hideDepth = null;
   bms.forEach((bm, i) => {
     const depth = bm.depth || 0;
@@ -1507,6 +1542,9 @@ function renderOutline() {
     const div = document.createElement('div');
     div.className = 'outline-item' + (i === selectedBookmark ? ' selected' : '');
     div.dataset.bmIndex = i;
+    div.tabIndex = 0;
+    div.draggable = true;
+    div.title = '拖曳：上緣=移到前面、中間=成為子書籤、下緣=移到後面；Tab/Shift+Tab 改層級';
     div.style.paddingLeft = (10 + depth * 16) + 'px';
     const toggle = document.createElement('span');
     toggle.className = 'bm-toggle';
@@ -1528,6 +1566,40 @@ function renderOutline() {
         const vy = pdfToView(0, bm.y)[1];
         if (wrap) wrap.scrollTop = Math.max(0, vy - 40);
       }
+    });
+    div.addEventListener('keydown', e => {
+      if (e.key === 'Tab') {
+        e.preventDefault(); selectedBookmark = i;
+        applyBookmarkChange(e.shiftKey ? V6Core.bmOutdent(bms, i) : V6Core.bmIndent(bms, i),
+          e.shiftKey ? '書籤已升層' : '書籤已降為子層');
+        const el = box.querySelector('[data-bm-index="' + selectedBookmark + '"]');
+        if (el) el.focus();
+      }
+    });
+    // #66 拖曳改順序與層級（子樹一起搬）
+    div.addEventListener('dragstart', e => {
+      selectedBookmark = i;
+      e.dataTransfer.setData('text/plain', String(i));
+      e.dataTransfer.effectAllowed = 'move';
+    });
+    div.addEventListener('dragover', e => {
+      e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+      const r = div.getBoundingClientRect(), y = (e.clientY - r.top) / r.height;
+      div.classList.toggle('bm-drop-before', y < 0.3);
+      div.classList.toggle('bm-drop-child', y >= 0.3 && y <= 0.7);
+      div.classList.toggle('bm-drop-after', y > 0.7);
+    });
+    div.addEventListener('dragleave', () =>
+      div.classList.remove('bm-drop-before', 'bm-drop-child', 'bm-drop-after'));
+    div.addEventListener('drop', e => {
+      e.preventDefault();
+      const from = parseInt(e.dataTransfer.getData('text/plain'), 10);
+      const r = div.getBoundingClientRect(), y = (e.clientY - r.top) / r.height;
+      const where = y < 0.3 ? 'before' : (y > 0.7 ? 'after' : 'child');
+      div.classList.remove('bm-drop-before', 'bm-drop-child', 'bm-drop-after');
+      if (isNaN(from)) return;
+      applyBookmarkChange(V6Core.bmMove(bms, from, i, where),
+        where === 'child' ? '書籤已成為子書籤' : '書籤順序已調整');
     });
     box.appendChild(div);
   });
@@ -2401,7 +2473,7 @@ function measureLabel(kind, points) {
     return (kind === 'measurePerim' ? '周長 ' : '距離 ') +
       Core2.measureDistance(points, measureScale.unitPerPt).toFixed(dec) + ' ' + unit;
   }
-  const unit = (store.prefs && store.prefs.measureUnit) || 'pt';
+  const unit = (store.prefs && (store.prefs.measureUnit || store.prefs.units)) || 'pt'; // #64 units 與 measureUnit 同步
   const conv = window.V8Core.measureConvert;
   if (kind === 'measureArea')
     return '面積 ' + conv(Core2.measureArea(points, 1), unit, dec, true) + ' ' + unit + '²';
