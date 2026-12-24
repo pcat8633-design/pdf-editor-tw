@@ -610,18 +610,22 @@ async function saveOverwrite() {
     return B.saveAs(null);
   }
   const p = prefs();
-  const ok = await B.showModal('原地覆寫儲存',
-    '<p>將把目前編輯結果直接寫回原檔案：</p><p><code>' + esc(src.path) + '</code></p>' +
-    '<p class="hint">' + (p.backupOnOverwrite
-      ? '覆寫前會先備份為原檔名 + ' + esc(p.backupSuffix || '.bak') + '，寫入採暫存檔原子取代。'
-      : '偏好設定已關閉自動備份，覆寫後無法還原。') + '</p>', '覆寫儲存');
-  if (!ok) return;
+  // #7：Ctrl+S 直接原地儲存不跳確認（主流習慣）；偏好可開啟確認
+  if (p.confirmOnOverwrite) {
+    const ok = await B.showModal('原地覆寫儲存',
+      '<p>將把目前編輯結果直接寫回原檔案：</p><p><code>' + esc(src.path) + '</code></p>' +
+      '<p class="hint">' + (p.backupOnOverwrite
+        ? '覆寫前會先備份為原檔名 + ' + esc(p.backupSuffix || '.bak') + '，寫入採暫存檔原子取代。'
+        : '偏好設定已關閉自動備份，覆寫後無法還原。') + '</p>', '覆寫儲存');
+    if (!ok) return;
+  }
   try {
     B.status('產生 PDF 中…');
     const bytes = await B.buildOutput();
     const r = await window.api.saveOverwrite(src.path, bytes, !!p.backupOnOverwrite);
     // 不把 src.bytes 換成烘焙結果：anns/formValues 仍在，換了下次存檔會重複套用（#7）
-    B.status('已覆寫儲存：' + r.path + (r.backup ? '（備份：' + r.backup + '）' : ''));
+    if (B.markClean) B.markClean();
+    B.status('已儲存：' + r.path + (r.backup ? '（備份：' + r.backup + '）' : ''));
   } catch (e) {
     B.status('覆寫儲存失敗（原檔未動）：' + e.message);
   }
@@ -766,7 +770,7 @@ function injectV8Buttons() {
     ['v8ImageField', '圖片欄位', '新增圖片表單欄位', 'i-image']
   ]);
   mkGroup('share', '儲存', [
-    ['v8SaveOverwrite', '覆寫儲存', '原地覆寫原檔案（自動備份，Ctrl+S）', 'i-save']
+    ['v8SaveOverwrite', '覆寫儲存', '原地儲存原檔案（自動備份 .bak，Ctrl+S；另存新檔 Ctrl+Shift+S）', 'i-save']
   ]);
 }
 injectV8Buttons();

@@ -144,16 +144,24 @@ app.whenReady().then(async () => {
     check('#16 僅圖示模式隱藏標籤', labelDisplay === 'none', labelDisplay);
     await ev(`window.RibbonDisplay.apply({ribbonIconSize:'medium', ribbonLabelMode:'iconText'});`);
 
-    // #7 Ctrl+Shift+S 另存（save-pdf 被呼叫）、Ctrl+S 原地（確認 modal 後 write-file-path）
+    // #7 Ctrl+Shift+S 另存（save-pdf 被呼叫）、Ctrl+S 直接原地儲存不跳確認
     const savedBefore = saved.length;
     await key('S', ['control', 'shift']);
     await sleep(800);
     check('#7 Ctrl+Shift+S 另存', saved.length > savedBefore, saved.join(','));
+    const owBefore = overwritten.length;
     await key('S', ['control']);
-    const modalShown = await waitFor(`!document.querySelector('#modal-back').hidden`, 4000);
-    if (modalShown) await clickSel('#modal-ok');
     await sleep(800);
-    check('#7 Ctrl+S 原地覆寫', overwritten.length > 0, overwritten.join(','));
+    check('#7 Ctrl+S 不跳確認', await ev(`document.querySelector('#modal-back').hidden`));
+    check('#7 Ctrl+S 原地覆寫', overwritten.length > owBefore, overwritten.join(','));
+    // 偏好開啟確認時才跳 modal，取消不寫入
+    await ev(`window.AppBridge.store.prefs.confirmOnOverwrite = true`);
+    await key('S', ['control']);
+    check('#7 偏好開啟時跳確認', await waitFor(`!document.querySelector('#modal-back').hidden`, 4000));
+    await clickSel('#modal-cancel');
+    await sleep(400);
+    check('#7 取消確認不寫入', overwritten.length === owBefore + 1, overwritten.join(','));
+    await ev(`window.AppBridge.store.prefs.confirmOnOverwrite = false`);
 
     // #8 表單原地填寫
     await ev(`(async () => { const f = await window.api.readFilePath(${JSON.stringify(formPdf)});

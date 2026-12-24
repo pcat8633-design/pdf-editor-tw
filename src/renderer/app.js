@@ -133,6 +133,7 @@ function snapshot() {
 }
 let docDirty = false;
 function markDirty() { docDirty = true; const el = $('#docname'); if (el && el.textContent && !el.textContent.endsWith(' *')) el.textContent += ' *'; }
+function markClean() { docDirty = false; const el = $('#docname'); if (el) el.textContent = el.textContent.replace(/ \*$/, ''); }
 function pushHistory() {
   undoStack.push(snapshot());
   if (undoStack.length > 60) undoStack.shift();
@@ -196,7 +197,7 @@ async function closeDoc(i) {
   if (i == null) i = activeDoc;
   if (i < 0 || !docs[i]) { showWelcome(); return false; }
   const name = docs[i].name;
-  const ok = await showModal('關閉文件', '<p>確定關閉「' + esc(name) + '」？未另存的修改會遺失。</p>');
+  const ok = await showModal('關閉文件', '<p>確定關閉「' + esc(name) + '」？未儲存的修改會遺失。</p>');
   if (!ok) return false;
   const wasActive = i === activeDoc;
   docs.splice(i, 1);
@@ -3522,6 +3523,7 @@ async function saveAs(onlyIndices, defaultName, extraOpts, transform) {
       sources[0].path = String(saved);
       sources[0].name = String(saved).split(/[\\/]/).pop();
     }
+    if (saved && !onlyIndices) markClean();
     status(saved ? '已儲存：' + saved : '已取消儲存');
     return saved;
   } catch (err) {
@@ -5908,7 +5910,7 @@ window.AppBridge = {
   get fitMode() { return fitMode; },
   restoreView, fitW: fitWidth, fitP: fitPage,
   setExtrasBookmarks: (bms) => { extras.bookmarks = bms; },
-  loadSource, markDirty, showProgress, setProgress, hideProgress,
+  loadSource, markDirty, markClean, showProgress, setProgress, hideProgress,
   get viewMode() { return viewMode; },
   setViewMode, syncViewModeButtons, secondPageIndex,
   get splitPage() { return splitPage; },

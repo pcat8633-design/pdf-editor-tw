@@ -21,7 +21,8 @@
     { id: 'documents', name: '文件', settings: [
       S('openInNewTab', '開啟檔案時用新分頁', 'checkbox', true),
       S('autosaveRecovery', '自動保存復原狀態（秒，0=關閉）', 'number', 20),
-      S('backupOnOverwrite', '原地覆寫儲存前自動備份 .bak', 'checkbox', true)
+      S('backupOnOverwrite', '原地覆寫儲存前自動備份 .bak', 'checkbox', true),
+      S('confirmOnOverwrite', 'Ctrl+S 原地儲存前先確認（預設關閉，直接儲存）', 'checkbox', false)
     ] },
     { id: 'pageDisplay', name: '頁面顯示', settings: [
       S('defaultZoom', '開啟文件預設縮放（%，0=符合寬度）', 'number', 0),

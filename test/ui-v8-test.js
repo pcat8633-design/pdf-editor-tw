@@ -342,12 +342,8 @@ app.whenReady().then(async () => {
     const before = fs.readFileSync(FIXTURE);
     await clickSel('.tab[data-tab="share"]');
     await clickSel('[data-act="v8SaveOverwrite"]');
-    check('覆寫確認對話框', await waitFor(
-      `!document.querySelector('#modal-back').hidden &&
-       document.querySelector('#modal-body').textContent.includes('覆寫')`));
-    await clickSel('#modal-ok');
-    await waitFor(`document.querySelector('#modal-back').hidden`);
     await sleep(800);
+    check('覆寫儲存不跳確認（#7）', await ev(`document.querySelector('#modal-back').hidden`));
     check('覆寫備份建立', fs.existsSync(FIXTURE + '.bak') &&
       fs.readFileSync(FIXTURE + '.bak').equals(before));
     const afterDoc = await L.PDFDocument.load(fs.readFileSync(FIXTURE));
