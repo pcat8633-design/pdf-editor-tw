@@ -477,6 +477,7 @@ async function restoreSession(session) {
 }
 let recoveryTimer = null;
 async function autosaveRecovery() {
+  if (B.store && B.store.prefs && B.store.prefs.recoveryEnabled === false) return;
   B.saveDocState();
   const docs = collectSessionDocs();
   if (!docs.length) return;
@@ -488,6 +489,10 @@ window.addEventListener('beforeunload', () => {
   try { window.api.storeSet({ v6recovery: null }); } catch (e) { /* ignore */ }
 });
 async function checkRecovery() {
+  try {
+    const s0 = await window.api.storeGet();
+    if (s0 && s0.prefs && s0.prefs.recoveryEnabled === false) return;
+  } catch (e) { /* ignore */ }
   try {
     const s = await window.api.storeGet();
     const rec = s.v6recovery && V6.sessionValidate(s.v6recovery);

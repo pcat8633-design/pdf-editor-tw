@@ -281,7 +281,9 @@ async function openDocument(name, bytes, path, newTab) {
     src.fields.forEach(f => { d.formValues[0][f.name] = f.value; });
     try {
       const md = await src.doc.getMetadata();
-      d.metadata.title = (md.info && md.info.Title) || '';
+      d.metadata.title = (md.info && md.info.Title) ||
+        ((!store.prefs || store.prefs.a11yTitleFromFile !== false)
+          ? name.replace(/\.pdf$/i, '') : '');
       d.metadata.author = (md.info && md.info.Author) || '';
       d.metadata.subject = (md.info && md.info.Subject) || '';
       d.metadata.keywords = (md.info && md.info.Keywords) || '';
@@ -424,7 +426,7 @@ async function renderPage() {
   const pg = curPage();
   const vs = pageViewSize(pg);
   curDims = { w: vs.baseW, h: vs.baseH, rot: vs.rot };
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = Math.min(window.devicePixelRatio || 1, (store.prefs && store.prefs.renderScaleCap) || 3);
   const canvas = $('#page-canvas'), overlay = $('#overlay');
   const cssW = Math.round(vs.w * scale), cssH = Math.round(vs.h * scale);
   // 同一頁縮放時先保留舊畫面縮放顯示，避免白閃（v3.1）
@@ -652,8 +654,14 @@ async function altClickAnn(pageIdx, px, py) {
       size: o.size, color: o.color, opacity: o.opacity }, pageIdx);
   } else if (tool === 'note') {
     const text = await textModal('加入便利貼', '輸入備註內容');
-    if (text) return addAnn({ type: 'note', text, x: px, y: py - 100, w: 175, h: 100,
-      size: 12, color: '#d9b310' }, pageIdx);
+    if (text) {
+      const ann = addAnn({ type: 'note', text, x: px, y: py - 100, w: 175, h: 100,
+        size: 12, color: '#d9b310' }, pageIdx);
+      if (!store.prefs || store.prefs.notePopup !== false) {
+        selectedId = ann.id; drawOverlay(); updateProps(); showSide('annots');
+      }
+      return ann;
+    }
   } else if (tool === 'stamp') {
     const st = stampText();
     return addAnn({ type: 'stamp', text: st.text || '', dataUrl: st.dataUrl,
@@ -1380,7 +1388,7 @@ function buildThumbs() {
     entries.forEach(en => {
       if (en.isIntersecting) { renderThumb(en.target); thumbObserver.unobserve(en.target); }
     });
-  }, { root: box, rootMargin: '300px' });
+  }, { root: box, rootMargin: (Math.max(1, (store.prefs && store.prefs.thumbBatch) || 24) * 40) + 'px' });
   pages.forEach((pg, i) => {
     const div = document.createElement('div');
     div.className = 'thumb' + (i === current ? ' current' : '');
@@ -1461,6 +1469,7 @@ function renderOutline() {
     div.addEventListener('click', async () => {
       selectedBookmark = i; renderOutline();
       await goPage(bm.page);
+      if (bm.zoom) setScale(bm.zoom);
       if (bm.y != null && viewMode === 'single') {
         const wrap = $('#viewer-wrap');
         const vy = pdfToView(0, bm.y)[1];
@@ -1486,6 +1495,9 @@ async function pageText(pg) {
   });
   const data = { text, items };
   src.textCache.set(pg.srcIndex, data);
+  const cacheCap = Math.max(1, (store.prefs && store.prefs.textCachePages) || 64);
+  while (src.textCache.size > cacheCap)
+    src.textCache.delete(src.textCache.keys().next().value);
   return data;
 }
 async function pageLines(pg) {
@@ -1640,7 +1652,8 @@ function renderFormLayer() {
         input.value = curVal || '';
         if (f.maxLength) input.maxLength = f.maxLength;
       }
-      input.className = 'form-widget';
+      input.className = 'form-widget' +
+        ((!store.prefs || store.prefs.highlightFields !== false) ? ' form-widget-hl' : '');
       input.style.pointerEvents = tool === 'select' ? 'auto' : 'none';
       input.dataset.field = f.name;
       input.title = f.name + (f.required ? '（必填）' : '');
@@ -2049,7 +2062,7 @@ function rectFromDrag(p0, p1) {
 function stampText() {
   const sel = $('#opt-stamp').value;
   const d = new Date();
-  const dateStr = d.getFullYear() + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0');
+  const dateStr = window.V8Core.formatStampDate((store.prefs && store.prefs.stampDateFormat) || 'YYYY-MM-DD', d);
   if (sel === '__date__') return { text: '日期\n' + dateStr, size: 15 };
   if (sel === '__dyn__') return { text: (store.prefs.author || '已審閱') + '\n' + dateStr, size: 15 };
   if (sel.startsWith('custom:')) {
@@ -2064,7 +2077,8 @@ function stampText() {
 function fillPlaceholders(text) {
   const d = new Date();
   return String(text || '')
-    .replace(/\{日期\}/g, d.getFullYear() + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0'))
+    .replace(/\{日期\}/g, window.V8Core.formatStampDate((store.prefs && store.prefs.stampDateFormat) || 'YYYY-MM-DD', d))
+    .replace(/\{單位\}/g, (store.prefs && store.prefs.organization) || '')
     .replace(/\{時間\}/g, String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'))
     .replace(/\{姓名\}/g, store.prefs.author || '');
 }
@@ -2345,13 +2359,20 @@ async function editTextAt(px, py, pageIdx) {
 }
 
 function measureLabel(kind, points) {
-  const scaleFactor = measureScale ? measureScale.unitPerPt : 1;
-  const unit = measureScale ? measureScale.unit : 'pt';
-  if (kind === 'measureArea') {
-    return '面積 ' + Core2.measureArea(points, scaleFactor).toFixed(2) + ' ' + unit + '²';
+  const dec = store.prefs && store.prefs.measureDecimals != null ? store.prefs.measureDecimals : 1;
+  if (measureScale) { // 已校正比例尺：以校正單位為準
+    const unit = measureScale.unit;
+    if (kind === 'measureArea')
+      return '面積 ' + Core2.measureArea(points, measureScale.unitPerPt).toFixed(dec) + ' ' + unit + '²';
+    return (kind === 'measurePerim' ? '周長 ' : '距離 ') +
+      Core2.measureDistance(points, measureScale.unitPerPt).toFixed(dec) + ' ' + unit;
   }
-  const d = Core2.measureDistance(points, scaleFactor);
-  return (kind === 'measurePerim' ? '周長 ' : '距離 ') + d.toFixed(2) + ' ' + unit;
+  const unit = (store.prefs && store.prefs.measureUnit) || 'pt';
+  const conv = window.V8Core.measureConvert;
+  if (kind === 'measureArea')
+    return '面積 ' + conv(Core2.measureArea(points, 1), unit, dec, true) + ' ' + unit + '²';
+  return (kind === 'measurePerim' ? '周長 ' : '距離 ') +
+    conv(Core2.measureDistance(points, 1), unit, dec, false) + ' ' + unit;
 }
 async function finishPoly() {
   if (!polyPoints || polyPoints.points.length < 2) { polyPoints = null; draftAnn = null; drawOverlay(); return; }
@@ -3220,6 +3241,10 @@ async function buildOutput(onlyIndices, extraOpts) {
     watermark: extras.watermark, headerFooter: extras.headerFooter,
     bookmarks: extras.bookmarks, attachments: extras.attachments,
     flattenForms: $('#opt-flatten').checked,
+    optimize: !!(store.prefs && store.prefs.optimizeOnSave),
+    embedSubset: !store.prefs || store.prefs.embedFonts !== false,
+    docLanguage: (store.prefs && store.prefs.docLanguage) || '',
+    organization: (store.prefs && store.prefs.organization) || '',
     icc: extras.icc || null, tags: extras.tags || null,
     onlyIndices: onlyIndices || null
   }, extraOpts || {}));
@@ -3231,7 +3256,7 @@ function defaultSaveName(suffix) {
 let coverWarned = false;
 async function saveAs(onlyIndices, defaultName, extraOpts, transform) {
   if (!pages.length) { status('請先開啟 PDF'); return null; }
-  if (!coverWarned && pages.some(pg => (pg.anns || []).some(a => a.type === 'cover' || a.type === 'textblock'))) {
+  if ((!store.prefs || store.prefs.warnCoverText !== false) && !coverWarned && pages.some(pg => (pg.anns || []).some(a => a.type === 'cover' || a.type === 'textblock'))) {
     coverWarned = true;
     const okWarn = await showModal('編輯文字將真改寫',
       '<p>這份文件有「編輯文字/覆蓋改字」修改。存檔時程式會把編輯區塊的舊文字' +
@@ -3306,7 +3331,8 @@ async function printDoc() {
     '<p class="hint" id="pr-range-info"></p></fieldset>' +
     '<fieldset><legend>頁面排布與縮放</legend>' +
     '<div class="row"><label>縮放類型</label><select id="pr-type">' +
-    '<option value="fit">符合印表機邊界</option><option value="none">無（實際大小）</option>' +
+    '<option value="fit"' + ((store.prefs.printFit || 'fit') === 'fit' ? ' selected' : '') + '>符合印表機邊界</option>' +
+    '<option value="none"' + (store.prefs.printFit === 'actual' ? ' selected' : '') + '>無（實際大小）</option>' +
     '<option value="shrink">拉遠（只縮小）</option><option value="custom">自定義</option>' +
     '<option value="tile">分塊（大圖切多張）</option><option value="nup">每張多頁</option>' +
     '<option value="booklet">小冊子</option></select></div>' +
@@ -3623,7 +3649,7 @@ async function buildAttachPanel() {
         const div = document.createElement('div');
         div.className = 'layer-item';
         const cb = document.createElement('input');
-        cb.type = 'checkbox'; cb.checked = g.visible !== false;
+        cb.type = 'checkbox'; cb.checked = (!store.prefs || store.prefs.layerDefaultVisible !== false) && g.visible !== false;
         cb.addEventListener('change', async () => {
           try {
             const d2 = await PDFLib.PDFDocument.load(sources[0].bytes, { ignoreEncryption: true });
@@ -4009,7 +4035,8 @@ const actions = {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'zh-TW';
-    u.rate = 0.95;
+    u.rate = window.V8Core ? window.V8Core.clampNum(store.prefs.readRate, 0.5, 2, 1) : 0.95;
+    u.pitch = window.V8Core ? window.V8Core.clampNum(store.prefs.readPitch, 0.5, 2, 1) : 1;
     speechSynthesis.speak(u);
     status('朗讀中…');
   },
@@ -4384,7 +4411,8 @@ Object.assign(actions, {
   },
   blank: () => pageOp(() => {
     const vs = pageViewSize(curPage());
-    pages.splice(current + 1, 0, { id: uid++, src: -1, srcIndex: -1, blank: true, w: vs.baseW, h: vs.baseH, rot: 0, anns: [] });
+    const sz = window.V8Core.blankPageSize(store.prefs.newPageSize, vs.baseW, vs.baseH);
+    pages.splice(current + 1, 0, { id: uid++, src: -1, srcIndex: -1, blank: true, w: sz.w, h: sz.h, rot: 0, anns: [] });
     current += 1;
   }, '已插入空白頁'),
   delpage: () => {
@@ -4601,7 +4629,9 @@ Object.assign(actions, {
     if (!ok) return;
     pushHistory();
     extras.bookmarks = extras.bookmarks || [];
-    extras.bookmarks.push({ title: $('#bm-title').value || '書籤', page: current, depth: parseInt($('#bm-depth').value, 10) });
+    const bmZoom = window.V8Core.bookmarkZoomValue(store.prefs.bookmarkZoom, scale);
+    extras.bookmarks.push(Object.assign({ title: $('#bm-title').value || '書籤', page: current,
+      depth: parseInt($('#bm-depth').value, 10) }, bmZoom ? { zoom: bmZoom } : {}));
     extras.bookmarks.sort((a, b) => a.page - b.page);
     renderOutline();
     showSide('outline');
@@ -4624,6 +4654,8 @@ Object.assign(actions, {
     pushHistory();
     extras.bookmarks = extras.bookmarks || [];
     const bm = y != null ? { title, page, depth: 0, y } : { title, page, depth: 0 };
+    const bmZoom2 = window.V8Core.bookmarkZoomValue(store.prefs.bookmarkZoom, scale);
+    if (bmZoom2) bm.zoom = bmZoom2;
     extras.bookmarks.push(bm);
     extras.bookmarks.sort((a, b) => (a.page - b.page) || ((b.y || 0) - (a.y || 0)));
     selectedBookmark = extras.bookmarks.indexOf(bm);
@@ -4788,6 +4820,7 @@ Object.assign(actions, {
     const polCheck = window.V8Core.validatePasswordPolicy(userPassword, $('#enc-policy').value);
     if (!polCheck.ok) { status('密碼不符合「' + polCheck.policy.name + '」：' + polCheck.errors.join('、')); return; }
     await saveAs(null, defaultSaveName('-加密'), null, bytes => window.api.encryptPdf(bytes, {
+      algorithm: (store.prefs && store.prefs.encryptMethod) || 'AES-256',
       userPassword, ownerPassword: $('#enc-owner').value || userPassword,
       permissions: { print: $('#enc-print').checked, modify: $('#enc-modify').checked,
         copy: $('#enc-copy').checked, annotate: $('#enc-annot').checked }
@@ -4852,14 +4885,19 @@ Object.assign(actions, {
 });
 
 /* ---------- OCR ---------- */
-let ocrOpts = { deskew: true, contrast: true, binarize: false, upscale: 1 };
+let ocrOpts = { deskew: true, contrast: true, binarize: false, upscale: 1, prefInit: false };
 async function ocrOptionsFlow() {
+  if (!ocrOpts.prefInit) { // 首次以偏好設定為預設
+    ocrOpts.prefInit = true;
+    const pre = !store.prefs || store.prefs.ocrPreprocess !== false;
+    ocrOpts.contrast = pre; ocrOpts.deskew = pre;
+  }
   const ok = await showModal('OCR 選項（開源 Tesseract，非商業 OCR 引擎）',
     '<div class="row"><label>自動去歪斜</label><input id="ocr-deskew" type="checkbox" ' + (ocrOpts.deskew ? 'checked' : '') + '></div>' +
     '<div class="row"><label>對比拉伸</label><input id="ocr-contrast" type="checkbox" ' + (ocrOpts.contrast ? 'checked' : '') + '></div>' +
     '<div class="row"><label>二值化（掃描件）</label><input id="ocr-bin" type="checkbox" ' + (ocrOpts.binarize ? 'checked' : '') + '></div>' +
     '<div class="row"><label>放大倍率</label><select id="ocr-up"><option value="1">1x（300dpi）</option><option value="1.5">1.5x</option><option value="2">2x（小字）</option></select></div>' +
-    '<p class="hint">語言：繁體中文 + 英文。前處理在辨識前套用，座標會換算回原頁。</p>');
+    '<p class="hint">語言與 DPI 依偏好設定（目前：' + esc((store.prefs && store.prefs.ocrLang) || 'chi_tra+eng') + ' / ' + ((store.prefs && store.prefs.ocrDpi) || 300) + ' DPI）。前處理在辨識前套用，座標會換算回原頁。</p>');
   if (!ok) return false;
   ocrOpts = { deskew: $('#ocr-deskew').checked, contrast: $('#ocr-contrast').checked,
     binarize: $('#ocr-bin').checked, upscale: parseFloat($('#ocr-up').value) || 1 };
@@ -4868,7 +4906,7 @@ async function ocrOptionsFlow() {
 async function ocrPages(indices) {
   if (!needDoc()) return;
   if (!(await ocrOptionsFlow())) return;
-  showProgress('OCR 文字辨識（繁體中文+英文）');
+  showProgress('OCR 文字辨識（' + ((store.prefs && store.prefs.ocrLang) || 'chi_tra+eng') + '）');
   setProgress(0, '啟動辨識引擎…');
   let cancelled = false;
   $('#progress-cancel').onclick = async () => {
@@ -4876,14 +4914,14 @@ async function ocrPages(indices) {
     try { await window.api.ocrCancel(); } catch (e) { /* ignore */ }
   };
   try {
-    await window.api.ocrStart();
+    await window.api.ocrStart((store.prefs && store.prefs.ocrLang) || 'chi_tra+eng');
     pushHistory();
     for (let k = 0; k < indices.length; k++) {
       if (cancelled || progressCancelled) break;
       const i = indices[k];
       const pg = pages[i];
       setProgress(k / indices.length, '辨識第 ' + (i + 1) + ' 頁（' + (k + 1) + '/' + indices.length + '）…');
-      const renderScale = 300 / 72;
+      const renderScale = Math.max(72, Math.min(600, (store.prefs && store.prefs.ocrDpi) || 300)) / 72;
       const { canvas, vs } = await renderPageToCanvas(pg, renderScale);
       let ocrCanvas = canvas, coordScale = renderScale, skewAngle = 0;
       if (window.V7Core) {
@@ -5283,6 +5321,9 @@ Object.assign(actions, {
     status('海報已分割成 ' + saved.length + ' 張圖片');
   },
   jsConsole: async () => {
+    if (store.prefs && store.prefs.jsEnabled === false) {
+      status('文件 JavaScript 已在偏好設定停用'); return;
+    }
     const ok = await showModal('JavaScript 主控台（受限子集）',
       '<p class="hint">可用物件：doc.numPages、doc.page、doc.title、app.alert(msg)、console.log。無法存取檔案系統。</p>' +
       '<textarea id="js-code" rows="6">console.log("頁數：" + doc.numPages);</textarea>' +
@@ -5290,7 +5331,10 @@ Object.assign(actions, {
     if (!ok) return;
     const docApi = { numPages: pages.length, page: current + 1, title: metadata.title };
     try {
-      const logs = window.V8Core.evalDocScript($('#js-code').value, docApi);
+      const logsAll = window.V8Core.evalDocScript($('#js-code').value, docApi);
+      const logCap = Math.max(1, (store.prefs && store.prefs.jsConsoleLimit) || 200);
+      const logs = logsAll.slice(0, logCap)
+        .concat(logsAll.length > logCap ? ['…（輸出超過上限 ' + logCap + ' 行，已截斷）'] : []);
       await showModal('執行結果', '<p>' + esc(logs.join('\n') || '（無輸出）') + '</p>');
     } catch (err) {
       await showModal('執行錯誤', '<p>' + esc(err.message) + '</p>');
@@ -5412,6 +5456,14 @@ function bindUI() {
     if (!needDoc()) return;
     const files = await window.api.openFiles({ title: '選擇附件檔案', multi: true });
     if (!files.length) return;
+    const warnMB = (store.prefs && store.prefs.attachWarnSize) || 0;
+    const big = warnMB > 0 ? files.filter(f => (f.bytes ? f.bytes.length : 0) > warnMB * 1024 * 1024) : [];
+    if (big.length) {
+      const okBig = await showModal('附件過大警告',
+        '<p>' + big.map(f => esc(f.name) + '（' + (f.bytes.length / 1048576).toFixed(1) + ' MB）').join('<br>') +
+        '</p><p>超過偏好設定警告門檻 ' + warnMB + ' MB，仍要嵌入嗎？</p>');
+      if (!okBig) return;
+    }
     pushHistory();
     files.forEach(f => extras.attachments.push({ name: f.name, bytes: f.bytes }));
     buildAttachPanel();
@@ -5533,7 +5585,7 @@ window.AppBridge = {
   get docs() { return docs; }, get activeDoc() { return activeDoc; },
   status, showModal, needDoc, goPage, setScale, buildOutput, saveAs, fitWidth, fitPage,
   openDocument, pushHistory, buildAnnotList, buildFormPanel, renderPage,
-  drawOverlay, esc, escapeAttr, defaultSaveName,
+  drawOverlay, esc, escapeAttr, defaultSaveName, renderFormLayer,
   getFontBytes: async () => { if (!fontBytes) fontBytes = await window.api.readFont(); return fontBytes; },
   addAnn, setTool, refreshAll, buildThumbs, renderOutline, closeDoc, showWelcome,
   setCurrent: (i) => { current = i; },

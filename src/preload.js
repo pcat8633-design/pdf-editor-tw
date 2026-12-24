@@ -37,7 +37,7 @@ contextBridge.exposeInMainWorld('api', {
   storeSet: (data) => ipcRenderer.invoke('store-set', data),
   urlToPdf: (url) => ipcRenderer.invoke('url-to-pdf', url),
   htmlToPdf: (html) => ipcRenderer.invoke('html-to-pdf', html),
-  ocrStart: () => ipcRenderer.invoke('ocr-start'),
+  ocrStart: (lang) => ipcRenderer.invoke('ocr-start', lang),
   ocrRecognize: (dataUrl) => ipcRenderer.invoke('ocr-recognize', dataUrl),
   ocrCancel: () => ipcRenderer.invoke('ocr-cancel'),
   onOcrProgress: (cb) => ipcRenderer.on('ocr-progress', (_e, p) => cb(p)),

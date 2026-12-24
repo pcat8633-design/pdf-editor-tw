@@ -1015,8 +1015,11 @@ Object.assign(v3actions, {
       '完整結構標籤樹（PDF/UA）本工具不產生。</p>';
     const ok = await B.showModal('無障礙檢查', html, '自動修正並另存');
     if (!ok) return;
-    const fixed = await Core3.fixAccessibility({ PDFLib, bytes, lang: 'zh-Hant',
-      title: B.metadata.title || B.docs[B.activeDoc].name.replace(/\.pdf$/i, '') });
+    const prefs3 = (B.store && B.store.prefs) || {};
+    const fixed = await Core3.fixAccessibility({ PDFLib, bytes,
+      lang: prefs3.a11yLang || 'zh-Hant',
+      title: B.metadata.title ||
+        (prefs3.a11yTitleFromFile === false ? '' : B.docs[B.activeDoc].name.replace(/\.pdf$/i, '')) });
     await saveBytes(fixed, '-無障礙修正');
     B.status('無障礙基本修正完成');
   },

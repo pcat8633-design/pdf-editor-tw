@@ -497,7 +497,10 @@
     if (e.ctrlKey || e.metaKey) {
       if (!e.target.closest('#viewer')) return;
       e.preventDefault();
-      const factor = Math.max(0.5, Math.min(2, Math.exp(-dy * 0.0011)));
+      const smooth = !(B.store && B.store.prefs && B.store.prefs.smoothZoom === false);
+      const factor = smooth
+        ? Math.max(0.5, Math.min(2, Math.exp(-dy * 0.0011)))
+        : (dy < 0 ? 1.25 : 1 / 1.25); // 非平滑：固定級距
       B.setScale(B.scale * factor, { wheelFactor: factor, clientX: e.clientX, clientY: e.clientY });
       return;
     }

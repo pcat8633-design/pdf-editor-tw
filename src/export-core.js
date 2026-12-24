@@ -1031,9 +1031,9 @@
   async function buildPdf(opts) {
     var PDFLib = opts.PDFLib;
     ctxLib = PDFLib;
-    var out = await PDFLib.PDFDocument.create();
+    var out = await PDFLib.PDFDocument.create({ updateMetadata: false });
     out.registerFontkit(opts.fontkit);
-    var font = await out.embedFont(opts.fontBytes, { subset: true });
+    var font = await out.embedFont(opts.fontBytes, { subset: opts.embedSubset !== false });
     var srcDocs = [];
     for (var s = 0; s < opts.sources.length; s++) {
       srcDocs.push(opts.sources[s] ? await PDFLib.PDFDocument.load(opts.sources[s], { ignoreEncryption: true }) : null);
@@ -1246,6 +1246,9 @@
       if (opts.metadata.subject) out.setSubject(opts.metadata.subject);
       if (opts.metadata.keywords) out.setKeywords(String(opts.metadata.keywords).split(/[,，]/).map(function (x) { return x.trim(); }).filter(Boolean));
     }
+    if (opts.docLanguage && !opts.sanitize) {
+      try { out.catalog.set(PDFLib.PDFName.of('Lang'), PDFLib.PDFString.of(opts.docLanguage)); } catch (e) {}
+    }
     if (opts.icc && opts.icc.bytes && V9Core) {
       try { V9Core.embedOutputIntent(out, PDFLib, opts.icc.bytes, opts.icc); }
       catch (e) { if (opts.onWarning) opts.onWarning('ICC 嵌入失敗：' + e.message); }
@@ -1255,7 +1258,7 @@
       catch (e) { if (opts.onWarning) opts.onWarning('標籤樹寫入失敗：' + e.message); }
     }
     out.setProducer('繁中 PDF 編輯器');
-    out.setCreator('繁中 PDF 編輯器');
+    out.setCreator(opts.organization ? ('繁中 PDF 編輯器（' + opts.organization + '）') : '繁中 PDF 編輯器');
     if (opts.encrypt && out.encrypt) {
       out.encrypt({
         userPassword: opts.encrypt.userPassword || undefined,

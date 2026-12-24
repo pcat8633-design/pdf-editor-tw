@@ -255,6 +255,7 @@
     var doc = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
     var p = (opts && opts.permissions) || {};
     doc.encrypt({
+      algorithm: opts.algorithm === 'AES-128' ? 'AES-128' : 'AES-256',
       userPassword: opts.userPassword || undefined,
       ownerPassword: opts.ownerPassword || opts.userPassword || undefined,
       permissions: {
@@ -419,9 +420,11 @@
     }
     return words;
   }
-  async function ocrStartImpl() {
+  async function ocrStartImpl(lang) {
     ocrState.cancelled = false;
-    if (ocrState.mode) return true;
+    var langs = String(lang || 'chi_tra+eng').split('+').filter(Boolean);
+    if (ocrState.mode && ocrState.lang === langs.join('+')) return true;
+    if (ocrState.worker) { try { await ocrState.worker.terminate(); } catch (e) {} ocrState.worker = null; ocrState.mode = null; }
     try {
       var status = await invoke('ocr_status');
       if (status && status.cli && status.hasChiTra && status.hasEng) {
@@ -433,7 +436,7 @@
       await loadScriptOnce('node_modules/tesseract.js/dist/tesseract.min.js');
       var Tesseract = window.Tesseract;
       if (!Tesseract) throw new Error('OCR 元件載入失敗');
-      ocrState.worker = await Tesseract.createWorker(['chi_tra', 'eng'], 1, {
+      ocrState.worker = await Tesseract.createWorker(langs, 1, {
         workerPath: assetUrl('node_modules/tesseract.js/dist/worker.min.js'),
         corePath: assetUrl('node_modules/tesseract.js-core'),
         langPath: assetUrl('node_modules/@tesseract.js-data'),
@@ -444,7 +447,7 @@
             ocrState.progressCb(m.progress);
         }
       });
-      ocrState.mode = 'wasm';
+      ocrState.mode = 'wasm'; ocrState.lang = langs.join('+');
       return true;
     } catch (e) {
       ocrState.mode = null;
@@ -713,7 +716,7 @@
       var r = await invoke('web_to_pdf', { url: null, html: html });
       return (await convertResultToPdf(r)).bytes;
     },
-    ocrStart: function () { return ocrStartImpl(); },
+    ocrStart: function (lang) { return ocrStartImpl(lang); },
     ocrRecognize: async function (dataUrl) {
       if (ocrState.cancelled) throw new Error('已取消');
       if (!ocrState.mode) await ocrStartImpl();

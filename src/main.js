@@ -232,14 +232,20 @@ ipcMain.handle('html-to-pdf', async (_e, html) => {
     return new Uint8Array(await w.webContents.printToPDF({ printBackground: true, pageSize: 'A4' }));
   } finally { w.destroy(); }
 });
-let ocrWorker = null, ocrCancelled = false;
-ipcMain.handle('ocr-start', async () => {
+let ocrWorker = null, ocrCancelled = false, ocrLang = '';
+ipcMain.handle('ocr-start', async (_e, lang) => {
   ocrCancelled = false;
+  const want = String(lang || 'chi_tra+eng');
+  if (ocrWorker && ocrLang !== want) {
+    try { await ocrWorker.terminate(); } catch (e) { /* ignore */ }
+    ocrWorker = null;
+  }
+  ocrLang = want;
   if (!ocrWorker) {
     const ocr = require('./ocr.js');
     ocrWorker = await ocr.createOcrWorker(progress => {
       if (win && !win.isDestroyed()) win.webContents.send('ocr-progress', progress);
-    }, app.getPath('userData'));
+    }, app.getPath('userData'), ocrLang);
   }
   return true;
 });

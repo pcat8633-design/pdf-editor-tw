@@ -711,3 +711,6 @@ body.dark #split-pane{background:#33383f}
 .cs-cloud{border-radius:45% 55% 50% 50%/55% 45% 55% 45%}
 .cs-dashed{border-style:dashed}
 .cs-name{font-size:12px}
+
+/* #64 醒目標示表單欄位 */
+.form-widget-hl{background:rgba(255,235,130,.45)!important;outline:1.5px solid #d9a400}

@@ -71,7 +71,7 @@
       S('printFit', '列印預設縮放', 'select', 'fit', [['fit', '符合紙張'], ['actual', '實際大小']])
     ] },
     { id: 'security', name: '安全', settings: [
-      S('encryptMethod', '加密演算法', 'select', 'aes256', [['aes256', 'AES-256']]),
+      S('encryptMethod', '加密演算法', 'select', 'AES-256', [['AES-256', 'AES-256（建議）'], ['AES-128', 'AES-128（相容舊閱讀器）']]),
       S('warnCoverText', '存檔時警告遮蓋文字殘留', 'checkbox', true)
     ] },
     { id: 'signatures', name: '簽章', settings: [
@@ -83,9 +83,8 @@
       S('organization', '組織/單位', 'text', '')
     ] },
     { id: 'language', name: '語言', settings: [
-      S('uiLanguage', '介面語言', 'select', 'zh-TW', [['zh-TW', '繁體中文（台灣）']]),
-      S('docLanguage', '文件語言標記', 'text', 'zh-Hant')
-    ] },
+      S('docLanguage', '文件語言標記（另存時寫入 Lang）', 'text', 'zh-Hant')
+    ], note: '介面語言目前只有繁體中文（台灣），無其他語言包，故不提供假選項。' },
     { id: 'appearance', name: '外觀', settings: [
       S('dark', '深色模式', 'checkbox', false),
       S('accentColor', '強調色', 'color', '#1565c0')
@@ -114,12 +113,10 @@
       S('readRate', '朗讀速度（0.5–2）', 'number', 1),
       S('readPitch', '朗讀音調（0.5–2）', 'number', 1)
     ] },
-    { id: 'color', name: '色彩管理', settings: [
-      S('colorIntent', '色彩轉換意圖', 'select', 'relative', [['relative', '相對色度'], ['perceptual', '感應式'], ['saturation', '飽和度'], ['absolute', '絕對色度']])
-    ], note: 'ICC 設定檔管理未實作；灰階轉換與預檢可用。' },
+    { id: 'color', name: '色彩管理', settings: [],
+      note: '本程式無 ICC 色彩轉換管線，色彩意圖設定改了不會有效果，故移除假選項；灰階轉換與預檢可用。' },
     { id: 'fonts', name: '字型', settings: [
-      S('embedFonts', '另存時嵌入字型子集', 'checkbox', true),
-      S('fallbackFont', '替代字型', 'select', 'noto', [['noto', 'Noto Sans TC（內建）']])
+      S('embedFonts', '另存時嵌入字型子集（關閉=完整嵌入，檔案較大）', 'checkbox', true)
     ] },
     { id: 'measurement', name: '測量', settings: [
       S('measureUnit', '測量顯示單位', 'select', 'pt', [['pt', 'pt'], ['mm', 'mm'], ['cm', 'cm'], ['in', '英吋']]),
@@ -707,6 +704,36 @@
     return logs;
   }
 
+  /* #64 偏好接線輔助（純邏輯可測） */
+  function formatStampDate(fmt, d) {
+    d = d || new Date();
+    var p = function (n) { return String(n).padStart(2, '0'); };
+    return String(fmt || 'YYYY-MM-DD')
+      .replace(/YYYY/g, d.getFullYear()).replace(/MM/g, p(d.getMonth() + 1))
+      .replace(/DD/g, p(d.getDate())).replace(/HH/g, p(d.getHours()))
+      .replace(/mm/g, p(d.getMinutes())).replace(/ss/g, p(d.getSeconds()));
+  }
+  var MEASURE_PER_PT = { pt: 1, mm: 25.4 / 72, cm: 2.54 / 72, in: 1 / 72 };
+  function measureConvert(ptValue, unit, decimals, area) {
+    var f = MEASURE_PER_PT[unit] != null ? MEASURE_PER_PT[unit] : 1;
+    var v = ptValue * (area ? f * f : f);
+    var dec = Math.max(0, Math.min(4, decimals == null ? 1 : decimals));
+    return v.toFixed(dec);
+  }
+  function blankPageSize(kind, curW, curH) {
+    if (kind === 'letter') return { w: 612, h: 792 };
+    if (kind === 'same' && curW && curH) return { w: curW, h: curH };
+    return { w: 595, h: 842 }; // A4
+  }
+  function bookmarkZoomValue(kind, currentScale) {
+    if (kind === '100') return 1;
+    if (kind === 'keep') return currentScale || null;
+    return null; // fit = 不指定縮放，閱讀器符合頁面
+  }
+  function clampNum(v, lo, hi, def) {
+    v = parseFloat(v); if (!isFinite(v)) return def;
+    return Math.max(lo, Math.min(hi, v));
+  }
   var api = {
     PREF_CATEGORIES: PREF_CATEGORIES,
     prefDefaults: prefDefaults, mergePrefs: mergePrefs,
@@ -722,6 +749,8 @@
     buildContentTree: buildContentTree,
     hexToRgbArr: hexToRgbArr, rgbArrToHex: rgbArrToHex,
     evalArithmetic: evalArithmetic, evalDocScript: evalDocScript,
+    formatStampDate: formatStampDate, measureConvert: measureConvert,
+    blankPageSize: blankPageSize, bookmarkZoomValue: bookmarkZoomValue, clampNum: clampNum,
     PASSWORD_POLICIES: PASSWORD_POLICIES, validatePasswordPolicy: validatePasswordPolicy
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

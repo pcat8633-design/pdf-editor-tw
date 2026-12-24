@@ -380,6 +380,18 @@
     }).observe(zoomLabel, { childList: true, characterData: true, subtree: true });
   }
 
+  /* #64 啟動自動檢查更新（預設關；需填更新網址） */
+  setTimeout(async () => {
+    try {
+      const b = B(); const p = b && b.store && b.store.prefs;
+      if (!p || !p.updateAutoCheck || !p.updateUrl) return;
+      const info = await window.api.checkUpdate(p.updateUrl);
+      const ver = (document.title.match(/v([0-9.]+)/) || [])[1] || '0.0.0';
+      if (info && info.version && info.version !== ver)
+        b.status('有新版本 ' + info.version + '（目前 ' + ver + '），可到幫助 → 檢查更新下載');
+    } catch (e) { /* 離線忽略 */ }
+  }, 4000);
+
   /* ---------- 參考快捷鍵 ---------- */
   document.addEventListener('keydown', (e) => {
     if (!backstage.hidden && e.key === 'Escape') {
@@ -391,7 +403,8 @@
       qlInput.select();
       return;
     }
-    if (e.altKey && !e.ctrlKey && !e.metaKey && /^[a-zA-Z]$/.test(e.key)) {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && /^[a-zA-Z]$/.test(e.key) &&
+        !(B() && B().store && B().store.prefs && B().store.prefs.altAccessKeys === false)) {
       const letter = e.key.toUpperCase();
       const cands = $$('.tab[data-access="' + letter + '"]').filter((t) => !t.hidden);
       if (cands.length) {

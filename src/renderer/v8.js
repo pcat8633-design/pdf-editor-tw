@@ -28,6 +28,10 @@ function applyPrefs(startup) {
   setChk('#opt-flatten', p.flattenOnSave);
   if (p.accentColor) document.documentElement.style.setProperty('--accent', p.accentColor);
   if (window.RibbonDisplay) window.RibbonDisplay.apply(p);
+  const stampSel = $('#opt-stamp');
+  if (stampSel && p.stampDefault && Array.from(stampSel.options).some(o => o.value === p.stampDefault))
+    stampSel.value = p.stampDefault;
+  if (B.renderFormLayer) B.renderFormLayer();
   if (startup && p.ribbonCollapsed) document.body.classList.add('ribbon-collapsed');
   if (Array.isArray(B.store.recent) && p.recentCount > 0)
     B.store.recent = B.store.recent.slice(0, p.recentCount);
@@ -35,13 +39,8 @@ function applyPrefs(startup) {
 }
 
 /* ---------- 偏好設定中心 ---------- */
-const UNWIRED_PREFS = new Set(['smoothZoom','notePopup','highlightFields','ocrLang',
-  'ocrDpi','ocrPreprocess','optimizeOnSave','printFit','encryptMethod','warnCoverText',
-  'organization','uiLanguage','docLanguage','altAccessKeys','thumbBatch','renderScaleCap',
-  'textCachePages','a11yLang','a11yTitleFromFile','readRate','readPitch','colorIntent',
-  'embedFonts','fallbackFont','measureUnit','measureDecimals','stampDefault',
-  'stampDateFormat','bookmarkZoom','newPageSize','attachWarnSize','layerDefaultVisible',
-  'jsEnabled','jsConsoleLimit','updateAutoCheck','recoveryEnabled']);
+/* #64：偏好已逐項接線或移除，無未接線項目（保留機制供未來誠實標示） */
+const UNWIRED_PREFS = new Set([]);
 function prefInputHtml(s, val) {
   if (UNWIRED_PREFS.has(s.key)) s = Object.assign({}, s, { label: s.label + '（尚未接線，改了暫無效果）' });
   const id = 'pref-' + s.key;

@@ -5,6 +5,7 @@ async function encryptPdf(bytes, opts) {
   const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
   const p = opts.permissions || {};
   doc.encrypt({
+    algorithm: opts.algorithm === 'AES-128' ? 'AES-128' : 'AES-256',
     userPassword: opts.userPassword || undefined,
     ownerPassword: opts.ownerPassword || opts.userPassword || undefined,
     permissions: {

@@ -17,9 +17,11 @@ function langDir(baseDir) {
   return dir;
 }
 
-async function createOcrWorker(onProgress, baseDir) {
+async function createOcrWorker(onProgress, baseDir, lang) {
   const { createWorker } = require('tesseract.js');
-  const worker = await createWorker(['chi_tra', 'eng'], 1, {
+  const langs = String(lang || 'chi_tra+eng').split('+')
+    .filter(c => ['chi_tra', 'eng'].includes(c));
+  const worker = await createWorker(langs.length ? langs : ['chi_tra', 'eng'], 1, {
     langPath: langDir(baseDir),
     gzip: true,
     cacheMethod: 'none',
