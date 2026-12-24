@@ -37,6 +37,7 @@ pub fn run() {
             commands::web_search,
             commands::email_document,
             commands::open_app_folder,
+            commands::open_folder,
             commands::hf_search,
             commands::hf_files,
             commands::model_download,

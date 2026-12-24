@@ -55,6 +55,7 @@ contextBridge.exposeInMainWorld('api', {
   verifySignatures: (bytes) => ipcRenderer.invoke('verify-signatures', bytes),
   tsaRequest: (url, hashHex) => ipcRenderer.invoke('tsa-request', url, hashHex),
   openAppFolder: () => ipcRenderer.invoke('open-app-folder'),
+  openFolder: (target) => ipcRenderer.invoke('open-folder', target),
   watchFolderStart: (folder) => ipcRenderer.invoke('watch-folder-start', folder),
   watchFolderStop: () => ipcRenderer.invoke('watch-folder-stop'),
   onWatchConverted: (cb) => ipcRenderer.on('watch-converted', (_e, p) => cb(p))

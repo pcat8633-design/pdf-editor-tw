@@ -250,12 +250,17 @@ pub fn llama_runtime_info(model_dir: &str, bundled_dir: Option<&str>) -> Value {
             exists,
         )
     };
-    let (vulkan_path, vulkan_installed) = if model_dir.is_empty() {
-        (String::new(), false)
+    let (vulkan_dir, vulkan_path, vulkan_exists, vulkan_installed) = if model_dir.is_empty() {
+        (String::new(), String::new(), false, false)
     } else {
         let vp = llama_runtime_server_path_variant(Path::new(model_dir), "vulkan");
-        let ok = vp.exists() && server_has_gpu_backend(&vp);
-        (vp.to_string_lossy().into_owned(), ok)
+        let exists = vp.exists();
+        let ok = exists && server_has_gpu_backend(&vp);
+        (
+            llama_runtime_dir_variant(Path::new(model_dir), "vulkan")
+                .to_string_lossy().into_owned(),
+            vp.to_string_lossy().into_owned(), exists, ok,
+        )
     };
     let bundled_has_gpu = bundled_path.as_ref()
         .map(|p| server_has_gpu_backend(p)).unwrap_or(false);
@@ -274,14 +279,20 @@ pub fn llama_runtime_info(model_dir: &str, bundled_dir: Option<&str>) -> Value {
         "installed": bundled_path.is_some() || downloaded,
         "bundled": bundled_path.is_some(),
         "bundledPath": bundled_str,
+        "downloaded": downloaded,
         "downloadedPath": downloaded_path,
+        "expectedPath": if model_dir.is_empty() { String::new() }
+            else { llama_runtime_server_path(Path::new(model_dir)).to_string_lossy().into_owned() },
         "bundledHasGpu": bundled_has_gpu,
         "vulkan": {
             "version": LLAMA_RUNTIME_VERSION, "variant": "vulkan",
             "assetName": LLAMA_VULKAN_ASSET, "url": LLAMA_VULKAN_URL,
             "sha256": LLAMA_VULKAN_SHA256, "sizeBytes": LLAMA_VULKAN_SIZE,
             "license": "MIT", "source": LLAMA_RUNTIME_SOURCE,
-            "path": vulkan_path, "installed": vulkan_installed
+            "runtimeDir": vulkan_dir,
+            "path": if vulkan_exists { vulkan_path.clone() } else { String::new() },
+            "expectedPath": vulkan_path, "downloaded": vulkan_exists,
+            "installed": vulkan_installed
         }
     })
 }

@@ -713,6 +713,7 @@
     },
     appVersion: function () { return invoke('app_version'); },
     openAppFolder: function () { return invoke('open_app_folder'); },
+    openFolder: function (target) { return invoke('open_folder', { target: target || '' }); },
 
     /* v12 全功能：Rust command + 前端等效實作 */
     urlToPdf: async function (url) {

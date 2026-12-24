@@ -565,6 +565,26 @@ pub fn email_document(
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// 開啟指定資料夾（llama.cpp 存放位置等）：只開資料夾，
+/// 傳入檔案時開其所在資料夾，絕不執行檔案。
+#[tauri::command]
+pub fn open_folder(app: tauri::AppHandle, target: String) -> Result<String, String> {
+    let t = PathBuf::from(target.trim());
+    if target.trim().is_empty() || !t.exists() {
+        return Err(format!("資料夾不存在：{}", target));
+    }
+    let dir = if t.is_dir() {
+        t
+    } else {
+        t.parent().map(|p| p.to_path_buf())
+            .ok_or_else(|| "找不到所在資料夾".to_string())?
+    };
+    app.opener()
+        .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|e| format!("開啟資料夾失敗：{}", e))?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub fn open_app_folder(app: tauri::AppHandle) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;

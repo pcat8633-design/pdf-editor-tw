@@ -300,7 +300,10 @@ function buildPanel() {
     '<div class="row"><label>llama-server</label>' +
     '<input id="mm-server-path" type="text" placeholder="留空自動偵測 PATH">' +
     '<button id="mm-server-pick">選擇…</button>' +
-    '<button id="mm-server-save">儲存</button></div>' +
+    '<button id="mm-server-save">儲存</button>' +
+    '<button id="mm-server-open">開啟存放資料夾</button></div>' +
+    '<p class="hint" id="mm-server-path-hint">llama.cpp 存放路徑與下載偵測狀態見上方狀態卡；' +
+    '未填路徑時自動偵測內建版／一鍵下載版。</p>' +
     '<div class="row"><label>llama port</label>' +
     '<input id="mm-port" type="number" min="1024" max="65535" style="width:90px">' +
     '<button id="mm-port-save">儲存</button></div>' +
@@ -378,6 +381,19 @@ function buildPanel() {
     await refreshStatus();
     msg('llama-server 路徑已儲存。');
   });
+  $('#mm-server-open', back).addEventListener('click', async () => {
+    const manual = $('#mm-server-path', back).value.trim();
+    const rt = (lastStatus && lastStatus.llamaRuntime) || {};
+    const llama = (lastStatus && lastStatus.llamaServer) || {};
+    const target = manual || llama.path || rt.path || rt.bundledPath ||
+      rt.downloadedPath || '';
+    if (!target) {
+      msg('尚未偵測到 llama.cpp 存放路徑（內建版未偵測到、一鍵下載版未下載）；' +
+        '預定下載位置：' + (rt.expectedPath || '（未知）'));
+      return;
+    }
+    await openLlamaFolder(target);
+  });
   $('#mm-port-save', back).addEventListener('click', async () => {
     const port = parseInt($('#mm-port', back).value, 10);
     prefs().llamaPort = (port >= 1024 && port <= 65535) ? port : 8080;
@@ -419,6 +435,24 @@ async function refreshAll() {
   await Promise.all([refreshStatus(), refreshLocal()]);
 }
 
+
+/* llama.cpp 存放路徑 + 開啟資料夾按鈕（#78 併案）：路徑不存在時
+   只顯示預定位置、不給按鈕，避免按了才報錯。 */
+function llamaPathRow(label, state, pathText, openTarget) {
+  return '<div class="mm-llama-row"><span>' + esc(label) + '：<b>' +
+    esc(state) + '</b></span>' +
+    (pathText ? '<span class="mm-path" title="' + esc(pathText) + '">' +
+      esc(pathText) + '</span>' : '') +
+    (openTarget ? '<button type="button" data-open-folder="' +
+      esc(openTarget) + '">開啟資料夾</button>' : '') + '</div>';
+}
+async function openLlamaFolder(target) {
+  try {
+    if (!window.api.openFolder) throw new Error('此版本後端不支援開啟資料夾，請更新程式。');
+    await window.api.openFolder(target);
+    msg('已開啟資料夾：' + target);
+  } catch (e) { msg('開啟資料夾失敗：' + errText(e)); }
+}
 
 /* 狀態卡（#46）：目前模型一眼看懂——使用中/啟動中/未啟動、引擎、裝置、
    端點、已下載數、下載進度；已下載與使用中的關係寫清楚。 */
@@ -468,6 +502,28 @@ function renderStatusCard(s) {
         (ollamaModels.length ? esc(ollamaModels.join('、')) : '（尚無）')
       : '未偵測到（' + esc(ollama.url || 'http://localhost:11434') + '）') +
     '</b></span></div>';
+  /* llama.cpp 存放路徑與下載偵測狀態（#78 併案）：內建/一鍵下載 CPU/
+     GPU Vulkan 分開標明已偵測或未下載，不再只寫「已就緒」。 */
+  const rt = s.llamaRuntime || {};
+  const vk = rt.vulkan || {};
+  const curPath = llama.path || rt.path || '';
+  html += '<div class="mm-llama-box" id="mm-llama-paths">' +
+    '<b>llama.cpp 存放位置與下載偵測</b>' +
+    llamaPathRow('目前使用', llama.found
+      ? '已偵測到' + (llama.source ? '（' + llama.source + '）' : '')
+      : '未偵測到（尚未安裝）', curPath, curPath) +
+    llamaPathRow('內建版（CPU）', rt.bundled ? '已偵測到（隨程式附帶）' : '未偵測到',
+      rt.bundledPath || '', rt.bundledPath || '') +
+    llamaPathRow('一鍵下載版（CPU）', rt.downloaded ? '已下載' : '未下載',
+      rt.downloaded ? (rt.downloadedPath || '') :
+        (rt.expectedPath ? '預定位置：' + rt.expectedPath : ''),
+      rt.downloaded ? (rt.downloadedPath || '') : '') +
+    llamaPathRow('GPU 版（Vulkan）', vk.installed ? '已下載（可使用）'
+      : vk.downloaded ? '已下載但檔案不完整（缺 GPU 後端，請重新下載）' : '未下載',
+      vk.installed || vk.downloaded ? (vk.path || '') :
+        (vk.expectedPath ? '預定位置：' + vk.expectedPath : ''),
+      (vk.installed || vk.downloaded) ? (vk.path || '') : '') +
+    '</div>';
   if (llama.missingFiles && llama.missingFiles.length)
     html += '<div class="hint mm-files-warn">⚠ llama-server 檔案不齊全，缺少：' +
       esc(llama.missingFiles.join('、')) +
@@ -493,6 +549,8 @@ function renderStatusCard(s) {
   box.innerHTML = html;
   const rtBtn = $('#mm-runtime-install-status', panel);
   if (rtBtn) rtBtn.addEventListener('click', () => installRuntime(true));
+  box.querySelectorAll('[data-open-folder]').forEach(b =>
+    b.addEventListener('click', () => openLlamaFolder(b.dataset.openFolder)));
 }
 
 async function refreshStatus() {
@@ -515,9 +573,17 @@ async function refreshStatus() {
     const rt = s.llamaRuntime || {};
     const rh = $('#mm-runtime-hint', panel);
     if (rh && rt.version) rh.textContent = rt.installed
-      ? 'llama-server 已安裝（llama.cpp ' + rt.version + '，MIT 授權，來源 ' + rt.source +
-        '）：' + rt.path + '。按模型的「啟動」即可使用。'
-      : '還沒有 llama-server 也沒關係：按「一鍵下載 llama-server」，程式會從 llama.cpp 官方 ' +
+      ? 'llama-server 偵測狀態：' +
+        (rt.bundled ? '內建版已偵測到（' + rt.bundledPath + '）' : '內建版未偵測到') + '；' +
+        (rt.downloaded ? '一鍵下載版已下載（' + rt.downloadedPath + '）'
+          : '一鍵下載版未下載（預定位置：' + (rt.expectedPath || '') + '）') + '；' +
+        ((rt.vulkan && rt.vulkan.installed)
+          ? 'GPU 版已下載（' + rt.vulkan.path + '）'
+          : 'GPU 版未下載（預定位置：' + ((rt.vulkan && rt.vulkan.expectedPath) || '') + '）') +
+        '。llama.cpp ' + rt.version + '，MIT 授權，來源 ' + rt.source +
+        '。存放路徑與開啟資料夾按鈕在上方狀態卡。'
+      : 'llama-server 偵測狀態：內建版未偵測到、一鍵下載版未下載（預定位置：' +
+        (rt.expectedPath || '') + '）。還沒有也沒關係：按「一鍵下載 llama-server」，程式會從 llama.cpp 官方 ' +
         'GitHub Releases（' + rt.source + '，MIT 授權）下載固定版本 ' + rt.version +
         ' Windows CPU x64 包（約 27 MB）、驗證 SHA-256 後自動設定路徑，' +
         '下載完就能按模型的「啟動」。也可以手動指定路徑，或改用 Ollama。';

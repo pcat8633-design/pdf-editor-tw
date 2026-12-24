@@ -74,6 +74,7 @@ const VC_URL = 'https://aka.ms/vs/17/release/vc_redist.x64.exe';
 let store = { prefs: { llmEngine: 'llama', aiDeviceMode: 'cpu', llmLlamaModel: 'model-a.gguf' } };
 let win = null;
 const openExternalCalls = [];
+const openFolderCalls = [];
 let clipText = null;
 const models = [
   { name: 'model-a.gguf', repoId: 'org/a', repoFolder: 'org__a', size: 2000000000,
@@ -90,6 +91,7 @@ ipcMain.handle('store-set', async (_e, d) => { store = Object.assign({}, store, 
 ipcMain.handle('read-font', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/NotoSansTC-Regular.otf'))));
 ipcMain.handle('read-icc', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/sRGB.icc'))));
 ipcMain.handle('open-external', async (_e, url) => { openExternalCalls.push(url); return true; });
+ipcMain.handle('open-folder', async (_e, t) => { openFolderCalls.push(t); return t; });
 ipcMain.handle('clipboard-write-text', async (_e, t) => { clipText = t; return true; });
 for (const ch of ['open-pdf','open-files','save-pdf','save-file','choose-folder',
   'encrypt-pdf','sign-pdf','office-to-pdf','scanner-list','scanner-scan','verify-signatures',
@@ -105,10 +107,17 @@ ipcMain.handle('model-list', async () => ({ dir: 'C:\\models', models,
     sizeBytesApprox: 1000000000, ramGb: 4, license: 'mit', ollamaModel: 'rec',
     note: '測試推薦' }] }));
 ipcMain.handle('model-status', async () => ({ dir: 'C:\\models', inference,
-  llamaServer: { found: true, path: 'C:\\app\\llama-server.exe', filesOk: false, missingFiles: ['ggml.dll'] },
+  llamaServer: { found: true, path: 'C:\\app\\llama.cpp\\llama-server.exe',
+    source: '本程式內建（llama.cpp b13642）', filesOk: false, missingFiles: ['ggml.dll'] },
   ollama: { running: false, url: 'http://localhost:11434', models: [] },
-  llamaRuntime: { version: 'b13642', installed: true, bundledHasGpu: false,
-    vulkan: { installed: false } },
+  llamaRuntime: { version: 'b13642', installed: true, bundled: true, bundledHasGpu: false,
+    path: 'C:\\app\\llama.cpp\\llama-server.exe',
+    bundledPath: 'C:\\app\\llama.cpp\\llama-server.exe',
+    downloaded: false, downloadedPath: '',
+    expectedPath: 'C:\\models\\runtime\\llama.cpp-b13642\\llama-server.exe',
+    runtimeDir: 'C:\\models\\runtime\\llama.cpp-b13642',
+    vulkan: { installed: false, downloaded: false, path: '',
+      expectedPath: 'C:\\models\\runtime\\llama.cpp-b13642-vulkan\\llama-server.exe' } },
   gpus: [] }));
 ipcMain.handle('model-files', async () => ({ id: 'org/rec', license: 'mit', gated: false,
   files: [{ name: 'rec-model.gguf', size: 1000000000 }] }));
@@ -155,6 +164,20 @@ app.whenReady().then(async () => {
     '狀態卡下載進度欄位（閒置）');
   ok(card.text.includes('檔案不齊全') && card.text.includes('ggml.dll'),
     '狀態卡缺檔警告列出缺哪個 DLL');
+  ok(card.text.includes('llama.cpp 存放位置與下載偵測') &&
+     card.text.includes('C:\\app\\llama.cpp\\llama-server.exe') &&
+     card.text.includes('內建版（CPU）：已偵測到') &&
+     card.text.includes('一鍵下載版（CPU）：未下載') &&
+     card.text.includes('GPU 版（Vulkan）：未下載') &&
+     card.text.includes('llama.cpp-b13642-vulkan'),
+    '狀態卡 llama.cpp 路徑+內建/下載/GPU 偵測狀態明確');
+  const openBtns = await js(`document.querySelectorAll('#mm-llama-paths [data-open-folder]').length`);
+  ok(openBtns >= 1, '狀態卡有開啟資料夾按鈕（' + openBtns + '）');
+  await js(`document.querySelector('#mm-llama-paths [data-open-folder]').click()`);
+  await sleep(400);
+  ok(openFolderCalls.length === 1 &&
+     openFolderCalls[0] === 'C:\\app\\llama.cpp\\llama-server.exe',
+    '點擊開啟資料夾呼叫 openFolder bridge 且路徑精確：' + JSON.stringify(openFolderCalls));
   const local = await js(`document.getElementById('mm-local').innerText`);
   ok(local.includes('使用中') && local.includes('運行中・埠 8080') &&
      local.includes('已下載') && local.includes('未完成・可續傳'),

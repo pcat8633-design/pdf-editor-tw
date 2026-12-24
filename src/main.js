@@ -385,6 +385,16 @@ ipcMain.handle('tsa-request', async (_e, url, hashHex) => {
   return { status: r.status, granted: r.granted, genTime: r.genTime,
     tokenBytes: r.tokenBytes ? new Uint8Array(r.tokenBytes) : null };
 });
+/* 開啟指定資料夾（llama.cpp 存放位置等）：只開資料夾本身，
+   傳入檔案路徑時開其所在資料夾，絕不執行檔案。 */
+ipcMain.handle('open-folder', async (_e, target) => {
+  const t = String(target || '');
+  if (!t || !fs.existsSync(t)) throw new Error('資料夾不存在：' + (t || '（未指定）'));
+  const dir = fs.statSync(t).isDirectory() ? t : path.dirname(t);
+  const err = await shell.openPath(dir);
+  if (err) throw new Error('開啟資料夾失敗：' + err);
+  return dir;
+});
 ipcMain.handle('open-app-folder', async () => {
   const dir = app.isPackaged ? path.dirname(app.getPath('exe')) : path.join(__dirname, '..');
   await shell.openPath(dir);

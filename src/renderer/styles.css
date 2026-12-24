@@ -528,6 +528,8 @@ body.dark .zoom-icons button{color:#b9c9dc}
 .mm-click:hover{background:var(--btn-hover)}
 .mm-badge{font-size:11px;border:1px solid var(--accent);color:var(--accent);border-radius:8px;padding:0 6px;vertical-align:1px}
 .mm-path{flex:1;min-width:0;word-break:break-all;font-size:13px}
+.mm-llama-box{margin:8px 0;padding:8px;border:1px solid var(--border,#ccc);border-radius:6px}
+.mm-llama-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:4px 0}
 .mm-progress{height:14px;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--panel)}
 #mm-progress-fill{height:100%;width:0;background:var(--accent);transition:width .15s}
 #mm-progress-text{flex:1}

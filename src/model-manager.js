@@ -152,15 +152,21 @@ function llamaRuntimeInfo(modelDir, opts) {
   return Object.assign({}, LLAMA_RUNTIME, {
     runtimeDir: dir,
     /* path/installed 供既有 UI 顯示：內建優先，其次一鍵下載 */
-    path: bundledPath || serverPath,
+    path: bundledPath || (downloaded ? serverPath : ''),
     installed: !!(bundledPath || downloaded),
     bundled: !!bundledPath,
     bundledPath,
+    downloaded,
     downloadedPath: downloaded ? serverPath : '',
+    expectedPath: serverPath,
     vulkan: (() => {
       const vp = modelDir ? llamaRuntimeServerPath(modelDir, 'vulkan') : '';
+      const exists = !!(vp && fs.existsSync(vp));
       return Object.assign({}, LLAMA_RUNTIME_VULKAN, {
-        path: vp, installed: !!(vp && fs.existsSync(vp) && serverHasGpuBackend(vp))
+        runtimeDir: modelDir ? llamaRuntimeDir(modelDir, 'vulkan') : '',
+        path: exists ? vp : '', expectedPath: vp,
+        downloaded: exists,
+        installed: !!(exists && serverHasGpuBackend(vp))
       });
     })(),
     bundledHasGpu: bundledPath ? serverHasGpuBackend(bundledPath) : false
