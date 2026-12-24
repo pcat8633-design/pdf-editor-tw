@@ -12,22 +12,23 @@ let blocksPageObj = null;
 let hoverBox = null;
 let editor = null; // {el, toolbar, ann|null, block, pageIdx}
 
-async function ensureBlocks() {
-  const pg = B.pages[B.current];
+async function ensureBlocks(pageIdx) {
+  const idx = pageIdx == null ? B.current : pageIdx;
+  const pg = B.pages[idx];
   if (!pg || pg.blank || pg.imageDataUrl) {
-    blocks = []; blocksPage = B.current; blocksPageObj = pg || null; return blocks;
+    blocks = []; blocksPage = idx; blocksPageObj = pg || null; return blocks;
   }
   // 以頁面物件本身判快取：換文件後頁碼相同也不能沿用舊文件的區塊
   if (blocksPageObj === pg && blocks.length) return blocks;
   const { items } = await B.pageText(pg);
   blocks = Core3.groupTextBlocks(items);
-  blocksPage = B.current;
+  blocksPage = idx;
   blocksPageObj = pg;
   return blocks;
 }
-function blockAt(px, py) {
+function blockAt(px, py, pageIdx) {
   // 已編輯過的區塊優先
-  const pg = B.pages[B.current];
+  const pg = B.pages[pageIdx == null ? B.current : pageIdx];
   const ann = (pg.anns || []).filter(a => a.type === 'textblock')
     .find(a => px >= a.x - 4 && px <= a.x + a.w + 4 && py >= a.y - 4 && py <= a.y + a.h + 4);
   if (ann) return { ann, x: ann.x, y: ann.y, w: ann.w, h: ann.h, text: ann.text,
@@ -35,9 +36,10 @@ function blockAt(px, py) {
   return blocks.find(b => px >= b.x - 4 && px <= b.x + b.w + 4 &&
     py >= b.y - 3 && py <= b.y + b.h + 3) || null;
 }
-function viewRect(x, y, w, h) {
-  const c1 = B.pdfToView(x, y + h);
-  const c2 = B.pdfToView(x + w, y);
+function viewRect(x, y, w, h, toView) {
+  const conv = toView || B.pdfToView;
+  const c1 = conv(x, y + h);
+  const c2 = conv(x + w, y);
   return { left: Math.min(c1[0], c2[0]), top: Math.min(c1[1], c2[1]),
     width: Math.abs(c2[0] - c1[0]), height: Math.abs(c2[1] - c1[1]) };
 }
@@ -81,8 +83,9 @@ function commitEditor(save) {
   if (!ed.ann && !text && !ed.cover) { B.drawOverlay(); return; } // 新增文字沒打字：什麼都不做
   B.pushHistory();
   const rect = ed.currentRect; // view px
-  const [px1, py1] = B.viewToPdf(rect.left, rect.top + rect.height);
-  const [px2, py2] = B.viewToPdf(rect.left + rect.width, rect.top);
+  const toPdf = ed.toPdf || B.viewToPdf;
+  const [px1, py1] = toPdf(rect.left, rect.top + rect.height);
+  const [px2, py2] = toPdf(rect.left + rect.width, rect.top);
   const data = {
     type: 'textblock',
     x: Math.min(px1, px2), y: Math.min(py1, py2),
@@ -114,13 +117,15 @@ function commitEditor(save) {
   }
   B.buildAnnotList();
   B.drawOverlay();
+  if (ed.onCommit) ed.onCommit(ed.pageIdx);
 }
 
 function openEditor(block, opts) {
   opts = opts || {};
   commitEditor(true);
   hideHover();
-  const pg = B.pages[B.current];
+  const pageIdx = opts.pageIdx == null ? B.current : opts.pageIdx;
+  const pg = B.pages[pageIdx];
   const style = {
     size: (block.ann && block.ann.size) || Math.round(block.fontSize || 14),
     color: (block.ann && block.ann.color) || '#000000',
@@ -131,7 +136,7 @@ function openEditor(block, opts) {
     lineHeight: block.lineHeight || 1.3,
     fontFamily: (block.ann && block.ann.fontFamily) || 'sans'
   };
-  const r = viewRect(block.x, block.y, block.w, Math.max(block.h, style.size * 1.4));
+  const r = viewRect(block.x, block.y, block.w, Math.max(block.h, style.size * 1.4), opts.toView);
   const wrap = document.createElement('div');
   wrap.className = 'te-wrap';
   wrap.style.left = r.left + 'px';
@@ -153,7 +158,7 @@ function openEditor(block, opts) {
   wrap.appendChild(moveHandle);
   wrap.appendChild(el);
   wrap.appendChild(resizeHandle);
-  $('#page-holder').appendChild(wrap);
+  (opts.holder || $('#page-holder')).appendChild(wrap);
 
   const toolbar = document.createElement('div');
   toolbar.className = 'te-toolbar';
@@ -176,7 +181,8 @@ function openEditor(block, opts) {
   document.body.appendChild(toolbar);
 
   const coverOrig = opts.cover !== false && !(block.ann && block.ann.cover === false);
-  editor = { el, wrap, toolbar, ann: block.ann || null, pageIdx: B.current,
+  editor = { el, wrap, toolbar, ann: block.ann || null, pageIdx,
+    scaleVal: opts.scaleVal || null, toPdf: opts.toPdf || null, onCommit: opts.onCommit || null,
     style, cover: coverOrig, currentRect: r,
     origEraseRect: !coverOrig ? null
       : (block.eraseRect || (block.ann && block.ann.eraseRect) ||
@@ -184,7 +190,7 @@ function openEditor(block, opts) {
     origText: normText(block.text || ''), origStyle: JSON.stringify(style),
     origRect: { left: r.left, top: r.top, width: Math.max(80, r.width) } };
   const applyStyle = () => {
-    const s = B.scale;
+    const s = editor.scaleVal || B.scale;
     el.style.fontSize = (style.size * s) + 'px';
     el.style.lineHeight = String(style.lineHeight);
     el.style.color = style.color;
@@ -283,6 +289,28 @@ function openEditor(block, opts) {
   void pg;
 }
 
+/* 各檢視模式共用原地編輯入口（#71）：連續/雙頁/分割傳入該頁 holder 與座標轉換，
+   不再跳「編輯原文」視窗。 */
+async function openInlineAt(o) {
+  const pg = B.pages[o.pageIdx];
+  if (!pg || pg.blank || pg.imageDataUrl) { B.status('此頁沒有原文文字'); return false; }
+  await ensureBlocks(o.pageIdx);
+  const block = blockAt(o.px, o.py, o.pageIdx);
+  if (!block) { B.status('這裡沒有文字區塊；要用「文字框」工具在空白處新增文字'); return false; }
+  openEditor(block, { cover: true, pageIdx: o.pageIdx, holder: o.holder,
+    scaleVal: o.scaleVal, toView: o.toView, toPdf: o.toPdf, onCommit: o.onCommit,
+    clientX: o.clientX, clientY: o.clientY });
+  return true;
+}
+function openInlineNew(o) {
+  const size = o.size || 16;
+  const block = { x: o.px, y: o.py - size * 1.4, w: o.widthPt || 320,
+    h: size * 1.4, text: '', fontSize: size, lineHeight: 1.3 };
+  openEditor(block, { cover: false, pageIdx: o.pageIdx, holder: o.holder,
+    scaleVal: o.scaleVal, toView: o.toView, toPdf: o.toPdf, onCommit: o.onCommit });
+  return true;
+}
+
 /* ---------- 攔截 overlay 事件 ---------- */
 const overlay = $('#overlay');
 let textDrag = null;
@@ -358,5 +386,6 @@ document.addEventListener('pointerdown', (e) => {
   }
 }, true);
 
-window.TextEdit = { ensureBlocks, blockAt, openEditor, commitEditor,
+window.TextEdit = { ensureBlocks, blockAt, openEditor, commitEditor, openInlineAt, openInlineNew,
+  get editor() { return editor; },
   get blocks() { return blocks; } };

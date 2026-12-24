@@ -231,7 +231,9 @@ function bindScrollPageEdit(holder, idx) {
     }
     if (B.pendingPlace ||
         ['text', 'typewriter', 'note', 'stamp', 'placeholder', 'edittext'].includes(tool)) {
-      await B.altClickAnn(idx, px, py);
+      await B.altClickAnn(idx, px, py, { holder, scaleVal: scrollScale,
+        clientX: e.clientX, clientY: e.clientY,
+        onCommit: () => refreshScrollAnns(idx) }); // #71 原地編輯
       refreshScrollAnns(idx);
       return;
     }

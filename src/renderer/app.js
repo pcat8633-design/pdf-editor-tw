@@ -592,6 +592,38 @@ function viewToPdfAlt(vx, vy, pg, scaleVal) {
   if (vs.rot === 270) return [vs.baseW - y, vs.baseH - x];
   return [x, vs.baseH - y];
 }
+function pdfToViewAlt(x, y, pg, scaleVal) {
+  const vs = pageViewSize(pg), s = scaleVal;
+  if (vs.rot === 90) return [y * s, x * s];
+  if (vs.rot === 180) return [(vs.baseW - x) * s, y * s];
+  if (vs.rot === 270) return [(vs.baseH - y) * s, (vs.baseW - x) * s];
+  return [x * s, (vs.baseH - y) * s];
+}
+/* #71 各模式原地文字編輯：ctx={holder,scaleVal,clientX,clientY,onCommit}，
+   無 ctx 時用單頁 holder。永遠不跳窗。 */
+async function inlineEditAt(pageIdx, px, py, ctx) {
+  ctx = ctx || {};
+  if (!window.TextEdit) { status('文字編輯器尚未載入'); return false; }
+  const pg = pages[pageIdx];
+  const sv = ctx.scaleVal || scale;
+  return window.TextEdit.openInlineAt({ pageIdx, px, py,
+    holder: ctx.holder || $('#page-holder'), scaleVal: sv,
+    toView: (x, y) => pdfToViewAlt(x, y, pg, sv),
+    toPdf: (vx, vy) => viewToPdfAlt(vx, vy, pg, sv),
+    clientX: ctx.clientX, clientY: ctx.clientY, onCommit: ctx.onCommit });
+}
+function inlineNewText(pageIdx, px, py, ctx) {
+  ctx = ctx || {};
+  if (!window.TextEdit) { status('文字編輯器尚未載入'); return false; }
+  const pg = pages[pageIdx];
+  const sv = ctx.scaleVal || scale;
+  const o = opts();
+  return window.TextEdit.openInlineNew({ pageIdx, px, py, size: o.size,
+    holder: ctx.holder || $('#page-holder'), scaleVal: sv,
+    toView: (x, y) => pdfToViewAlt(x, y, pg, sv),
+    toPdf: (vx, vy) => viewToPdfAlt(vx, vy, pg, sv),
+    onCommit: ctx.onCommit });
+}
 function hitTestPage(pageIdx, px, py) {
   const anns = pages[pageIdx].anns || [];
   for (let i = anns.length - 1; i >= 0; i--) {
@@ -643,7 +675,7 @@ async function altCreateAnn(pageIdx, kind, data) {
   }
   return null;
 }
-async function altClickAnn(pageIdx, px, py) {
+async function altClickAnn(pageIdx, px, py, ctx) {
   const o = opts();
   if (pendingPlace) {
     const ann = addAnn({ type: pendingPlace.type, dataUrl: pendingPlace.dataUrl,
@@ -654,9 +686,8 @@ async function altClickAnn(pageIdx, px, py) {
     return ann;
   }
   if (tool === 'text' || tool === 'typewriter') {
-    const text = await textModal(tool === 'text' ? '加入文字框' : '打字機', '輸入文字（可打中文，可換行）');
-    if (text) return addAnn({ type: tool, text, x: px, yTop: py, w: 320,
-      size: o.size, color: o.color, opacity: o.opacity }, pageIdx);
+    inlineNewText(pageIdx, px, py, ctx); // #71 原地打字，不跳窗
+    return null;
   } else if (tool === 'note') {
     const text = await textModal('加入便利貼', '輸入備註內容');
     if (text) {
@@ -676,7 +707,7 @@ async function altClickAnn(pageIdx, px, py) {
     return addAnn({ type: 'placeholder', text: '請在此簽名',
       x: px - 90, y: py - 25, w: 180, h: 50, size: 12, color: '#2f6fed' }, pageIdx);
   } else if (tool === 'edittext') {
-    await editTextAt(px, py, pageIdx);
+    await inlineEditAt(pageIdx, px, py, ctx); // #71 原地編輯，不跳窗
   }
   return null;
 }
@@ -711,7 +742,8 @@ function bindAltOverlay() {
     }
     if (tool === 'zoomtool') { setScale(scale * (e.altKey ? 1 / 1.4 : 1.4)); return; }
     if (pendingPlace || ['text', 'typewriter', 'note', 'stamp', 'placeholder', 'edittext'].includes(tool)) {
-      await altClickAnn(idx, px, py);
+      await altClickAnn(idx, px, py, { holder: $('#page-holder2'), scaleVal: scale,
+        clientX: e.clientX, clientY: e.clientY, onCommit: () => drawAltOverlay() });
       drawAltOverlay();
       return;
     }
@@ -2329,38 +2361,10 @@ async function selectAllText() {
     { line: 0, char: 0 }, { line: last.index, char: last.chars.length }, current));
 }
 
-async function editTextAt(px, py, pageIdx) {
-  const pg = pageIdx == null ? curPage() : pages[pageIdx];
-  if (pg.blank || pg.imageDataUrl) { status('此頁沒有原文文字'); return; }
-  const { items } = await pageText(pg);
-  let best = null, bestDist = 1e9;
-  items.forEach(it => {
-    const r = itemRect(it);
-    if (px >= r.x - 4 && px <= r.x + r.w + 4) {
-      const d = Math.abs((r.y + r.h / 2) - py);
-      if (d < bestDist) { bestDist = d; best = it; }
-    }
-  });
-  if (!best || bestDist > 30) { status('點的位置附近找不到文字行'); return; }
-  const lineY = best.transform[5];
-  const lineItems = items.filter(it => Math.abs(it.transform[5] - lineY) < 3)
-    .sort((a, b) => a.transform[4] - b.transform[4]);
-  const lineText = lineItems.map(it => it.str).join(' ');
-  const rects = lineItems.map(itemRect);
-  const x = Math.min(...rects.map(r => r.x)), y = Math.min(...rects.map(r => r.y));
-  const w = Math.max(...rects.map(r => r.x + r.w)) - x;
-  const h = Math.max(...rects.map(r => r.y + r.h)) - y;
-  const fontSize = Math.max(8, Math.round((best.height || Math.abs(best.transform[3]) || 12)));
-  const ok = await showModal('編輯原文（整行）',
-    '<p class="hint">這是整行覆蓋改寫（非段落重排）。字級已依原文估計，可再調整。</p>' +
-    '<textarea id="edit-line-text">' + esc(lineText) + '</textarea>' +
-    '<div class="row"><label>字級</label><input id="edit-line-size" type="number" value="' + fontSize + '" min="6" max="96"></div>' +
-    '<div class="row"><label>顏色</label><input id="edit-line-color" type="color" value="#000000"></div>');
-  if (!ok) return;
-  addAnn({ type: 'cover', x: x - 1, y: y - 1, w: w + 4, h: h + 2,
-    text: $('#edit-line-text').value, size: parseInt($('#edit-line-size').value, 10) || fontSize,
-    color: $('#edit-line-color').value }, pageIdx);
-  status('原文已改寫');
+async function editTextAt(px, py, pageIdx, ctx) {
+  // #71：所有模式原地 inline 編輯，移除「編輯原文（整行）」跳窗
+  const idx = pageIdx == null ? current : pageIdx;
+  return inlineEditAt(idx, px, py, ctx);
 }
 
 function measureLabel(kind, points) {
@@ -2477,7 +2481,7 @@ function bindOverlay() {
         drag = { kind: 'rect', start: [px, py], viewStart: [vx, vy] };
         break;
       case 'edittext':
-        await editTextAt(px, py);
+        await editTextAt(px, py, current, { clientX: e.clientX, clientY: e.clientY });
         break;
       case 'text': case 'typewriter': {
         const text = await textModal(tool === 'text' ? '加入文字框' : '打字機（直接打字）', '輸入文字（可打中文，可換行）');
@@ -5640,7 +5644,7 @@ window.AppBridge = {
   get splitPage() { return splitPage; },
   opts, addAnnToPage: (ann, i) => addAnn(ann, i),
   altCreateAnn, altClickAnn, drawAnnsToCanvas, viewToPdfAlt, hitTestPage,
-  editTextAt, createFieldFlow, textModal, stampText, annBBox, translateAnn,
+  editTextAt, inlineEditAt, inlineNewText, pdfToViewAlt, createFieldFlow, textModal, stampText, annBBox, translateAnn,
   get pendingPlace() { return pendingPlace; },
   get splitOrient() { return splitOrient; },
   get coverAlone() { return coverAlone; }
