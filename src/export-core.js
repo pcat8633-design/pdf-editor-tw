@@ -13,6 +13,7 @@
     (typeof require !== 'undefined' ? require('./v9-core.js') : null);
 
   function hexToRgb(PDFLib, hex) {
+    if (!/^#?[0-9a-f]{3}([0-9a-f]{3})?$/i.test(String(hex || ''))) return PDFLib.rgb(1, 1, 1);
     var h = String(hex || '#000000').replace('#', '');
     if (h.length === 3) h = h.split('').map(function (c) { return c + c; }).join('');
     var n = parseInt(h, 16);
@@ -67,11 +68,14 @@
         lines[maxLines - 1] = lines[maxLines - 1].slice(0, 40) + '…（內容過長已截斷）';
       }
     }
-    if (rich.bg && maxWidth) {
-      page.drawRectangle({ x: x - 3, y: yTop - lines.length * lh - 3, width: maxWidth + 6, height: lines.length * lh + 6, color: hexToRgb(PDFLib, rich.bg) });
+    // 打字機無固定寬度也要畫背景/邊框：以最長行寬為準；透明背景不畫
+    var bgW = maxWidth || Math.max.apply(null, [0].concat(lines.map(function (ln) {
+      return font.widthOfTextAtSize(ln, size); })));
+    if (rich.bg && rich.bg !== 'transparent' && bgW) {
+      page.drawRectangle({ x: x - 3, y: yTop - lines.length * lh - 3, width: bgW + 6, height: lines.length * lh + 6, color: hexToRgb(PDFLib, rich.bg), opacity: rich.opacity == null ? 1 : rich.opacity });
     }
-    if (rich.borderColor && maxWidth) {
-      page.drawRectangle({ x: x - 3, y: yTop - lines.length * lh - 3, width: maxWidth + 6, height: lines.length * lh + 6, borderColor: hexToRgb(PDFLib, rich.borderColor), borderWidth: rich.borderWidth || 1, opacity: 0, borderOpacity: 1 });
+    if (rich.borderColor && bgW) {
+      page.drawRectangle({ x: x - 3, y: yTop - lines.length * lh - 3, width: bgW + 6, height: lines.length * lh + 6, borderColor: hexToRgb(PDFLib, rich.borderColor), borderWidth: rich.borderWidth || 1, opacity: 0, borderOpacity: 1 });
     }
     lines.forEach(function (line, i) {
       if (!line) return;
@@ -119,15 +123,25 @@
           { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, bg: ann.bg, borderColor: ann.borderColor, borderWidth: ann.lineWidth, opacity: op });
         break;
       case 'cover':
-        if (!ctx.erased || ann.bg) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, color: hexToRgb(PDFLib, ann.bg || '#ffffff'),
+        // 透明背景：真刪除成功不畫底；刪不掉才白底遮舊字，避免新舊疊字
+        if (ann.bg !== 'transparent' || !ctx.erased) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, color: hexToRgb(PDFLib, ann.bg === 'transparent' ? '#ffffff' : (ann.bg || '#ffffff')),
           borderColor: ann.borderColor ? hexToRgb(PDFLib, ann.borderColor) : undefined, borderWidth: ann.borderColor ? (ann.lineWidth || 1) : 0, opacity: op, borderOpacity: op });
+        else if (ann.borderColor) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
+          borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
         drawTextBlock(page, font, PDFLib, ann.text, ann.x + 2, ann.y + ann.h - 2, ann.size || 14, ann.color || '#000000', ann.w - 4,
           { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
         break;
       case 'textblock': {
         // 原地編輯區塊：先遮蓋原文，再以區塊寬度換行寫回。
         // 區塊被拖移時原文在 eraseRect 處，也要遮（#53）
-        if (ann.cover !== false && (!ctx.erased || ann.bg)) {
+        if (ann.cover !== false && ann.bg === 'transparent' && !ctx.erased && ann.eraseRect) {
+          // 透明背景但舊字刪不掉：只白底遮原文處，避免新舊疊字
+          page.drawRectangle({ x: ann.eraseRect.x, y: ann.eraseRect.y,
+            width: ann.eraseRect.w, height: ann.eraseRect.h,
+            color: hexToRgb(PDFLib, '#ffffff') });
+          if (ann.borderColor) page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
+            borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
+        } else if (ann.cover !== false && ann.bg !== 'transparent' && (!ctx.erased || ann.bg)) {
           // 真刪除成功也要畫使用者選的背景色（否則存檔後背景消失、畫面存檔不一致）
           if (ann.eraseRect && !ctx.erased) page.drawRectangle({ x: ann.eraseRect.x, y: ann.eraseRect.y,
             width: ann.eraseRect.w, height: ann.eraseRect.h,
@@ -291,7 +305,7 @@
         break;
       }
       case 'note': {
-        page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, color: hexToRgb(PDFLib, ann.bg || '#fff59d'), borderColor: PDFLib.rgb(0.85, 0.7, 0.1), borderWidth: 1, opacity: op });
+        page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, color: hexToRgb(PDFLib, (ann.bg && ann.bg !== 'transparent') ? ann.bg : '#fff59d'), borderColor: PDFLib.rgb(0.85, 0.7, 0.1), borderWidth: 1, opacity: op });
         drawTextBlock(page, font, PDFLib, ann.text, ann.x + 6, ann.y + ann.h - 4, ann.size || 12, ann.textColor || (ann.richText && ann.richText.color) || '#333333', ann.w - 12,
           { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
         // #2 富文字：另寫 FreeText 註解的 /RC（XHTML）與 /DA，閱讀器可編輯

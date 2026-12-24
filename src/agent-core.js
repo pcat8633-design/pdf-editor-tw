@@ -177,6 +177,7 @@
       '用台灣慣用詞彙與標點，不要用中國大陸用語。' +
       '保留數字、日期、金額、編號、專有名詞、型號與網址原樣；' +
       '介面按鈕/選單名稱用「中文（English）」中英對照。' +
+      '保留原文的清單符號/編號與換行，不要把多個清單項目併成一段。' +
       '只輸出一個 JSON 物件，格式範例：{"translations":[{"id":"' + firstId +
       '","text":"譯文"}]}。' +
       '每段都要回一筆，id 必須照抄原文前的方括號內容（例如 ' + firstId +
@@ -297,11 +298,69 @@
     var lh = lineHeight || 1.3;
     var w = Math.max(20, width || 200), h = Math.max(size, height || size * lh);
     while (size > 6) {
-      var lines = Math.max(1, Math.ceil(estimateWidth(translated, size) / w));
-      if (lines * size * lh <= h + size * 0.35) break;
+      // 逐顯式行估算＋換行損耗，避免清單/段落譯文擠出原框蓋到下文
+      var lines = String(translated || '').split('\n').reduce(function (n, para) {
+        return n + Math.max(1, Math.ceil(estimateWidth(para, size) * 1.05 / w));
+      }, 0);
+      if (size + (lines - 1) * size * lh <= h + size * 0.2) break; // 首行佔字級、其後每行佔行距
       size = Math.round((size - 0.5) * 10) / 10;
     }
     return size;
+  }
+  /* 翻譯取代排版（wang 回報清單擠成段落、換行亂）：
+     清單型區塊逐項拆段，每項保留原 x/y/欄寬/可用高/字級/行距，
+     譯文逐項塞回原位置；一般段落（多行滿欄）不拆，維持整段翻譯品質。
+     回傳 parts 陣列或 null（不拆）。 */
+  var LIST_MARKER = /^([\u2022\u00b7\u25aa\u25e6\-\u2013\u2014*]|\d{1,3}[.)\u3001]|[A-Za-z][.)]|\(\d{1,3}\)|\u7b2c[^\s]{1,4}[\u7ae0\u7bc0\u689d\u9805])\s*/;
+  function splitTranslateBlock(block) {
+    var lines = ((block && block.lines) || []).filter(function (l) {
+      return l && String(l.text || '').trim();
+    }).slice().sort(function (a, b) { return b.y - a.y || a.x - b.x; });
+    if (lines.length < 2) return null;
+    var bw = Math.max(1, block.w || Math.max.apply(null, lines.map(function (l) {
+      return l.x + l.w; })) - block.x);
+    var markers = lines.filter(function (l) { return LIST_MARKER.test(l.text.trim()); }).length;
+    var short = lines.filter(function (l) { return l.w < bw * 0.8; }).length;
+    var full = lines.filter(function (l) { return l.w > bw * 0.85; }).length;
+    var isList = markers >= 2 ||
+      (lines.length >= 3 && short >= Math.ceil(lines.length * 2 / 3) && full <= 1);
+    if (!isList) return null;
+    var items = [];
+    lines.forEach(function (l) {
+      var isMarker = LIST_MARKER.test(l.text.trim());
+      var cur = items[items.length - 1];
+      // 續行：無符號且縮排比項目起點深（hanging indent）→併入上一項
+      var continuation = cur && !isMarker && markers >= 2 &&
+        l.x > cur.lines[0].x + (l.size || 12) * 0.6;
+      if (continuation) cur.lines.push(l);
+      else items.push({ lines: [l] });
+    });
+    if (items.length < 2) return null;
+    var right = block.x + bw;
+    return items.map(function (it, idx) {
+      var ls = it.lines;
+      var size = Math.round(ls.map(function (l) { return l.size || 12; })
+        .sort(function (a, b) { return a - b; })[Math.floor(ls.length / 2)] * 10) / 10;
+      var top = ls[0].y + (ls[0].size || size);
+      var bottom = ls[ls.length - 1].y - size * 0.25;
+      var next = items[idx + 1];
+      // 可用高含與下一項的間隔（不侵入下一項字形），譯文換行有地方放
+      var availBottom = next ? next.lines[0].y + (next.lines[0].size || size) + size * 0.15
+        : Math.min(bottom, block.y != null ? block.y : bottom);
+      var lh = ls.length > 1
+        ? Math.round(((ls[0].y - ls[ls.length - 1].y) / (ls.length - 1)) / size * 100) / 100
+        : (block.lineHeight || 1.3);
+      if (!(lh >= 1 && lh <= 2.2)) lh = block.lineHeight || 1.3;
+      return {
+        x: ls[0].x, y: Math.min(bottom, availBottom),
+        w: Math.max(40, right - ls[0].x),
+        h: Math.max(size * 1.25, top - Math.min(bottom, availBottom)),
+        fontSize: size, lineHeight: lh,
+        bold: ls.every(function (l) { return l.bold; }),
+        italic: ls.every(function (l) { return l.italic; }),
+        text: ls.map(function (l) { return String(l.text).trim(); }).join(' ')
+      };
+    });
   }
   var api = { ACTIONS: ACTIONS, MAX_ACTIONS: MAX_ACTIONS,
     validatePlan: validatePlan, parsePlan: parsePlan,
@@ -310,6 +369,7 @@
     isTranslatable: isTranslatable, chunkSegments: chunkSegments,
     buildTranslateMessages: buildTranslateMessages,
     parseTranslations: parseTranslations, fitFontSize: fitFontSize,
+    splitTranslateBlock: splitTranslateBlock,
     estimateWidth: estimateWidth };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.AgentCore = api;

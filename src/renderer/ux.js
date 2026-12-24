@@ -505,9 +505,23 @@
      捲到底/頂（或頁面整頁可見無可捲）再滾就翻上下頁（單頁/雙頁/分割）。
      連續捲動模式有自己的捲動容器，不在此翻頁。 */
   let wheelAcc = 0, wheelAccDir = 0, wheelAccAt = 0, wheelTurnAt = 0;
+  /* 連續/分割 Ctrl+滾輪 capture 先攔：只縮放目前模式，絕不跳單頁，
+     也避免 WebView 把 Ctrl+滾輪當瀏覽器頁面縮放。stopPropagation 防重複縮放。 */
+  document.addEventListener('wheel', e => {
+    if (!(e.ctrlKey || e.metaKey) || !e.target.closest) return;
+    const inScroll = e.target.closest('#scroll-view');
+    const inSplit = e.target.closest('#split-pane');
+    if (!inScroll && !inSplit) return;
+    e.preventDefault(); e.stopPropagation();
+    const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    const factor = Math.max(0.5, Math.min(2, Math.exp(-dy * 0.0011)));
+    if (inScroll && window.ScrollView) window.ScrollView.zoomBy(factor);
+    else if (inSplit && B.setScale) B.setScale(B.scale * factor,
+      { clientX: e.clientX, clientY: e.clientY });
+  }, { passive: false, capture: true });
   document.addEventListener('wheel', e => {
     if (!e.target.closest || !e.target.closest('#viewer-wrap')) return;
-    if (e.target.closest('#scroll-view')) return; // 連續捲動自行處理
+    if (e.target.closest('#scroll-view')) return; // 連續捲動自行處理（capture 攔截見下）
     if (e.target.closest('#split-pane')) return; // 分割區自行捲動/翻頁
     const dy = e.deltaMode === 1 ? e.deltaY * 33 : (e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY);
     if (e.ctrlKey || e.metaKey) {

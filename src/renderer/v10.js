@@ -118,6 +118,7 @@ aiPane.innerHTML =
   '</div>' +
   '<p class="hint">存成新文件為純文字 .txt（保留段落）；需要 PDF 時可把 .txt 拖回視窗轉換，或存成註解後另存 PDF。</p>' +
   '<hr><h3 style="margin:8px 0">AI 對話</h3>' +
+  '<p class="hint" id="ai-chat-doc">目前文件：（未開啟）</p>' +
   '<label class="row" style="gap:6px"><input type="checkbox" id="ai-chat-ctx" checked>' +
   '<span>帶入文件內容作上下文</span></label>' +
   '<label class="row" style="gap:6px"><input type="checkbox" id="ai-vision" checked>' +
@@ -473,7 +474,22 @@ async function runAi(kind, scopeLabel, getText) {
 }
 
 /* ---------- AI 對話（v12.1） ---------- */
-const chatHistory = [];
+/* 對話歷史依文件分開（wang：跨文件混在一起）：換文件自動切換該文件歷史 */
+const chatDocHistories = new Map();
+let chatHistory = [];
+let chatDocKey = null;
+function loadChatDoc(key, name) {
+  chatDocKey = key || null;
+  chatHistory = (key && chatDocHistories.get(key)) || [];
+  if (key) chatDocHistories.set(key, chatHistory);
+  const label = $('#ai-chat-doc');
+  if (label) label.textContent = '目前文件：' + (name || '（未開啟）') +
+    '（對話歷史依文件分開）';
+  renderChatLog();
+}
+window.addEventListener('pdf-doc-changed', (e) => {
+  loadChatDoc(e.detail && e.detail.docId, e.detail && e.detail.name);
+});
 let chatBusy = false, chatStopFlag = false;
 function renderChatLog(streamingText) {
   const log = $('#ai-chat-log');
@@ -578,18 +594,20 @@ async function sendChat() {
   const statusEl = $('#ai-chat-status');
   if (invalid) { statusEl.textContent = invalid; return; }
   chatBusy = true; chatStopFlag = false;
+  const hist = chatHistory; // 回覆寫回發問文件，換文件不串話
+  const isCurrentHist = () => chatHistory === hist;
   $('#ai-chat-send').disabled = true;
   $('#ai-chat-stop').disabled = false;
   input.value = '';
-  chatHistory.push({ role: 'user', content: q });
-  renderChatLog('');
+  hist.push({ role: 'user', content: q });
+  if (isCurrentHist()) renderChatLog('');
   try {
     const ctxInfo = await chatContextText(); const ctx = ctxInfo.text;
     const search = await webSearchOrNote(q, statusEl);
     const searchCtx = Array.isArray(search) && search.length
       ? window.SearchCore.searchContext(search) : '';
     const chatLangSel = $('#ai-chat-lang');
-    const built = Llm.buildChatMessages(chatHistory,
+    const built = Llm.buildChatMessages(hist,
       [searchCtx, ctx].filter(Boolean).join('\n\n'),
       (chatLangSel && chatLangSel.value) || cfg.chatLang || 'zh-TW',
       Math.max(4000, cfg.chunkChars * 2));
@@ -618,7 +636,7 @@ async function sendChat() {
     const onDelta = cfg.stream ? (delta) => {
       if (chatStopFlag) return;
       streamed += delta;
-      renderChatLog(streamed);
+      if (isCurrentHist()) renderChatLog(streamed);
     } : null;
     let r;
     try {
@@ -633,20 +651,20 @@ async function sendChat() {
       visionNote = '（視覺看圖失敗，已退回文字/OCR）';
     }
     const reply = (chatStopFlag ? streamed : (r.text || streamed)).trim();
-    chatHistory.push({ role: 'assistant',
+    hist.push({ role: 'assistant',
       content: (search && search.error
           ? '（上網搜尋失敗：' + search.error + '，以下未經網路查證）\n' : '') +
         reply + (Array.isArray(search) && search.length
           ? window.SearchCore.citationFooter(search) : '') +
         (chatStopFlag ? '\n（已停止生成）' : '') });
-    renderChatLog();
+    if (isCurrentHist()) renderChatLog();
     statusEl.textContent = chatStopFlag ? '已停止生成。' :
       '完成（' + engineDescription(cfg) + '）' + visionNote + '。';
     updateEngineLabel(r.backend);
   } catch (e) {
-    chatHistory.push({ role: 'assistant',
+    hist.push({ role: 'assistant',
       content: '（失敗：' + Llm.redactKey(errText(e), cfg.apiKey) + '）' });
-    renderChatLog();
+    if (isCurrentHist()) renderChatLog();
     statusEl.textContent = '對話失敗，請確認引擎設定與模型是否已啟動。';
   } finally {
     chatBusy = false;
@@ -673,7 +691,7 @@ $('#ai-chat-copy').addEventListener('click', async () => {
 $('#ai-chat-input').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
 });
-renderChatLog();
+loadChatDoc(B.activeDocId, B.activeDocName);
 
 /* ---------- 引擎狀態列 ---------- */
 function updateEngineLabel(backend) {
@@ -760,5 +778,6 @@ Object.assign(B.actions, {
 
 refreshPrivacyNote();
 setTimeout(refreshEngineLabel, 600);
-window.V10UI = { openAiPane, runAi, llmConfig, refreshEngineLabel, sendChat, chatHistory, pagesTextInfo,
+window.V10UI = { openAiPane, runAi, llmConfig, refreshEngineLabel, sendChat,
+  get chatHistory() { return chatHistory; }, pagesTextInfo,
   _test: { errText, needsVcHelp, VC_REDIST_URL, showAiVcHelp } };

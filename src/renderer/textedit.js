@@ -1,7 +1,7 @@
 /* 原地文字編輯（比照參考編輯器文字編輯 工作流程）
    - 編輯文字工具：滑鼠移過即時框出文字區塊，點一下原地編輯（游標、選取、換行重排）
    - 新增文字工具：點空白處直接打字，或拖曳框出範圍
-   - 浮動工具列：字型/字級/粗斜底線/顏色/對齊/行距，區塊可拖曳移動與調整寬度 */
+   - 浮動工具列：字型/字級/粗斜底線/顏色/背景色（可透明）/對齊/行距，區塊可拖曳移動與調整寬度 */
 const B = window.AppBridge;
 const Core3 = window.Core3;
 const $ = (s) => document.querySelector(s);
@@ -109,7 +109,7 @@ function commitEditor(save) {
     align: ed.style.align, lineHeight: ed.style.lineHeight,
     fontFamily: ed.style.fontFamily, cover: ed.cover,
     lineSpacing: ed.style.lineHeight,
-    bg: ed.ann ? ed.ann.bg : undefined,
+    bg: ed.style.bg, // 浮動工具列背景色/透明，隨選即時、存檔保留
     borderColor: ed.ann ? ed.ann.borderColor : undefined,
     lineWidth: ed.ann ? ed.ann.lineWidth : undefined,
     opacity: ed.ann ? ed.ann.opacity : undefined,
@@ -146,6 +146,10 @@ function openEditor(block, opts) {
   hideHover();
   const pageIdx = opts.pageIdx == null ? B.current : opts.pageIdx;
   const pg = B.pages[pageIdx];
+  const annType = block.ann && block.ann.type;
+  const bgApplicable = !block.ann || ['text', 'typewriter', 'textblock', 'cover'].includes(annType);
+  const coverEdit = opts.cover !== false && !(block.ann && block.ann.cover === false) &&
+    !(annType === 'text' || annType === 'typewriter');
   const style = {
     size: (block.ann && block.ann.size) || Math.round((block.fontSize || 14) * 10) / 10,
     color: (block.ann && block.ann.color) || '#000000',
@@ -154,7 +158,10 @@ function openEditor(block, opts) {
     underline: !!(block.ann && block.ann.underline),
     align: (block.ann && block.ann.align) || 'left',
     lineHeight: block.lineHeight || 1.3,
-    fontFamily: (block.ann && block.ann.fontFamily) || 'sans'
+    fontFamily: (block.ann && block.ann.fontFamily) || 'sans',
+    // 背景：既有值優先；編輯/覆蓋原文預設白底遮舊字，新增文字/打字機預設透明
+    bg: !bgApplicable ? (block.ann && block.ann.bg)
+      : (block.ann && block.ann.bg) || (coverEdit ? '#ffffff' : 'transparent')
   };
   const r = viewRect(block.x, block.y, block.w, Math.max(block.h, style.size * 1.4), opts.toView);
   const wrap = document.createElement('div');
@@ -189,7 +196,10 @@ function openEditor(block, opts) {
     '<button type="button" class="te-b" title="粗體"><b>B</b></button>' +
     '<button type="button" class="te-i" title="斜體"><i>I</i></button>' +
     '<button type="button" class="te-u" title="底線"><u>U</u></button>' +
-    '<input class="te-color" type="color" title="顏色">' +
+    '<input class="te-color" type="color" title="文字顏色">' +
+    '<label class="te-bg-label" title="背景色">背景</label>' +
+    '<input class="te-bg" type="color" title="背景色（隨選即時生效）">' +
+    '<button type="button" class="te-bg-none" title="透明背景（無背景色）">透明</button>' +
     '<button type="button" class="te-al" title="靠左">⬅</button>' +
     '<button type="button" class="te-ac" title="置中">↔</button>' +
     '<button type="button" class="te-ar" title="靠右">➡</button>' +
@@ -200,8 +210,7 @@ function openEditor(block, opts) {
     '<button type="button" class="te-done primary" title="完成（Esc）">✓ 完成</button>';
   document.body.appendChild(toolbar);
 
-  const coverOrig = opts.cover !== false && !(block.ann && block.ann.cover === false) &&
-    !(block.ann && (block.ann.type === 'text' || block.ann.type === 'typewriter'));
+  const coverOrig = coverEdit;
   editor = { el, wrap, toolbar, ann: block.ann || null, pageIdx,
     scaleVal: opts.scaleVal || null, toPdf: opts.toPdf || null, onCommit: opts.onCommit || null,
     style, cover: coverOrig, currentRect: r,
@@ -226,11 +235,16 @@ function openEditor(block, opts) {
     toolbar.querySelector('.te-b').classList.toggle('active', style.bold);
     toolbar.querySelector('.te-i').classList.toggle('active', style.italic);
     toolbar.querySelector('.te-u').classList.toggle('active', style.underline);
+    wrap.style.background = style.bg === 'transparent' ? 'transparent' : (style.bg || '#fff');
+    const bgNone = toolbar.querySelector('.te-bg-none');
+    if (bgNone) bgNone.classList.toggle('active', style.bg === 'transparent');
+    const bgInput = toolbar.querySelector('.te-bg');
+    if (bgInput && /^#[0-9a-f]{6}$/i.test(style.bg || '')) bgInput.value = style.bg;
     positionToolbar();
   };
   const positionToolbar = () => {
     const wr = wrap.getBoundingClientRect();
-    toolbar.style.left = Math.max(8, Math.min(wr.left, window.innerWidth - 560)) + 'px';
+    toolbar.style.left = Math.max(8, Math.min(wr.left, window.innerWidth - 720)) + 'px';
     toolbar.style.top = Math.max(8, wr.top - 46) + 'px';
     editor.currentRect = { left: parseFloat(wrap.style.left), top: parseFloat(wrap.style.top),
       width: wrap.offsetWidth, height: Math.max(wrap.offsetHeight, r.height) };
@@ -238,10 +252,18 @@ function openEditor(block, opts) {
   toolbar.querySelector('.te-font').value = style.fontFamily;
   toolbar.querySelector('.te-size').value = style.size;
   toolbar.querySelector('.te-color').value = style.color;
+  toolbar.querySelector('.te-bg').value = /^#[0-9a-f]{6}$/i.test(style.bg || '') ? style.bg : '#fff59d';
+  if (!bgApplicable) {
+    toolbar.querySelector('.te-bg-label').style.display = 'none';
+    toolbar.querySelector('.te-bg').style.display = 'none';
+    toolbar.querySelector('.te-bg-none').style.display = 'none';
+  }
   toolbar.querySelector('.te-lh').value = String(style.lineHeight);
   toolbar.querySelector('.te-font').addEventListener('change', e => { style.fontFamily = e.target.value; applyStyle(); el.focus(); });
   toolbar.querySelector('.te-size').addEventListener('input', e => { style.size = parseInt(e.target.value, 10) || style.size; applyStyle(); });
   toolbar.querySelector('.te-color').addEventListener('input', e => { style.color = e.target.value; applyStyle(); });
+  toolbar.querySelector('.te-bg').addEventListener('input', e => { style.bg = e.target.value; applyStyle(); });
+  toolbar.querySelector('.te-bg-none').addEventListener('click', () => { style.bg = 'transparent'; applyStyle(); el.focus(); });
   toolbar.querySelector('.te-lh').addEventListener('change', e => { style.lineHeight = parseFloat(e.target.value); applyStyle(); el.focus(); });
   toolbar.querySelector('.te-b').addEventListener('click', () => { style.bold = !style.bold; applyStyle(); el.focus(); });
   toolbar.querySelector('.te-i').addEventListener('click', () => { style.italic = !style.italic; applyStyle(); el.focus(); });
@@ -345,9 +367,27 @@ async function openInlineCover(o) {
       italic = hitLines.every(l => l.italic);
     }
   }
-  const block = { x: rect.x, y: rect.y, w: Math.max(rect.w, 60),
-    h: Math.max(rect.h, size * 1.4), text, fontSize: size, lineHeight: 1.3,
-    bold, italic, eraseRect: { x: rect.x - 2, y: rect.y - 2, w: rect.w + 4, h: rect.h + 4 } };
+  // 覆蓋範圍已有編輯/翻譯區塊：預填該區塊文字並改它本身，
+  // 不可從原文層預填，否則舊英文復活、新舊疊字
+  let existAnn = null, bestOverlap = 0;
+  (pg && pg.anns || []).filter(a =>
+    ['textblock', 'cover', 'text', 'typewriter'].includes(a.type)).forEach(a => {
+    const b = annRect(a);
+    const ov = Math.max(0, Math.min(b.x + b.w, rect.x + rect.w) - Math.max(b.x, rect.x)) *
+      Math.max(0, Math.min(b.y + b.h, rect.y + rect.h) - Math.max(b.y, rect.y));
+    if (ov > bestOverlap) { bestOverlap = ov; existAnn = a; }
+  });
+  if (existAnn && bestOverlap > rect.w * rect.h * 0.3) {
+    text = existAnn.text || text;
+    size = existAnn.size || size;
+    bold = !!existAnn.bold; italic = !!existAnn.italic;
+  } else existAnn = null;
+  const block = { ann: existAnn || undefined, x: rect.x, y: rect.y, w: Math.max(rect.w, 60),
+    h: Math.max(rect.h, size * 1.4), text, fontSize: size,
+    lineHeight: (existAnn && (existAnn.lineSpacing || existAnn.lineHeight)) || 1.3,
+    bold, italic,
+    eraseRect: (existAnn && existAnn.eraseRect) ||
+      { x: rect.x - 2, y: rect.y - 2, w: rect.w + 4, h: rect.h + 4 } };
   openEditor(block, { cover: true, pageIdx: o.pageIdx, holder: o.holder,
     scaleVal: o.scaleVal, toView: o.toView, toPdf: o.toPdf, onCommit: o.onCommit });
   B.status('覆蓋改字：直接在原地改字，Esc 或點外面完成，舊字會被蓋掉');

@@ -119,6 +119,7 @@ let scrollMode = false, scrollScale = 1.1, scrollLayout = null;
 const scrollPool = new Map();
 let scrollAnnTimer = null, scrollAnnHash = '';
 function exitScroll() {
+  const keepScale = scrollScale; // 離開連續保留倍率，不跳回符合寬度放大
   scrollMode = false;
   const wrap0 = $('#viewer-wrap'); wrap0.scrollLeft = 0; wrap0.scrollTop = 0;
   if (scrollAnnTimer) { clearInterval(scrollAnnTimer); scrollAnnTimer = null; }
@@ -129,8 +130,10 @@ function exitScroll() {
   $('#btn-scroll').classList.remove('active');
   if (B.syncViewModeButtons) B.syncViewModeButtons();
   if (B.pages && B.pages.length) {
+    if (B.setScaleValue) B.setScaleValue(keepScale);
     B.goPage(B.current);
-    if (B.fitW) B.fitW(); // 回單頁重新 fit，版面正確
+    const zl = $('#zoom-label');
+    if (zl) zl.textContent = Math.round(keepScale * 100) + '%';
   }
 }
 async function renderScrollPage(idx, holder) {
@@ -405,9 +408,9 @@ function bindScrollPageEdit(holder, idx) {
 }
 function enterScroll() {
   if (!B.needDoc()) return;
+  const prevScale = B.scale; // 雙頁/分割切連續保留倍率，不放大到符合寬度（206%）
   if (B.viewMode && B.viewMode !== 'single' && B.setViewMode) B.setViewMode('single');
   scrollMode = true;
-  if (B.setFitMode) B.setFitMode('width'); // 進入即符合寬度，之後窗格/視窗變化自動重算（#11）
   scrollPool.clear();
   const wrap = $('#viewer-wrap');
   wrap.scrollLeft = 0; wrap.scrollTop = 0; // 殘留捲動會讓 absolute scroll-view 偏移露出底層
@@ -423,7 +426,12 @@ function enterScroll() {
   $('#viewer-wrap').appendChild(sv);
   // 與單頁同一 scale 來源：以實際工作區寬度符合寬度，所有頁同縮放
   const curSize = pageSizeOf(B.pages[B.current]);
-  scrollScale = Math.max(0.3, Math.min(3, (sv.clientWidth - 44) / curSize.w));
+  const fitScale = Math.max(0.3, Math.min(3, (sv.clientWidth - 44) / curSize.w));
+  scrollScale = Math.max(0.3, Math.min(3, Math.min(prevScale || fitScale, fitScale)));
+  if (B.setFitMode) B.setFitMode(
+    Math.abs(scrollScale - fitScale) / fitScale < 0.02 ? 'width' : null);
+  const zl0 = $('#zoom-label');
+  if (zl0) zl0.textContent = Math.round(scrollScale * 100) + '%';
   const setLabel = () => { $('#scroll-zoom-label').textContent = Math.round(scrollScale * 100) + '%'; };
   setLabel();
   $('#scroll-exit').addEventListener('click', exitScroll);
@@ -436,6 +444,8 @@ function enterScroll() {
     const old = scrollScale;
     scrollScale = Math.max(0.3, Math.min(3, scrollScale * factor));
     setLabel();
+    const zl = $('#zoom-label');
+    if (zl) zl.textContent = Math.round(scrollScale * 100) + '%';
     layoutScroll();
     sv.scrollTop = contentY * (scrollScale / old) - mouseOff;
     updateScrollVisible();

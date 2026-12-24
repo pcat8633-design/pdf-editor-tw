@@ -63,6 +63,26 @@ check('完全救不到才白話錯誤', garbage);
 check('短譯文不縮字', A.fitFontSize(14,'警告',200,20)===14);
 check('長譯文縮字塞入', A.fitFontSize(14,'警告：請務必閱讀安全與操作指南的所有內容說明',200,20)<14);
 check('字級下限 6', A.fitFontSize(14,'字'.repeat(500),100,15)>=6);
+/* 清單逐項拆段（wang：翻譯取代清單擠段落換行亂） */
+const listBlk={x:60,y:623,w:400,h:89,fontSize:12,lineHeight:1.5,lines:[
+ {x:60,y:700,w:300,size:12,text:'1. Check the battery level'},
+ {x:60,y:682,w:280,size:12,text:'2. Inspect propellers for damage'},
+ {x:78,y:664,w:200,size:12,text:'and replace if cracked'},
+ {x:60,y:646,w:320,size:12,text:'3. Calibrate the compass'}]};
+const parts=A.splitTranslateBlock(listBlk);
+check('清單逐項拆 3 項（續行併入）', parts && parts.length===3 && parts[1].text.includes('replace'));
+check('清單項原位置/欄寬/行距', parts && parts[0].x===60 && parts[0].w===400 &&
+  Math.abs(parts[0].y+parts[0].h-712)<0.01 && parts[0].lineHeight===1.5);
+check('清單項不重疊', parts && parts[0].y>=parts[1].y+parts[1].h-1 &&
+  parts[1].y>=parts[2].y+parts[2].h-1);
+const paraBlk={x:60,y:641,w:400,h:71,fontSize:12,lineHeight:1.5,lines:[
+ {x:60,y:700,w:398,size:12,text:'This paragraph wraps across the full column width and'},
+ {x:60,y:682,w:395,size:12,text:'continues on the next line with more explanation and'},
+ {x:60,y:664,w:180,size:12,text:'ends here.'}]};
+check('一般段落不拆', A.splitTranslateBlock(paraBlk)===null);
+check('顯式換行計入字級配框', A.fitFontSize(12,'第一行文字\n第二行文字\n第三行文字',400,18,1.5)<12);
+check('翻譯 prompt 保留清單編號', A.buildTranslateMessages([{id:'p1b0s0',text:'1. Check'}])[0]
+  .content.includes('清單'));
 
 console.log(pass + '/' + (pass + fail));
 process.exit(fail ? 1 : 0);

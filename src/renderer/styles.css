@@ -157,6 +157,8 @@ body.dark #panzoom{background:#2a2d34;color:#eee}
 .te-toolbar input[type=number]{width:56px}
 .te-toolbar input[type=color]{width:34px;padding:1px}
 body.dark .te-toolbar{background:#2a2d34;color:#eee}
+.te-bg-label{font-size:12px;white-space:nowrap}
+.te-toolbar .te-bg-none{white-space:nowrap}
 
 /* ===== v4 介面（參考編輯器 v11 版面結構；原創圖示與配色） ===== */
 :root{

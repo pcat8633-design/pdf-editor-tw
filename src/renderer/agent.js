@@ -15,6 +15,7 @@ if (host) {
   box.id = 'ai-agent-box';
   box.innerHTML =
     '<hr><h3 style="margin:8px 0">AI Agent 操作 PDF</h3>' +
+    '<p class="hint" id="ai-agent-doc">目前文件：（未開啟）</p>' +
     '<p class="hint">用一句話叫 AI 操作文件：它先產生動作清單給你預覽勾選，' +
     '確認後才執行；整批可用一次 Ctrl+Z 復原。' +
     '例：「把提到『保固』的地方螢光標記，並在第 3 頁加書籤『保固條款』」、' +
@@ -54,7 +55,59 @@ if (host) {
   host.appendChild(box);
 }
 function setStatus(m) { const el = $('#ai-agent-status'); if (el) el.textContent = m || ''; }
-function log(m) {
+/* 歷史依文件分開（wang：跨文件混在一起）：計畫/紀錄/翻譯預覽/輸入
+   每份文件一組，換文件自動保存舊組、載入新組，並標示所屬文件。 */
+const agentDocStates = new Map();
+let agentDocKey = null;
+function blankAgentState() {
+  return { plan: null, log: '', input: '', status: '',
+    trItems: null, trStatus: '', planPicks: null, trPicks: null, trTexts: null };
+}
+function saveAgentDocState() {
+  if (!agentDocKey) return;
+  const st = agentDocStates.get(agentDocKey) || blankAgentState();
+  st.plan = plan;
+  st.log = ($('#ai-agent-log') || {}).textContent || '';
+  st.input = ($('#ai-agent-input') || {}).value || '';
+  st.status = ($('#ai-agent-status') || {}).textContent || '';
+  st.trItems = trItems;
+  st.trStatus = ($('#ai-tr-status') || {}).textContent || '';
+  st.planPicks = [...document.querySelectorAll('.ai-agent-pick')].map(c => c.checked);
+  st.trPicks = [...document.querySelectorAll('.ai-tr-pick')].map(c => c.checked);
+  st.trTexts = [...document.querySelectorAll('.ai-tr-text')].map(t => t.value);
+  agentDocStates.set(agentDocKey, st);
+}
+function loadAgentDocState(key, name) {
+  agentDocKey = key || null;
+  const st = (key && agentDocStates.get(key)) || blankAgentState();
+  plan = st.plan; trItems = st.trItems;
+  const label = $('#ai-agent-doc');
+  if (label) label.textContent = '目前文件：' + (name || '（未開啟）') +
+    '（AI Agent 歷史依文件分開）';
+  const logEl = $('#ai-agent-log'); if (logEl) logEl.textContent = st.log || '';
+  const input = $('#ai-agent-input'); if (input) input.value = st.input || '';
+  setStatus(st.status || '');
+  renderPreview();
+  if (st.planPicks) [...document.querySelectorAll('.ai-agent-pick')]
+    .forEach((c, i) => { if (st.planPicks[i] != null) c.checked = st.planPicks[i]; });
+  renderTrPreview();
+  if (st.trPicks) [...document.querySelectorAll('.ai-tr-pick')]
+    .forEach((c, i) => { if (st.trPicks[i] != null) c.checked = st.trPicks[i]; });
+  if (st.trTexts) [...document.querySelectorAll('.ai-tr-text')]
+    .forEach((t, i) => { if (st.trTexts[i] != null) t.value = st.trTexts[i]; });
+  trStatus(st.trStatus || '');
+}
+window.addEventListener('pdf-doc-changed', (e) => {
+  saveAgentDocState();
+  loadAgentDocState(e.detail && e.detail.docId, e.detail && e.detail.name);
+});
+function log(m, docKey) {
+  if (docKey && docKey !== agentDocKey) {
+    const st = agentDocStates.get(docKey) || blankAgentState();
+    st.log += (st.log ? '\n' : '') + m;
+    agentDocStates.set(docKey, st);
+    return;
+  }
   const el = $('#ai-agent-log');
   if (el) el.textContent += (el.textContent ? '\n' : '') + m;
 }
@@ -89,6 +142,7 @@ async function makePlan() {
     return makeTranslatePreview();
   }
   busy = true; plan = null; renderPreview();
+  const docKey0 = agentDocKey;
   try {
     setStatus('讀取文件內容並產生動作清單中…');
     const info = await window.V10UI.pagesTextInfo(0, B.pages.length - 1,
@@ -115,6 +169,14 @@ async function makePlan() {
       }
     }
     if (!plan) throw new Error('計畫驗證失敗：' + (lastErr || []).join('；'));
+    if (docKey0 !== agentDocKey) { // 產生期間換了文件：存回原文件，不串到新文件
+      const st = agentDocStates.get(docKey0) || blankAgentState();
+      st.plan = plan; st.status = '動作清單已產生，勾選要執行的再按「執行勾選項目」。';
+      agentDocStates.set(docKey0, st);
+      plan = (agentDocStates.get(agentDocKey) || blankAgentState()).plan;
+      renderPreview();
+      return;
+    }
     renderPreview();
     setStatus('共 ' + plan.actions.length + ' 項動作，勾選要執行的再按「執行勾選項目」。');
   } catch (e) {
@@ -226,18 +288,19 @@ async function runPlan() {
     .filter(c => c.checked).map(c => plan.actions[Number(c.dataset.i)]);
   if (!picks.length) { setStatus('沒有勾選任何項目'); return; }
   busy = true;
+  const docKey0 = agentDocKey;
   const mutating = picks.some(a => Core.ACTIONS[a.action].mutating);
   const before = mutating ? B.snapshotState() : null;
   if (mutating) B.pushHistory(); // 整批一次 undo
   try {
-    for (const a of picks) log('✓ ' + await execAction(a));
+    for (const a of picks) log('✓ ' + await execAction(a), docKey0);
     B.drawOverlay(); B.buildAnnotList();
     setStatus('完成 ' + picks.length + ' 項' +
       (mutating ? '；不滿意按一次 Ctrl+Z 整批復原。' : '。'));
     plan = null; renderPreview();
   } catch (e) {
     if (before) B.restoreState(before); // 失敗 rollback，不留半套
-    log('✗ 執行失敗，已整批回復：' + e.message);
+    log('✗ 執行失敗，已整批回復：' + e.message, docKey0);
     setStatus('執行失敗，已回復到執行前狀態：' + e.message);
   } finally { busy = false; }
 }
@@ -299,13 +362,21 @@ async function collectSegments(scope) {
       }
     }
     blocks.forEach((b, bi) => {
-      const text = String(b.text || '').replace(/\s*\n\s*/g, ' ').trim();
-      if (!Core.isTranslatable(text)) return;
-      segs.push({ id: 'p' + (pi + 1) + 'b' + bi, page: pi,
-        x: b.x, y: b.y, w: b.w, h: b.h,
+      // 清單逐項拆段：每項對應原位置/欄寬/字級/行距，不擠成一段
+      const parts = Core.splitTranslateBlock ? Core.splitTranslateBlock(b) : null;
+      const units = parts || [{ x: b.x, y: b.y, w: b.w, h: b.h,
         fontSize: b.fontSize || 12, lineHeight: b.lineHeight || 1.3,
         bold: !!b.bold, italic: !!b.italic,
-        text, orig: text });
+        text: String(b.text || '').replace(/\s*\n\s*/g, ' ').trim() }];
+      units.forEach((u, ui) => {
+        const text = String(u.text || '').trim();
+        if (!Core.isTranslatable(text)) return;
+        segs.push({ id: 'p' + (pi + 1) + 'b' + bi + (parts ? 's' + ui : ''), page: pi,
+          x: u.x, y: u.y, w: u.w, h: u.h,
+          fontSize: u.fontSize || 12, lineHeight: u.lineHeight || 1.3,
+          bold: !!u.bold, italic: !!u.italic,
+          text, orig: text });
+      });
     });
   }
   return { segs, noTextPages, pageCount: pageIdxs.length };
@@ -346,6 +417,7 @@ function renderTrPreview() {
 async function makeTranslatePreview() {
   if (busy || !B.needDoc()) return;
   busy = true; trCancel = false; trItems = null; renderTrPreview();
+  const docKey0 = agentDocKey;
   const cancelBtn = $('#ai-tr-cancel');
   if (cancelBtn) cancelBtn.disabled = false;
   try {
@@ -411,6 +483,16 @@ async function makeTranslatePreview() {
     const order = new Map(segs.map((x, i) => [x.id, i]));
     done.sort((a, b) => order.get(a.id) - order.get(b.id));
     failedSegs.forEach(seg => done.push(seg));
+    if (docKey0 !== agentDocKey) { // 翻譯期間換文件：預覽存回原文件
+      const st = agentDocStates.get(docKey0) || blankAgentState();
+      st.trItems = done;
+      st.trStatus = '翻譯完成共 ' + done.filter(d => !d.failed).length +
+        ' 段。逐段勾選、需要可改譯文，再按「執行勾選取代」。';
+      agentDocStates.set(docKey0, st);
+      trItems = (agentDocStates.get(agentDocKey) || blankAgentState()).trItems;
+      renderTrPreview();
+      return;
+    }
     trItems = done;
     renderTrPreview();
     const okCount = done.filter(d => !d.failed).length;
@@ -497,6 +579,7 @@ async function runTranslateReplace() {
         x: p.x, y: p.y, w: p.w, h: p.h, text: p.translated,
         size: Core.fitFontSize(p.fontSize, p.translated, p.w, p.h, p.lineHeight),
         color: '#000000', align: 'left', lineHeight: p.lineHeight || 1.3,
+        lineSpacing: p.lineHeight || 1.3,
         bold: !!p.bold, italic: !!p.italic,
         fontFamily: 'sans', cover: true,
         eraseRect: { x: p.x - 2, y: p.y - 2, w: p.w + 4, h: p.h + 4 },
@@ -517,6 +600,7 @@ async function runTranslateReplace() {
 }
 
 if (host) {
+  loadAgentDocState(B.activeDocId, B.activeDocName);
   $('#ai-agent-plan').addEventListener('click', makePlan);
   $('#ai-agent-run').addEventListener('click', runPlan);
   $('#ai-tr-scope').addEventListener('change', (e) => {
@@ -538,4 +622,6 @@ Object.assign(B.actions, {
 window.AgentUI = { makePlan, runPlan, execAction, makeTranslatePreview,
   runTranslateReplace, collectSegments, parseRangeInput,
   get trItems() { return trItems; },
-  get plan() { return plan; }, setPlan: (p) => { plan = p; renderPreview(); } };
+  get plan() { return plan; }, setPlan: (p) => { plan = p; renderPreview(); },
+  get docKey() { return agentDocKey; },
+  get docStates() { return agentDocStates; } };
