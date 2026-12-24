@@ -188,14 +188,42 @@ function renderPreview() {
   const run = $('#ai-agent-run');
   if (!el) return;
   if (!plan) { el.innerHTML = ''; if (run) run.disabled = true; return; }
+  /* 預覽即正規化：階層不跳級、名稱壓空白（與 agent-core 同規則） */
+  let prevBmDepth = -1;
+  plan.actions.forEach(a => {
+    if (a.action !== 'add_bookmark') return;
+    a.title = String(a.title || '').replace(/\s+/g, ' ').trim();
+    a.depth = Math.max(0, Math.min(a.depth || 0, prevBmDepth + 1));
+    prevBmDepth = a.depth;
+  });
   el.innerHTML = (plan.summary
       ? '<p class="hint">' + esc(plan.summary) + '</p>' : '') +
-    plan.actions.map((a, i) =>
-      '<label class="row" style="gap:6px;align-items:flex-start">' +
-      '<input type="checkbox" class="ai-agent-pick" data-i="' + i + '" checked>' +
-      '<span>' + esc(Core.describeAction(a)) +
-      (Core.ACTIONS[a.action].mutating ? '' : '（唯讀）') + '</span></label>'
-    ).join('');
+    plan.actions.map((a, i) => {
+      if (a.action === 'add_bookmark') {
+        /* AI 書籤預覽（wang）：名稱/頁數/階層逐項顯示、子層縮排，
+           且可直接修改，執行前再驗證正規化，所見即所得。 */
+        const depth = a.depth || 0;
+        const opts = [0, 1, 2, 3, 4, 5].map(d =>
+          '<option value="' + d + '"' + (d === depth ? ' selected' : '') +
+          '>第 ' + (d + 1) + ' 層</option>').join('');
+        return '<div class="row ai-bm-row" data-i="' + i +
+          '" style="gap:6px;align-items:center;flex-wrap:wrap;margin-left:' +
+          (depth * 18) + 'px">' +
+          '<input type="checkbox" class="ai-agent-pick" data-i="' + i + '" checked>' +
+          '<span aria-hidden="true">' + (depth ? '└' : '🔖') + '</span>' +
+          '<label>書籤名稱 <input type="text" class="ai-bm-title" data-i="' + i +
+          '" value="' + esc(a.title) + '" style="width:150px"></label>' +
+          '<label>第 <input type="number" class="ai-bm-page" data-i="' + i +
+          '" value="' + a.page + '" min="1" max="' + B.pages.length +
+          '" style="width:64px"> 頁</label>' +
+          '<label>階層 <select class="ai-bm-depth" data-i="' + i + '">' +
+          opts + '</select></label></div>';
+      }
+      return '<label class="row" style="gap:6px;align-items:flex-start">' +
+        '<input type="checkbox" class="ai-agent-pick" data-i="' + i + '" checked>' +
+        '<span>' + esc(Core.describeAction(a)) +
+        (Core.ACTIONS[a.action].mutating ? '' : '（唯讀）') + '</span></label>';
+    }).join('');
   if (run) run.disabled = false;
 }
 /* ---- 執行器 ---- */
@@ -272,11 +300,15 @@ async function execAction(a) {
     }
     case 'add_bookmark': {
       B.extras.bookmarks = B.extras.bookmarks || [];
-      B.extras.bookmarks.push({ title: a.title, page: a.page - 1,
-        depth: a.depth || 0 });
-      B.extras.bookmarks.sort((x, y) => x.page - y.page);
+      const bm = { title: a.title, page: a.page - 1, depth: a.depth || 0 };
+      /* 插入到第一個頁碼更大的既有書籤前：同頁父→子順序保留，
+         不用全域 sort 打亂階層（子書籤不會跑到父書籤前面）。 */
+      let at = B.extras.bookmarks.findIndex(b => b.page > bm.page);
+      if (at < 0) at = B.extras.bookmarks.length;
+      B.extras.bookmarks.splice(at, 0, bm);
       B.renderOutline();
-      return '已加書籤「' + a.title + '」（第 ' + a.page + ' 頁）';
+      return '已加書籤「' + a.title + '」（第 ' + a.page + ' 頁，第 ' +
+        ((a.depth || 0) + 1) + ' 層）';
     }
     default:
       throw new Error('未知動作：' + a.action);
@@ -284,9 +316,27 @@ async function execAction(a) {
 }
 async function runPlan() {
   if (busy || !plan || !B.needDoc()) return;
-  const picks = [...document.querySelectorAll('.ai-agent-pick')]
-    .filter(c => c.checked).map(c => plan.actions[Number(c.dataset.i)]);
+  let picks = [...document.querySelectorAll('.ai-agent-pick')]
+    .filter(c => c.checked).map(c => {
+      const i = Number(c.dataset.i);
+      const a = { ...plan.actions[i] };
+      if (a.action === 'add_bookmark') { // 預覽可修正名稱/頁數/階層
+        const t = document.querySelector('.ai-bm-title[data-i="' + i + '"]');
+        const p = document.querySelector('.ai-bm-page[data-i="' + i + '"]');
+        const d = document.querySelector('.ai-bm-depth[data-i="' + i + '"]');
+        if (t) a.title = t.value;
+        if (p) a.page = Number(p.value);
+        if (d) a.depth = Number(d.value);
+      }
+      return a;
+    });
   if (!picks.length) { setStatus('沒有勾選任何項目'); return; }
+  const v = Core.validatePlan({ actions: picks }, { pageCount: B.pages.length });
+  if (!v.ok) {
+    setStatus('預覽內容有誤，請修正：' + v.errors.join('；'));
+    return;
+  }
+  picks = v.actions; // 階層正規化後執行（取消勾選父層也不留孤兒階層）
   busy = true;
   const docKey0 = agentDocKey;
   const mutating = picks.some(a => Core.ACTIONS[a.action].mutating);

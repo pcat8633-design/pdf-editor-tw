@@ -85,6 +85,17 @@
       });
       if (!bad) actions.push(out);
     });
+    /* AI 書籤預覽正規化（wang：名稱/頁數/階層要看得清、可修正）：
+       名稱壓空白；depth 缺省=0；階層不可跳級（第一項至多第 1 層，
+       之後至多比前一個書籤深一層），避免孤兒階層與大綱壞掉。
+       預覽顯示與執行都用正規化後的值，所見即所得。 */
+    var prevBmDepth = -1;
+    actions.forEach(function (a) {
+      if (a.action !== 'add_bookmark') return;
+      a.title = String(a.title || '').replace(/\s+/g, ' ').trim();
+      a.depth = Math.max(0, Math.min(a.depth || 0, prevBmDepth + 1));
+      prevBmDepth = a.depth;
+    });
     return { ok: !errors.length, errors: errors,
       actions: errors.length ? [] : actions,
       summary: typeof plan.summary === 'string' ? plan.summary : '' };
@@ -107,7 +118,8 @@
       case 'add_note': return p + '加便箋：' + a.text;
       case 'add_annotation': return p + '加文字註解：' + a.text;
       case 'add_highlight': return (p || '全文件') + '螢光標記「' + a.query + '」';
-      case 'add_bookmark': return p + '加書籤「' + a.title + '」';
+      case 'add_bookmark': return '加書籤「' + a.title + '」— ' + p +
+        '，階層：第 ' + ((a.depth || 0) + 1) + ' 層';
       default: return a.action;
     }
   }
@@ -121,6 +133,8 @@
       '- {"action":"add_annotation","page":頁碼,"text":"註解文字"}',
       '- {"action":"add_highlight","query":"要標記的原文","page":頁碼(選填，省略=全文件)}',
       '- {"action":"add_bookmark","page":頁碼,"title":"書籤名稱","depth":0}',
+      '書籤 depth 是階層：0=第 1 層（章）、1=第 2 層（節）、2=第 3 層；' +
+        '子書籤緊接在父書籤後面，階層一次最多深一層，名稱用章節標題原文。',
       '頁碼為 1–' + pageCount + ' 整數（使用者看到的頁碼）。最多 ' + MAX_ACTIONS + ' 項。'
     ].join('\n');
   }

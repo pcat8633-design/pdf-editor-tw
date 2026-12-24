@@ -75,6 +75,11 @@ app.whenReady().then(async () => {
     await ev(`document.querySelector('#ai-agent-plan').click()`);
     check('預覽 3 項', await waitFor(
       `document.querySelectorAll('.ai-agent-pick').length===3`));
+    check('書籤預覽名稱頁數階層', await ev(
+      `document.querySelector('.ai-bm-title').value==='第二頁' &&
+       document.querySelector('.ai-bm-page').value==='2' &&
+       document.querySelector('.ai-bm-depth').value==='0' &&
+       document.querySelector('#ai-agent-preview').textContent.includes('階層')`));
     await ev(`document.querySelectorAll('.ai-agent-pick')[2].checked=false;
       document.querySelector('#ai-agent-run').click()`);
     check('執行完成', await waitFor(
@@ -98,6 +103,23 @@ app.whenReady().then(async () => {
       `document.querySelector('#ai-agent-status').textContent.includes('已回復')`));
     check('rollback 無殘留便箋', await ev(
       `!window.AppBridge.pages[0].anns.some(a=>a.type==='note')`));
+    /* #88 書籤階層預覽：跳級正規化、縮排、預覽改名/改頁/改階層後執行 */
+    await ev(`window.AgentUI.setPlan({summary:'',actions:[
+      {action:'add_bookmark',page:1,title:'第一章',depth:3},
+      {action:'add_bookmark',page:1,title:'1.1 範圍',depth:4},
+      {action:'add_bookmark',page:2,title:'第二章',depth:0}]})`);
+    check('書籤階層預覽縮排與正規化', await ev(
+      `[...document.querySelectorAll('.ai-bm-depth')].map(s=>s.value).join()==='0,1,0' &&
+       parseFloat(document.querySelectorAll('.ai-bm-row')[1].style.marginLeft)>0`));
+    await ev(`document.querySelectorAll('.ai-bm-title')[1].value='1.1 適用範圍';
+      document.querySelectorAll('.ai-bm-page')[1].value='2';
+      document.querySelector('#ai-agent-run').click()`);
+    check('書籤預覽修改後執行', await waitFor(
+      `document.querySelector('#ai-agent-status').textContent.includes('完成 3 項')`));
+    check('書籤名稱頁數階層一致', await ev(
+      `(window.AppBridge.extras.bookmarks||[]).map(b=>b.title+':'+(b.page+1)+':'+b.depth).join('|')
+       ==='第一章:1:0|1.1 適用範圍:2:1|第二章:2:0'`),
+      await ev(`JSON.stringify(window.AppBridge.extras.bookmarks)`));
     check('console error 0', errs.length === 0, errs.join('; ').slice(0,200));
   } catch (e) { check('例外', false, e.message); }
   const fail = results.filter(r => !r).length;

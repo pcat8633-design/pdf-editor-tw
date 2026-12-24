@@ -27,6 +27,19 @@ let threw = false; try { A.parsePlan('沒有 JSON'); } catch (e) { threw = true;
 check('parsePlan 無 JSON 拋錯', threw);
 check('describe', A.describeAction({ action: 'add_bookmark', page: 3, title: '保固' })
   .includes('第 3 頁'));
+/* AI 書籤預覽：名稱/頁數/階層顯示與正規化（#88） */
+const bmDesc = A.describeAction({ action: 'add_bookmark', page: 5, title: '1.1 安全', depth: 1 });
+check('書籤預覽含名稱頁數階層', bmDesc.includes('1.1 安全') &&
+  bmDesc.includes('第 5 頁') && bmDesc.includes('第 2 層'), bmDesc);
+const bmNorm = V({ actions: [
+  { action: 'add_bookmark', page: 1, title: '  第一章\n總則 ', depth: 3 },
+  { action: 'add_bookmark', page: 2, title: '1.1 範圍', depth: 4 },
+  { action: 'add_bookmark', page: 3, title: '1.1.1 細節' },
+  { action: 'add_bookmark', page: 4, title: '第二章', depth: 0 }] });
+check('書籤階層跳級正規化', bmNorm.ok &&
+  bmNorm.actions.map(a => a.depth).join() === '0,1,0,0',
+  JSON.stringify(bmNorm.actions.map(a => a.depth)));
+check('書籤名稱壓空白', bmNorm.actions[0].title === '第一章 總則');
 const msgs = A.buildMessages('標記警告', { name: 'a.pdf', pageCount: 5, currentPage: 2, context: '內容' });
 check('prompt 含 schema 與頁數', msgs[0].content.includes('add_highlight') &&
   msgs[1].content.includes('共 5 頁'));
