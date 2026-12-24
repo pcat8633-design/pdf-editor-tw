@@ -916,16 +916,24 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
       a.points.forEach((pt, i) => i ? ctx.lineTo(X(pt[0]), Y(pt[1])) : ctx.moveTo(X(pt[0]), Y(pt[1])));
       if (a.type === 'polygon') ctx.closePath();
       ctx.stroke();
-    } else if (['text', 'typewriter', 'textblock', 'cover'].includes(a.type) && (a.text || a.type === 'cover' || a.type === 'textblock')) {
-      if (a.type === 'cover' && a.bg !== 'transparent') {
-        ctx.fillStyle = a.bg || '#ffffff';
-        ctx.fillRect(X(a.x), Y(a.y + a.h), a.w * k, a.h * k);
-      }
-      if (a.type === 'textblock' && a.cover !== false && a.bg !== 'transparent') {
-        ctx.fillStyle = a.bg || '#ffffff';
-        if (a.eraseRect) ctx.fillRect(X(a.eraseRect.x), Y(a.eraseRect.y + a.eraseRect.h),
-          a.eraseRect.w * k, a.eraseRect.h * k);
+    } else if (['text', 'typewriter', 'textblock', 'cover', 'note', 'callout', 'stamp', 'placeholder', 'proof'].includes(a.type) && (a.text || a.type === 'cover' || a.type === 'textblock')) {
+      const bg2 = a.type === 'callout' ? (a.bg || a.fill) : a.bg;
+      if (bg2 && bg2 !== 'transparent') {
+        ctx.fillStyle = bg2;
+        if (a.type === 'textblock' && a.cover !== false && a.eraseRect)
+          ctx.fillRect(X(a.eraseRect.x), Y(a.eraseRect.y + a.eraseRect.h),
+            a.eraseRect.w * k, a.eraseRect.h * k);
+        ctx.fillRect(X(a.x - 2), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) + 3),
+          ((a.w || 300) + 4) * k, ((a.h || (a.size || 14) * 1.4) + 6) * k);
+      } else if (a.type === 'textblock' && a.cover !== false && !a.bg) {
+        ctx.fillStyle = '#ffffff';
         ctx.fillRect(X(a.x - 2), Y(a.y + a.h + 3), (a.w + 4) * k, (a.h + 6) * k);
+      }
+      if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '')) {
+        ctx.strokeStyle = a.borderColor;
+        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * k);
+        ctx.strokeRect(X(a.x - 2), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) + 3),
+          ((a.w || 300) + 4) * k, ((a.h || (a.size || 14) * 1.4) + 6) * k);
       }
       ctx.fillStyle = a.color || '#000';
       ctx.font = (a.italic ? 'italic ' : '') + (a.bold ? 'bold ' : '') +
@@ -1182,16 +1190,16 @@ function drawAnn(ctx, a) {
           borderColor: a.borderColor, borderWidth: a.lineWidth });
       break;
     case 'textblock': {
-      if (a.cover !== false && a.bg !== 'transparent') {
+      if (a.bg !== 'transparent' && (a.cover !== false || a.bg)) {
         ctx.fillStyle = a.bg || '#ffffff';
-        if (a.eraseRect) { // 區塊拖移後原文處也要遮住（#53）
+        if (a.cover !== false && a.eraseRect) { // 區塊拖移後原文處也要遮住（#53）
           const [ex, ey] = pdfToView(a.eraseRect.x, a.eraseRect.y + a.eraseRect.h);
           ctx.fillRect(ex, ey, a.eraseRect.w * scale, a.eraseRect.h * scale);
         }
         const [cx, cy] = pdfToView(a.x - 2, a.y + a.h + 3);
         ctx.fillRect(cx, cy, (a.w + 4) * scale, (a.h + 6) * scale);
       }
-      if (a.borderColor) { ctx.strokeStyle = a.borderColor;
+      if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '')) { ctx.strokeStyle = a.borderColor;
         ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale);
         const [bx, by] = pdfToView(a.x - 2, a.y + a.h + 3);
         ctx.strokeRect(bx, by, (a.w + 4) * scale, (a.h + 6) * scale); }
@@ -1202,7 +1210,7 @@ function drawAnn(ctx, a) {
     }
     case 'cover':
       if (a.bg !== 'transparent') { ctx.fillStyle = a.bg || '#fff'; poly(rectPts(), true, 1); }
-      if (a.borderColor) { ctx.strokeStyle = a.borderColor;
+      if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '')) { ctx.strokeStyle = a.borderColor;
         ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale); poly(rectPts(), false); }
       textAt(a.text, a.x + 2, a.y + a.h - 2, a.size || 14, a.color || '#000', a.w - 4,
         { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
@@ -1318,18 +1326,24 @@ function drawAnn(ctx, a) {
     }
     case 'proof': {
       const mark = window.V9Core ? window.V9Core.proofMarkText(a) : (a.text || '');
+      if (a.bg && a.bg !== 'transparent') { ctx.fillStyle = a.bg; poly(rectPts(), true, 1); }
+      if (a.borderColor === 'none') ctx.strokeStyle = 'rgba(0,0,0,0)';
+      else if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '')) ctx.strokeStyle = a.borderColor;
       if (a.proofType === 'insert') {
         lineSeg([a.x - 5, a.y], [a.x, a.y + 10]); lineSeg([a.x, a.y + 10], [a.x + 5, a.y]);
       } else {
         poly(rectPts(), false);
         lineSeg([a.x, a.y + (a.h || 12) / 2], [a.x + (a.w || 40), a.y + (a.h || 12) / 2]);
       }
-      if (mark) textAt(mark, a.x + 6, a.y + (a.h || 12) + (a.size || 12) + 2, a.size || 12, a.color || '#c62828', 260, { bg: '#ffffff' });
+      if (mark) textAt(mark, a.x + 6, a.y + (a.h || 12) + (a.size || 12) + 2, a.size || 12, a.color || '#c62828', 260, { bg: a.bg === 'transparent' ? 'transparent' : (a.bg || '#ffffff') });
       break;
     }
     case 'note':
-      ctx.fillStyle = (a.bg && a.bg !== 'transparent') ? a.bg : '#fff59d'; poly(rectPts(), true, 1);
-      ctx.strokeStyle = '#d9b310'; ctx.lineWidth = 1; poly(rectPts(), false);
+      if (a.bg !== 'transparent') { ctx.fillStyle = a.bg || '#fff59d'; poly(rectPts(), true, 1); }
+      if (a.borderColor !== 'none') {
+        ctx.strokeStyle = /^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : '#d9b310';
+        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale); poly(rectPts(), false);
+      }
       textAt(a.text, a.x + 6, a.y + a.h - 4, a.size || 12, '#333', a.w - 12);
       break;
     case 'callout': {
@@ -1342,17 +1356,21 @@ function drawAnn(ctx, a) {
         const ang = Math.atan2(lp[0][1] - lp[1][1], lp[0][0] - lp[1][0]);
         arrowHead(lp[0], ang, 'solid');
       } else if (a.points && a.points[0]) lineSeg(a.points[0], [a.x, a.y + a.h / 2]);
-      const fill = a.fill !== undefined ? a.fill : (st && st.fill);
+      const fill = a.bg === 'transparent' ? null
+        : a.bg ? a.bg : (a.fill !== undefined ? a.fill : (st && st.fill));
       const cloud = a.cloud !== undefined ? a.cloud : (st && st.cloud);
       const dashed = a.dashed !== undefined ? a.dashed : (st && st.dashed);
       const borderPts = cloud && window.CalloutCore
         ? window.CalloutCore.cloudPoints(a.x, a.y, a.w, a.h, 7) : rectPts();
-      ctx.fillStyle = fill || '#ffffff';
-      poly(borderPts, true, fill ? 0.85 : 1);
-      ctx.strokeStyle = col;
-      if (dashed) ctx.setLineDash([6, 4]);
-      poly(borderPts, false);
-      ctx.setLineDash([]);
+      if (fill) { ctx.fillStyle = fill; poly(borderPts, true, 0.85); }
+      else if (a.bg !== 'transparent') { ctx.fillStyle = '#ffffff'; poly(borderPts, true, 1); }
+      if (a.borderColor !== 'none') {
+        ctx.strokeStyle = /^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : col;
+        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * scale);
+        if (dashed) ctx.setLineDash([6, 4]);
+        poly(borderPts, false);
+        ctx.setLineDash([]);
+      }
       textAt(a.text, a.x + 8, a.y + a.h - 6, a.size || 12,
         a.textColor || (fill ? '#ffffff' : col), a.w - 16,
         { bold: a.bold, italic: a.italic, fontFamily: a.fontFamily });
@@ -1360,7 +1378,11 @@ function drawAnn(ctx, a) {
     }
     case 'stamp': {
       if (a.dataUrl) { drawImageAnn(ctx, a, rotRad); break; }
-      ctx.lineWidth = 2.5 * scale; poly(rectPts(), false);
+      if (a.bg && a.bg !== 'transparent') { ctx.fillStyle = a.bg; poly(rectPts(), true, 1); }
+      if (a.borderColor !== 'none') {
+        ctx.strokeStyle = /^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : (a.color || '#d32f2f');
+        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2.5) * scale); poly(rectPts(), false);
+      }
       const lines = String(a.text || '').split('\n');
       const size = a.size || 18;
       const v = pdfToView(a.x + a.w / 2, a.y + a.h / 2);
@@ -1372,7 +1394,13 @@ function drawAnn(ctx, a) {
       break;
     }
     case 'placeholder':
-      ctx.setLineDash([6, 4]); ctx.strokeStyle = a.color || '#2f6fed'; poly(rectPts(), false); ctx.setLineDash([]);
+      if (a.bg && a.bg !== 'transparent') { ctx.fillStyle = a.bg; poly(rectPts(), true, 1); }
+      if (a.borderColor !== 'none') {
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = /^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : (a.color || '#2f6fed');
+        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale);
+        poly(rectPts(), false); ctx.setLineDash([]);
+      }
       textAt(a.text || '請在此簽名', a.x + 6, a.y + a.h - 4, a.size || 12, a.color || '#2f6fed', a.w - 12);
       break;
     case 'measure': {
@@ -2067,8 +2095,8 @@ function updateProps() {
       : (isText
         ? '<div class="row"><label>斜體</label><input id="prop-italic" type="checkbox" ' + (a.italic ? 'checked' : '') + '></div>' +
           '<div class="row"><label>底線</label><input id="prop-underline" type="checkbox" ' + (a.underline ? 'checked' : '') + '></div>' +
-          '<div class="row"><label>邊框</label><input id="prop-border-on" type="checkbox" ' + (a.borderColor ? 'checked' : '') + '>' +
-          '<input id="prop-border-color" type="color" value="' + (a.borderColor || '#333333') + '" title="邊框色"></div>'
+          '<div class="row"><label>邊框</label><input id="prop-border-on" type="checkbox" ' + (/^[#][0-9a-f]{6}$/i.test(a.borderColor || '') ? 'checked' : '') + '>' +
+          '<input id="prop-border-color" type="color" value="' + (/^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : '#333333') + '" title="邊框色"></div>'
         : '')) +
     (hasSize ? '<div class="row"><label>字級</label><input id="prop-size" type="number" min="6" max="96" value="' + (a.size || a.fontSize || 14) + '"></div>' +
     '<div class="row"><label>粗體</label><input id="prop-bold" type="checkbox" ' + (a.bold ? 'checked' : '') + '></div>' +
@@ -2101,7 +2129,7 @@ function updateProps() {
     if ($('#prop-color')) a.color = $('#prop-color').value;
     if ($('#prop-opacity')) a.opacity = parseInt($('#prop-opacity').value, 10) / 100;
     if ($('#prop-lw')) a.lineWidth = Math.max(0.5, Math.min(60, parseFloat($('#prop-lw').value) || 2));
-    if ($('#prop-border-on')) a.borderColor = $('#prop-border-on').checked ? $('#prop-border-color').value : null;
+    if ($('#prop-border-on')) a.borderColor = $('#prop-border-on').checked ? $('#prop-border-color').value : 'none';
     if ($('#prop-italic')) a.italic = $('#prop-italic').checked;
     if ($('#prop-underline')) a.underline = $('#prop-underline').checked;
     if ($('#prop-fill-on')) {
@@ -2123,6 +2151,7 @@ function updateProps() {
       { bold: !!a.bold, italic: !!a.italic, size: a.size || 12,
         color: a.textColor || (a.richText && a.richText.color) || '#333333' }); }
     if (a._bgTouched && $('#prop-bg')) { a.bg = $('#prop-bg').value;
+      if (a.type === 'callout') a.fill = a.bg;
       if (['rect','ellipse','polygon','cloud','arrow'].includes(a.type)) {
         a.fill = a.bg; if ($('#prop-fill-on')) $('#prop-fill-on').checked = true;
         if ($('#prop-fill-color')) $('#prop-fill-color').value = a.bg;
@@ -2164,7 +2193,7 @@ function updateProps() {
   syncPair('#prop-lw-range', '#prop-lw');
   syncPair('#prop-fill-opacity', '#prop-fill-opacity-num');
   if ($('#prop-bg')) $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
-  if ($('#prop-bg-clear')) $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); a.bg = 'transparent'; a._bgTouched = false; drawOverlay(); if (viewMode !== 'single') renderSecondPage(); updateProps(); });
+  if ($('#prop-bg-clear')) $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); a.bg = 'transparent'; if (a.type === 'callout') a.fill = null; a._bgTouched = false; drawOverlay(); if (viewMode !== 'single') renderSecondPage(); updateProps(); });
   $('#prop-delete').addEventListener('click', deleteSelected);
 }
 function calcToJs(expr) {

@@ -94,6 +94,7 @@
     });
     return lines.length * lh;
   }
+  function borderHex(ann) { return /^#[0-9a-f]{6}$/i.test(ann.borderColor || '') ? ann.borderColor : null; }
   function rectsOf(ann) { return ann.rects && ann.rects.length ? ann.rects : [{ x: ann.x, y: ann.y, w: ann.w, h: ann.h }]; }
 
   async function drawAnnotation(doc, page, ann, ctx) {
@@ -125,8 +126,8 @@
       case 'cover':
         // 透明背景：真刪除成功不畫底；刪不掉才白底遮舊字，避免新舊疊字
         if (ann.bg !== 'transparent' || !ctx.erased) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, color: hexToRgb(PDFLib, ann.bg === 'transparent' ? '#ffffff' : (ann.bg || '#ffffff')),
-          borderColor: ann.borderColor ? hexToRgb(PDFLib, ann.borderColor) : undefined, borderWidth: ann.borderColor ? (ann.lineWidth || 1) : 0, opacity: op, borderOpacity: op });
-        else if (ann.borderColor) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
+          borderColor: borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : undefined, borderWidth: borderHex(ann) ? (ann.lineWidth || 1) : 0, opacity: op, borderOpacity: op });
+        else if (borderHex(ann)) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
           borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
         drawTextBlock(page, font, PDFLib, ann.text, ann.x + 2, ann.y + ann.h - 2, ann.size || 14, ann.color || '#000000', ann.w - 4,
           { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
@@ -139,18 +140,18 @@
           page.drawRectangle({ x: ann.eraseRect.x, y: ann.eraseRect.y,
             width: ann.eraseRect.w, height: ann.eraseRect.h,
             color: hexToRgb(PDFLib, '#ffffff') });
-          if (ann.borderColor) page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
+          if (borderHex(ann)) page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
             borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
-        } else if (ann.cover !== false && ann.bg !== 'transparent' && (!ctx.erased || ann.bg)) {
+        } else if (ann.bg !== 'transparent' && (ann.cover !== false || ann.bg) && (!ctx.erased || ann.bg)) {
           // 真刪除成功也要畫使用者選的背景色（否則存檔後背景消失、畫面存檔不一致）
-          if (ann.eraseRect && !ctx.erased) page.drawRectangle({ x: ann.eraseRect.x, y: ann.eraseRect.y,
+          if (ann.cover !== false && ann.eraseRect && !ctx.erased) page.drawRectangle({ x: ann.eraseRect.x, y: ann.eraseRect.y,
             width: ann.eraseRect.w, height: ann.eraseRect.h,
             color: hexToRgb(PDFLib, ann.bg || '#ffffff') });
           page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
             color: hexToRgb(PDFLib, ann.bg || '#ffffff'),
-            borderColor: ann.borderColor ? hexToRgb(PDFLib, ann.borderColor) : undefined,
-            borderWidth: ann.borderColor ? (ann.lineWidth || 1) : 0, opacity: op, borderOpacity: op });
-        } else if (ann.borderColor) {
+            borderColor: borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : undefined,
+            borderWidth: borderHex(ann) ? (ann.lineWidth || 1) : 0, opacity: op, borderOpacity: op });
+        } else if (borderHex(ann)) {
           page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
             borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
         }
@@ -305,7 +306,13 @@
         break;
       }
       case 'note': {
-        page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, color: hexToRgb(PDFLib, (ann.bg && ann.bg !== 'transparent') ? ann.bg : '#fff59d'), borderColor: PDFLib.rgb(0.85, 0.7, 0.1), borderWidth: 1, opacity: op });
+        if (ann.bg !== 'transparent' || borderHex(ann) || ann.borderColor !== 'none')
+          page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
+            color: ann.bg === 'transparent' ? undefined : hexToRgb(PDFLib, ann.bg || '#fff59d'),
+            borderColor: ann.borderColor === 'none' ? undefined
+              : borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : PDFLib.rgb(0.85, 0.7, 0.1),
+            borderWidth: ann.borderColor === 'none' ? 0 : (ann.lineWidth || 1),
+            opacity: ann.bg === 'transparent' ? 0 : op, borderOpacity: op });
         drawTextBlock(page, font, PDFLib, ann.text, ann.x + 6, ann.y + ann.h - 4, ann.size || 12, ann.textColor || (ann.richText && ann.richText.color) || '#333333', ann.w - 12,
           { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
         // #2 富文字：另寫 FreeText 註解的 /RC（XHTML）與 /DA，閱讀器可編輯
@@ -362,16 +369,21 @@
         } else if (tp) {
           page.drawLine({ start: { x: tp[0], y: tp[1] }, end: { x: ann.x, y: ann.y + ann.h / 2 }, thickness: lw, color: color, opacity: op });
         }
-        var fillC = (ann.fill || ann.bg) ? hexToRgb(PDFLib, ann.fill) : PDFLib.rgb(1, 1, 1);
+        var calloutFill = ann.bg === 'transparent' ? null : (ann.bg || ann.fill || null);
+        var fillC = calloutFill ? hexToRgb(PDFLib, calloutFill) : PDFLib.rgb(1, 1, 1);
+        var calloutBorder = ann.borderColor === 'none' ? null
+          : borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : color;
         if (ann.cloud && CC) {
           var pts = CC.cloudPoints(ann.x, ann.y, ann.w, ann.h, 7);
           var path = pts.map(function (q, i) {
             return (i ? 'L' : 'M') + ' ' + q[0].toFixed(1) + ' ' + (-q[1]).toFixed(1);
           }).join(' ') + ' Z';
-          page.drawSvgPath(path, { x: 0, y: 0, color: fillC, borderColor: color,
-            borderWidth: lw, opacity: (ann.fill || ann.bg) ? 0.85 * op : op, borderOpacity: op });
+          page.drawSvgPath(path, { x: 0, y: 0, color: fillC,
+            borderColor: calloutBorder || undefined,
+            borderWidth: calloutBorder ? lw : 0,
+            opacity: ann.bg === 'transparent' ? 0 : (calloutFill ? 0.85 * op : op), borderOpacity: op });
         } else if (ann.dashed) {
-          page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
+          if (ann.bg !== 'transparent') page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
             color: fillC, opacity: op });
           var dashSeg = function (x1, y1, x2, y2) {
             var len = Math.hypot(x2 - x1, y2 - y1), n = Math.max(1, Math.floor(len / 9));
@@ -380,17 +392,20 @@
                 end: { x: x1 + (x2 - x1) * Math.min(d + 1, n) / n, y: y1 + (y2 - y1) * Math.min(d + 1, n) / n },
                 thickness: lw, color: color, opacity: op });
           };
-          dashSeg(ann.x, ann.y, ann.x + ann.w, ann.y);
-          dashSeg(ann.x + ann.w, ann.y, ann.x + ann.w, ann.y + ann.h);
-          dashSeg(ann.x + ann.w, ann.y + ann.h, ann.x, ann.y + ann.h);
-          dashSeg(ann.x, ann.y + ann.h, ann.x, ann.y);
+          if (calloutBorder) {
+            dashSeg(ann.x, ann.y, ann.x + ann.w, ann.y);
+            dashSeg(ann.x + ann.w, ann.y, ann.x + ann.w, ann.y + ann.h);
+            dashSeg(ann.x + ann.w, ann.y + ann.h, ann.x, ann.y + ann.h);
+            dashSeg(ann.x, ann.y + ann.h, ann.x, ann.y);
+          }
         } else {
           page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
-            color: fillC, borderColor: color, borderWidth: lw,
-            opacity: (ann.fill || ann.bg) ? 0.85 * op : op, borderOpacity: op });
+            color: ann.bg === 'transparent' ? undefined : fillC,
+            borderColor: calloutBorder || undefined, borderWidth: calloutBorder ? lw : 0,
+            opacity: ann.bg === 'transparent' ? 0 : (calloutFill ? 0.85 * op : op), borderOpacity: op });
         }
         drawTextBlock(page, font, PDFLib, ann.text, ann.x + 8, ann.y + ann.h - 6,
-          ann.size || 12, ann.textColor || ((ann.fill || ann.bg) ? '#ffffff' : (ann.color || '#000000')), ann.w - 16,
+          ann.size || 12, ann.textColor || (calloutFill ? '#ffffff' : (ann.color || '#000000')), ann.w - 16,
           { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
         break;
       }
@@ -401,8 +416,14 @@
           page.drawImage(simg, { x: ann.x, y: ann.y, width: ann.w, height: ann.h, opacity: op });
           break;
         }
-        page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, borderColor: color, borderWidth: lw, opacity: 0, borderOpacity: op });
-        page.drawRectangle({ x: ann.x + 3, y: ann.y + 3, width: ann.w - 6, height: ann.h - 6, borderColor: color, borderWidth: 0.8, opacity: 0, borderOpacity: op });
+        if (ann.bg && ann.bg !== 'transparent')
+          page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
+            color: hexToRgb(PDFLib, ann.bg), opacity: op });
+        if (ann.borderColor !== 'none') {
+          var stampBorder = borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : color;
+          page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, borderColor: stampBorder, borderWidth: lw, opacity: 0, borderOpacity: op });
+          page.drawRectangle({ x: ann.x + 3, y: ann.y + 3, width: ann.w - 6, height: ann.h - 6, borderColor: stampBorder, borderWidth: 0.8, opacity: 0, borderOpacity: op });
+        }
         var lines = String(ann.text || '').split('\n');
         var size = ann.size || 18;
         lines.forEach(function (line, li) {
@@ -419,11 +440,16 @@
           for (var d = 0; d < n; d += 2) {
             page.drawLine({ start: { x: x1 + (x2 - x1) * d / n, y: y1 + (y2 - y1) * d / n },
               end: { x: x1 + (x2 - x1) * Math.min(d + 1, n) / n, y: y1 + (y2 - y1) * Math.min(d + 1, n) / n },
-              thickness: lw, color: color, opacity: op });
+              thickness: lw, color: borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : color, opacity: op });
           }
         };
-        dash(ann.x, ann.y, ann.x + ann.w, ann.y); dash(ann.x + ann.w, ann.y, ann.x + ann.w, ann.y + ann.h);
-        dash(ann.x + ann.w, ann.y + ann.h, ann.x, ann.y + ann.h); dash(ann.x, ann.y + ann.h, ann.x, ann.y);
+        if (ann.bg && ann.bg !== 'transparent')
+          page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
+            color: hexToRgb(PDFLib, ann.bg), opacity: op });
+        if (ann.borderColor !== 'none') {
+          dash(ann.x, ann.y, ann.x + ann.w, ann.y); dash(ann.x + ann.w, ann.y, ann.x + ann.w, ann.y + ann.h);
+          dash(ann.x + ann.w, ann.y + ann.h, ann.x, ann.y + ann.h); dash(ann.x, ann.y + ann.h, ann.x, ann.y);
+        }
         drawTextBlock(page, font, PDFLib, ann.text || '請在此簽名', ann.x + 6, ann.y + ann.h - 4, ann.size || 12, ann.color || '#2f6fed', ann.w - 12,
           { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
         break;
@@ -525,12 +551,17 @@
       }
       case 'proof': {
         var mark = V9Core ? V9Core.proofMarkText(ann) : (ann.text || '');
+        if (ann.bg && ann.bg !== 'transparent')
+          page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w || 40, height: ann.h || 12,
+            color: hexToRgb(PDFLib, ann.bg), opacity: op });
+        var proofBorder = ann.borderColor === 'none' ? null
+          : borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : color;
         if (ann.proofType === 'delete' || ann.proofType === 'replace' || ann.proofType === 'correct') {
           page.drawLine({ start: { x: ann.x, y: ann.y + (ann.h || 12) / 2 },
             end: { x: ann.x + (ann.w || 40), y: ann.y + (ann.h || 12) / 2 },
             thickness: Math.max(1.2, lw), color: color, opacity: op });
-          page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w || 40, height: ann.h || 12,
-            borderColor: color, borderWidth: 0.8, opacity: 0, borderOpacity: op });
+          if (proofBorder) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w || 40, height: ann.h || 12,
+            borderColor: proofBorder, borderWidth: lw, opacity: 0, borderOpacity: op });
         } else {
           // 插入：插入點 caret（∧）
           page.drawLine({ start: { x: ann.x - 5, y: ann.y }, end: { x: ann.x, y: ann.y + 10 },
@@ -540,7 +571,7 @@
         }
         if (mark) drawTextBlock(page, font, PDFLib, mark, ann.x + 6,
           ann.y + (ann.h || 12) + (ann.size || 12) + 2, ann.size || 12,
-          ann.color || '#c62828', 260, { bg: '#ffffff', opacity: op });
+          ann.color || '#c62828', 260, { bg: ann.bg === 'transparent' ? 'transparent' : (ann.bg || '#ffffff'), opacity: op });
         break;
       }
       case 'link': case 'formfield':
