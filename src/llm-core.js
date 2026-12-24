@@ -346,6 +346,59 @@
     return { messages: msgs, truncated: truncated, contextChars: ctx.length };
   }
 
+  /* #72 視覺看圖：模型名是否多模態（與 model-manager 同判準） */
+  function isVisionModelName(name) {
+    return /gemma[-_ ]?[34]|llava|qwen[^ ]*vl|vision|minicpm[-_ ]?v|moondream|pixtral|internvl|smolvlm|[-_]e[24]b[-_]|gpt-4o|gpt-4\.1|gpt-5|claude|gemini/i
+      .test(String(name || ''));
+  }
+  /* 把頁面圖片掛到最後一則 user 訊息：api/llama 用 OpenAI 多模態
+     content 陣列（image_url data URI）；ollama 用 images 欄位（純 base64）。
+     images=[dataUrl...]，回新陣列不改原 messages。 */
+  function attachImages(messages, images, engine) {
+    var imgs = (images || []).filter(function (s) {
+      return typeof s === 'string' && s.indexOf('data:image/') === 0;
+    });
+    if (!imgs.length) return messages;
+    var out = (messages || []).map(function (m) {
+      return Object.assign({}, m);
+    });
+    for (var i = out.length - 1; i >= 0; i--) {
+      if (out[i].role !== 'user') continue;
+      if (engine === 'ollama') {
+        out[i].images = imgs.map(function (s) {
+          return s.replace(/^data:image\/[^;]+;base64,/, '');
+        });
+      } else {
+        var parts = [{ type: 'text', text: String(out[i].content || '') }];
+        imgs.forEach(function (s) {
+          parts.push({ type: 'image_url', image_url: { url: s } });
+        });
+        out[i].content = parts;
+      }
+      break;
+    }
+    return out;
+  }
+  /* #72 文字層+版面座標：每行前綴 [x左% y上%]（頁面左上為原點，
+     百分比），讓模型分辨欄位/表格位置。lines=[{text,x0,baseline}]，
+     座標為 PDF pt（原點左下）。無座標時退回純文字。 */
+  function layoutLinesText(lines, pageW, pageH) {
+    var rows = (lines || []).filter(function (l) {
+      return l && String(l.text || '').trim();
+    });
+    if (!pageW || !pageH || !rows.length ||
+        typeof rows[0].x0 !== 'number' || typeof rows[0].baseline !== 'number')
+      return rows.map(function (l) { return l.text; }).join('\n');
+    var body = rows.map(function (l) {
+      var x = Math.max(0, Math.min(100, Math.round(l.x0 / pageW * 100)));
+      var y = Math.max(0, Math.min(100,
+        Math.round((pageH - l.baseline) / pageH * 100)));
+      return '[x' + x + '% y' + y + '%] ' + l.text;
+    }).join('\n');
+    return '（每行開頭 [x% y%] 為該行在頁面的位置，左上為原點，' +
+      '可用來分辨欄位與表格對應關係）\n' + body;
+  }
+
   var api = {
     LANGUAGES: LANGUAGES, languageLabel: languageLabel, DEFAULTS: DEFAULTS,
     normalizeConfig: normalizeConfig, validateConfig: validateConfig,
@@ -355,6 +408,8 @@
     mergeSummaryMessages: mergeSummaryMessages, translateMessages: translateMessages,
     summarize: summarize, translate: translate,
     buildChatMessages: buildChatMessages,
+    isVisionModelName: isVisionModelName, attachImages: attachImages,
+    layoutLinesText: layoutLinesText,
     redactKey: redactKey, friendlyError: friendlyError
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

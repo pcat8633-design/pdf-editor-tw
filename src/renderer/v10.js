@@ -59,6 +59,8 @@ aiPane.innerHTML =
   '<hr><h3 style="margin:8px 0">AI 對話</h3>' +
   '<label class="row" style="gap:6px"><input type="checkbox" id="ai-chat-ctx" checked>' +
   '<span>帶入文件內容作上下文</span></label>' +
+  '<label class="row" style="gap:6px"><input type="checkbox" id="ai-vision" checked>' +
+  '<span>視覺看圖（頁面轉圖片給多模態模型看版面/表格/圖章；無視覺模型自動退回文字/OCR）</span></label>' +
   '<label class="row" style="gap:6px"><input type="checkbox" id="ai-web-search">' +
   '<span>上網搜尋（即時查證，附來源引用；查詢字詞會送到搜尋服務）</span></label>' +
   '<div class="row"><label>上下文範圍</label><select id="ai-chat-scope">' +
@@ -272,8 +274,11 @@ async function pagesTextInfo(from, to, onStatus) {
     (B.metadata && B.metadata.title) || '';
   for (let i = from; i <= to; i++) {
     const lines = await B.getTextLines(B.pages[i]).catch(() => []);
-    let text = lines.map(l => l.text).join('\n').trim();
-    if (text.length < 20) {
+    /* #72 文字層帶版面座標，模型可分辨欄位/表格對應 */
+    const vs = B.pageViewSize ? B.pageViewSize(B.pages[i]) : null;
+    let text = Llm.layoutLinesText(lines, vs && vs.w, vs && vs.h).trim();
+    const plainLen = lines.map(l => l.text).join('').trim().length;
+    if (plainLen < 20) { text = ''; 
       scannedPages++;
       const cached = B.extras.ocrText && B.extras.ocrText[i];
       if (cached && cached.trim().length >= 20) { text = cached.trim(); ocrPages++; }
@@ -395,6 +400,57 @@ async function chatContextText() {
       'AI 無法讀取內容。請確認頁面清晰，或先用 OCR 功能辨識後再問。');
   return info;
 }
+/* #72 視覺看圖：判斷目前引擎/模型能否看圖。
+   api：模型名像多模態才送圖；ollama 同；llama：多模態模型且
+   mmproj 已配對（同資料夾）才送圖，缺 mmproj 提示補下載並退回 OCR。
+   回 {ok, note}。 */
+async function visionCapability(cfg) {
+  if (cfg.engine === 'api')
+    return Llm.isVisionModelName(cfg.apiModel)
+      ? { ok: true, note: '' }
+      : { ok: false, note: '目前 API 模型「' + (cfg.apiModel || '未填') +
+          '」看起來不是多模態，已退回文字/OCR 上下文；換視覺模型（如 gpt-4o、gemini）即可看圖。' };
+  if (cfg.engine === 'ollama')
+    return Llm.isVisionModelName(cfg.ollamaModel)
+      ? { ok: true, note: '' }
+      : { ok: false, note: '目前 Ollama 模型「' + (cfg.ollamaModel || '未填') +
+          '」不是視覺模型，已退回文字/OCR；可 ollama pull llava 等視覺模型後再問。' };
+  /* llama */
+  const name = cfg.llamaModel || '';
+  if (!Llm.isVisionModelName(name))
+    return { ok: false, note: '目前 llama.cpp 模型「' + (name || '未選') +
+      '」不是多模態，已退回文字/OCR；到模型管理下載視覺模型（會自動配對 mmproj）即可看圖。' };
+  try {
+    const list = await window.api.modelList({ dir: (B.store.prefs || {}).modelDir || '' });
+    const models = list.models || list || [];
+    const main = models.find(m => m.name === name);
+    const dirOf = p => String(p || '').replace(/\\/g, '/').replace(/\/[^/]*$/, '');
+    const paired = main && models.find(m => /mmproj/i.test(m.name) && !m.partial &&
+      ((main.repoFolder && m.repoFolder === main.repoFolder) ||
+       (main.path && m.path && dirOf(m.path) === dirOf(main.path))));
+    if (!paired)
+      return { ok: false, note: '多模態模型缺視覺 mmproj，無法看圖，已退回文字/OCR。' +
+        '請到 AI 設定「AI / LLM」模型管理按「補下載視覺 mmproj」，下載後重新啟動模型。' };
+    return { ok: true, note: '' };
+  } catch (e) {
+    return { ok: false, note: '視覺 mmproj 狀態檢查失敗（' + e.message + '），已退回文字/OCR。' };
+  }
+}
+/* 頁面轉圖（JPEG，寬上限 1280px 控制傳輸量）。scope=page 只目前頁；
+   doc 最多 3 頁（目前頁優先，其餘由第一頁起）。 */
+async function visionPageImages(scope) {
+  let idxs = scope === 'doc'
+    ? [...new Set([B.current, 0, 1, 2])].filter(i => i < B.pages.length).slice(0, 3)
+    : [B.current];
+  const imgs = [];
+  for (const i of idxs) {
+    const vs = B.pageViewSize(B.pages[i]);
+    const scale = Math.min(200 / 72, 1280 / Math.max(1, vs.w));
+    const { canvas } = await B.renderPageToCanvas(B.pages[i], scale);
+    imgs.push(canvas.toDataURL('image/jpeg', 0.82));
+  }
+  return imgs;
+}
 async function webSearchOrNote(query, statusEl) {
   if (!$('#ai-web-search') || !$('#ai-web-search').checked) return null;
   const p = B.store.prefs || {};
@@ -434,16 +490,45 @@ async function sendChat() {
       [searchCtx, ctx].filter(Boolean).join('\n\n'),
       (chatLangSel && chatLangSel.value) || cfg.chatLang || 'zh-TW',
       Math.max(4000, cfg.chunkChars * 2));
+    /* #72 視覺看圖 */
+    let visionNote = '', messages = built.messages;
+    const scope = $('#ai-chat-scope').value;
+    if ($('#ai-vision') && $('#ai-vision').checked &&
+        $('#ai-chat-ctx').checked && scope !== 'selection' && B.pages.length) {
+      const cap = await visionCapability(cfg);
+      if (cap.ok) {
+        try {
+          statusEl.textContent = '頁面轉圖片給視覺模型看圖中…';
+          const imgs = await visionPageImages(scope);
+          messages = Llm.attachImages(built.messages, imgs, cfg.engine);
+          visionNote = '（已附 ' + imgs.length + ' 頁圖片給視覺模型）';
+        } catch (e) {
+          visionNote = '（頁面轉圖失敗：' + e.message + '，退回文字/OCR）';
+        }
+      } else visionNote = '（' + cap.note + '）';
+    }
     statusEl.textContent = '生成中（' + engineDescription(cfg) + '）' +
       (built.contextChars ? '，上下文 ' + built.contextChars + ' 字' +
-        (built.truncated ? '（已截斷）' : '') + (ctxInfo.note || '') : '，未帶文件上下文') + '…';
+        (built.truncated ? '（已截斷）' : '') + (ctxInfo.note || '') : '，未帶文件上下文') +
+      visionNote + '…';
     let streamed = '';
     const onDelta = cfg.stream ? (delta) => {
       if (chatStopFlag) return;
       streamed += delta;
       renderChatLog(streamed);
     } : null;
-    const r = await chatFn(cfg, built.messages, { onDelta });
+    let r;
+    try {
+      r = await chatFn(cfg, messages, { onDelta });
+    } catch (e) {
+      if (messages === built.messages) throw e;
+      /* 視覺送圖被模型拒絕：退回純文字重送一次，不讓對話直接失敗 */
+      statusEl.textContent = '視覺模型拒絕圖片（' + e.message +
+        '），退回文字/OCR 重新送出…';
+      streamed = '';
+      r = await chatFn(cfg, built.messages, { onDelta });
+      visionNote = '（視覺看圖失敗，已退回文字/OCR）';
+    }
     const reply = (chatStopFlag ? streamed : (r.text || streamed)).trim();
     chatHistory.push({ role: 'assistant',
       content: (search && search.error
@@ -453,7 +538,7 @@ async function sendChat() {
         (chatStopFlag ? '\n（已停止生成）' : '') });
     renderChatLog();
     statusEl.textContent = chatStopFlag ? '已停止生成。' :
-      '完成（' + engineDescription(cfg) + '）。';
+      '完成（' + engineDescription(cfg) + '）' + visionNote + '。';
     updateEngineLabel(r.backend);
   } catch (e) {
     chatHistory.push({ role: 'assistant',
