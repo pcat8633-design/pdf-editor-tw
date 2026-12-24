@@ -68,6 +68,7 @@ v10 新增：AI 分頁 LLM 總結/翻譯（OpenAI 相容 API＋本機 Ollama 雙
 
 ```bash
 npm install          # 安裝相依套件
+npm run fixtures     # 還原測試 fixture（*.b64 解碼；npm test 會自動執行）
 node scripts/fetch-llama-server.js # 取得內建 llama.cpp（vendor/，repo 不含二進位）
 npm start            # 啟動 Electron 開發版
 npm test             # Node 核心測試（642 項）

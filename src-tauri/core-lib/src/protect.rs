@@ -636,9 +636,11 @@ mod tests {
 
     #[test]
     fn verify_signed_fixture() {
-        // fixture 由前端簽章實作（forge PKCS#7）產生，見 test/ui-v12-tauri-test.js
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/signed-sample.pdf");
-        let bytes = std::fs::read(path).expect("signed-sample.pdf fixture 應存在");
+        // fixture 由前端簽章實作（forge PKCS#7）產生，見 scripts/gen-test-fixtures.js；
+        // 版控內為 .b64 文字形式（#20），cargo test 直接解碼，不需先物化。
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/signed-sample.pdf.b64");
+        let b64 = std::fs::read_to_string(path).expect("signed-sample.pdf.b64 fixture 應存在");
+        let bytes = crate::util::base64_decode(&b64).expect("signed-sample.pdf.b64 應可解碼");
         let v = verify_signatures(&bytes);
         let sigs = v.as_array().expect("應回傳陣列");
         assert_eq!(sigs.len(), 1, "{}", v);

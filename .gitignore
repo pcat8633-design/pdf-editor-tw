@@ -11,3 +11,8 @@ vendor/*.staging/
 # 下載資產（node scripts/download-assets.js 產生，不進版控）
 assets/NotoSansTC-Regular.otf
 assets/sRGB.icc
+
+# 測試 fixture 二進位（#20：版控內為 *.b64，materialize-fixtures.js 還原）
+test/fixtures/ocr-chinese.png
+test/fixtures/sample.pdf
+test/fixtures/signed-sample.pdf

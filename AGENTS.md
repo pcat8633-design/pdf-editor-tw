@@ -27,6 +27,7 @@ OpenAI-compatible, Windows, offline, 繁體中文, PDF 編輯器, 文件總結, 
 
 ```bash
 npm install
+npm run fixtures                  # 還原 test/fixtures 二進位（版控內為 *.b64，#20）
 node scripts/download-assets.js   # 下載字型（未隨 repo 附帶）
 npm test                          # Node 測試全套（含 LLM mock server）
 xvfb-run -a npm run test:ui:shell # UI 模擬輸入測試（其餘 test:ui:* 見 package.json）
