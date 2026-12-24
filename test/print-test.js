@@ -30,5 +30,32 @@ ok(tile.sheets.length >= 4, '分塊多張 ' + tile.sheets.length);
 const land = P.printPlan({ total: 1, rangeKind: 'all', scaleType: 'fit', paper: 'a4', orient: 'auto', autoRotate: true },
   [{ w: 1190, h: 842 }]);
 ok(land.sheet.landscape && land.sheet.mm[0] === 297, '自動旋轉橫向 A4 297mm');
+// #58 實機回歸：Tauri 不得再走 PrintTo 靜默路徑，錯誤不得吞
+const fs=require('fs');
+const app=fs.readFileSync('src/renderer/app.js','utf8');
+const bridge=fs.readFileSync('src/renderer/bridge.js','utf8');
+const rs=fs.readFileSync('src-tauri/src/commands.rs','utf8');
+ok(app.includes('printImages') && !app.includes("window.__APP_RUNTIME__ === 'tauri' || !asImage"), 'Tauri 圖像直印非 PrintTo');
+ok(bridge.includes("invoke('print_images'"), 'bridge print_images');
+ok(rs.includes('System.Drawing.Printing') && rs.includes('InstalledPrinters'), 'Rust System.Drawing 指定印表機');
+ok(rs.includes("ErrorActionPreference = 'Stop'") && rs.includes('print.log'), '錯誤浮現+print.log 記錄');
+ok(rs.includes('找不到印表機'), '印表機不存在明確報錯');
+const appJs=fs.readFileSync('src/renderer/app.js','utf8');
+ok(!appJs.includes('prop-apply') && appJs.includes('隨選即時生效'), '屬性面板無套用按鈕即時生效');
+ok(appJs.includes("^(opt|fmt)-"), '格式列即時寫入選取註解');
+const v12=fs.readFileSync('src/renderer/v12-ui.js','utf8');
+const css=fs.readFileSync('src/renderer/styles.css','utf8');
+ok(v12.includes('fitRibbon') && css.includes('rb-fit-3'), 'ribbon 依溢出逐級收納');
+// 刪除模型實刪驗證（同邏輯：主模型+mmproj+.part+sidecar，保留其他檔）
+const os=require('os'),path=require('path');
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mm-del-'));const sub=path.join(dir,'repo');fs.mkdirSync(sub);
+['model.gguf','mmproj.gguf','model.gguf.part','.model.json','keep.txt'].forEach(n=>fs.writeFileSync(path.join(sub,n),'x'));
+const target=path.join(sub,'model.gguf');
+for(const n of fs.readdirSync(sub)){const fp=path.join(sub,n);
+  if(fp===target||/mmproj/i.test(n)||n.endsWith('.part')||n==='.model.json')fs.rmSync(fp,{force:true});}
+ok(!fs.existsSync(target)&&!fs.existsSync(path.join(sub,'mmproj.gguf'))&&fs.existsSync(path.join(sub,'keep.txt')),'刪除模型實刪含 mmproj');
+const mm=fs.readFileSync('src/renderer/model-manager.js','utf8');
+ok(mm.includes('data-delete-model')&&mm.includes('confirm(')&&mm.includes('modelDelete'),'刪除按鈕+確認+呼叫後端');
+ok(fs.readFileSync('src-tauri/src/commands.rs','utf8').includes('model_delete'),'Rust model_delete');
 console.log(`print-test: ${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

@@ -86,7 +86,7 @@
             '<div class="row"><label>去背顏色</label><span id="ie-bg-swatch"></span><span id="ie-bg-hex" class="hint">尚未點選</span></div>' +
             '<div class="row"><label>整體不透明度</label><input id="ie-opacity" type="range" min="0" max="100" value="100">' +
             '<span id="ie-opacity-val">100%</span></div>' +
-            '<p class="hint">點選去背／魔術棒在左側工具；不透明度即時預覽，按下方「套用調整」確定（直接按右上「套用」也會包含）。</p></section>' +
+            '<p class="hint">點選去背／魔術棒在左側工具；不透明度/亮度等隨選即時生效（放開滑桿即確定）。</p></section>' +
           '<section data-tools="brush arrow rect ellipse highlight text callout"><h4 id="ie-mark-title">畫筆與標示</h4>' +
             '<div class="row" data-row="color"><label>顏色</label><input id="ie-color" type="color" value="#d32f2f"></div>' +
             '<div class="row" data-row="size"><label>粗細</label><input id="ie-brush-size" type="range" min="0.5" max="120" step="0.5" value="6">' +
@@ -1002,6 +1002,11 @@
       el(pair[0]).addEventListener('input', function () {
         el(pair[1]).textContent = el(pair[0]).value;
         previewAdjust();
+      });
+    });
+    ['ie-opacity','ie-bright','ie-contrast','ie-sat'].forEach(function (id) {
+      el(id).addEventListener('change', function () {
+        if (S.session && S.session.kind === 'adjust') { finalizeSession(); setHint('調整已即時生效'); }
       });
     });
     el('ie-adjust-apply').addEventListener('click', function () {

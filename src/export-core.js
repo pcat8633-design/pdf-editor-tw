@@ -151,13 +151,13 @@
         break;
       case 'rect':
         page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, borderColor: color, borderWidth: lw,
-          opacity: ann.fill ? (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op : 0, borderOpacity: op,
-          color: ann.fill ? hexToRgb(PDFLib, ann.fill) : undefined });
+          opacity: (ann.fill || ann.bg) ? (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op : 0, borderOpacity: op,
+          color: (ann.fill || ann.bg) ? hexToRgb(PDFLib, ann.fill) : undefined });
         break;
       case 'ellipse':
         page.drawEllipse({ x: ann.x + ann.w / 2, y: ann.y + ann.h / 2, xScale: ann.w / 2, yScale: ann.h / 2, borderColor: color, borderWidth: lw,
-          opacity: ann.fill ? (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op : 0, borderOpacity: op,
-          color: ann.fill ? hexToRgb(PDFLib, ann.fill) : undefined });
+          opacity: (ann.fill || ann.bg) ? (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op : 0, borderOpacity: op,
+          color: (ann.fill || ann.bg) ? hexToRgb(PDFLib, ann.fill) : undefined });
         break;
       case 'polygon': case 'polyline': case 'cloud': {
         var pts = ann.points || [];
@@ -247,7 +247,7 @@
               return (i ? 'L' : 'M') + q[0] + ' ' + (-q[1]);
             }).join(' ') + ' Z';
             page.drawSvgPath(tp, { x: 0, y: 0,
-              color: ann.fill ? hexToRgb(PDFLib, ann.fill) : color,
+              color: (ann.fill || ann.bg) ? hexToRgb(PDFLib, ann.fill) : color,
               opacity: ann.fill
                 ? Math.max(ann.fillOpacity == null ? 0.5 : ann.fillOpacity, 0.85) * op : op,
               borderColor: color, borderWidth: lw, borderOpacity: op });
@@ -339,14 +339,14 @@
         } else if (tp) {
           page.drawLine({ start: { x: tp[0], y: tp[1] }, end: { x: ann.x, y: ann.y + ann.h / 2 }, thickness: lw, color: color, opacity: op });
         }
-        var fillC = ann.fill ? hexToRgb(PDFLib, ann.fill) : PDFLib.rgb(1, 1, 1);
+        var fillC = (ann.fill || ann.bg) ? hexToRgb(PDFLib, ann.fill) : PDFLib.rgb(1, 1, 1);
         if (ann.cloud && CC) {
           var pts = CC.cloudPoints(ann.x, ann.y, ann.w, ann.h, 7);
           var path = pts.map(function (q, i) {
             return (i ? 'L' : 'M') + ' ' + q[0].toFixed(1) + ' ' + (-q[1]).toFixed(1);
           }).join(' ') + ' Z';
           page.drawSvgPath(path, { x: 0, y: 0, color: fillC, borderColor: color,
-            borderWidth: lw, opacity: ann.fill ? 0.85 * op : op, borderOpacity: op });
+            borderWidth: lw, opacity: (ann.fill || ann.bg) ? 0.85 * op : op, borderOpacity: op });
         } else if (ann.dashed) {
           page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
             color: fillC, opacity: op });
@@ -364,10 +364,10 @@
         } else {
           page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
             color: fillC, borderColor: color, borderWidth: lw,
-            opacity: ann.fill ? 0.85 * op : op, borderOpacity: op });
+            opacity: (ann.fill || ann.bg) ? 0.85 * op : op, borderOpacity: op });
         }
         drawTextBlock(page, font, PDFLib, ann.text, ann.x + 8, ann.y + ann.h - 6,
-          ann.size || 12, ann.textColor || (ann.fill ? '#ffffff' : (ann.color || '#000000')), ann.w - 16);
+          ann.size || 12, ann.textColor || ((ann.fill || ann.bg) ? '#ffffff' : (ann.color || '#000000')), ann.w - 16);
         break;
       }
       case 'stamp': {

@@ -32,6 +32,7 @@ pub fn run() {
             commands::list_dir,
             commands::pending_open,
             commands::print_pdf,
+            commands::print_images,
             commands::list_printers,
             commands::web_search,
             commands::email_document,
@@ -43,6 +44,7 @@ pub fn run() {
             commands::model_list,
             commands::model_start,
             commands::model_stop,
+            commands::model_delete,
             commands::model_status,
             commands::model_runtime_install,
         ])

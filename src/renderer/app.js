@@ -95,6 +95,22 @@ document.addEventListener('change', e => {
   if (['opt-arrow-style', 'fmt-arrow-style', 'prop-arrow-style', 'ie-arrow-style'].includes(e.target.id))
     setArrowStyle(e.target.value);
 });
+/* 屬性隨選即時生效：格式列/選項列任一控制改變，立刻寫入選取註解 */
+document.addEventListener('input', e => {
+  const id = e.target.id || '';
+  if (!/^(opt|fmt)-/.test(id) || id.includes('arrow')) return;
+  if (typeof selectedAnn !== 'function') return;
+  const a = selectedAnn(); if (!a) return;
+  const o = opts();
+  a.color = o.color; a.opacity = o.opacity; a.lineWidth = o.lineWidth;
+  if (['rect','ellipse','polygon','cloud','arrow'].includes(a.type)) {
+    a.fill = o.fill; a.fillOpacity = o.fillOpacity;
+  }
+  if (a.size != null || ['text','typewriter','callout','note'].includes(a.type)) a.size = o.size;
+  drawOverlay();
+  if (typeof viewMode !== 'undefined' && viewMode !== 'single' && typeof drawAltOverlay === 'function') drawAltOverlay();
+  if (window.ScrollView && window.ScrollView.refreshAnns) window.ScrollView.refreshAnns();
+});
 function escapeAttr(s) { return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
 
 /* ---------- 歷史 ---------- */
@@ -1902,7 +1918,7 @@ function updateProps() {
     '</select></div>' +
     '<div class="row"><label>行距</label><input id="prop-ls" type="number" step="0.1" min="1" max="3" value="' + (a.lineSpacing || 1.35) + '"></div>' +
     '<div class="row"><label>背景色</label><input id="prop-bg" type="color" value="' + (a.bg || '#fff59d') + '"><button id="prop-bg-clear">無背景</button></div>' +
-    '<div class="row"><button id="prop-apply" class="primary">套用屬性</button><button id="prop-delete">刪除</button></div>';
+    '<div class="row"><span class="hint">隨選即時生效</span><button id="prop-delete">刪除</button></div>';
   if ($('#prop-callout-style')) {
     $('#prop-callout-style').addEventListener('change', e => {
       const st = window.CalloutCore.styleByName(e.target.value);
@@ -1917,8 +1933,9 @@ function updateProps() {
     $('#prop-text').addEventListener('input', e => { a.text = e.target.value; drawOverlay(); });
     $('#prop-color').addEventListener('input', e => { a.color = e.target.value; drawOverlay(); });
   }
-  $('#prop-apply').addEventListener('click', () => {
-    pushHistory();
+  let propHistoryPushed = false;
+  const applyPropsNow = () => {
+    if (!propHistoryPushed) { pushHistory(); propHistoryPushed = true; }
     if ($('#prop-text')) a.text = $('#prop-text').value;
     a.color = $('#prop-color').value;
     a.opacity = parseInt($('#prop-opacity').value, 10) / 100;
@@ -1935,7 +1952,11 @@ function updateProps() {
     a.bold = $('#prop-bold').checked;
     a.align = $('#prop-align').value;
     a.lineSpacing = parseFloat($('#prop-ls').value) || 1.35;
-    if (a._bgTouched) a.bg = $('#prop-bg').value;
+    if (a._bgTouched) { a.bg = $('#prop-bg').value;
+      if (['rect','ellipse','polygon','cloud','arrow'].includes(a.type)) {
+        a.fill = a.bg; if ($('#prop-fill-on')) $('#prop-fill-on').checked = true;
+        if ($('#prop-fill-color')) $('#prop-fill-color').value = a.bg;
+      } }
     if (isField) {
       a.name = $('#prop-fname').value.trim() || a.name;
       a.defaultValue = $('#prop-fdef').value;
@@ -1958,7 +1979,11 @@ function updateProps() {
     }
     drawOverlay(); buildAnnotList();
     if (viewMode !== 'single') renderSecondPage();
-    status('屬性已套用');
+  };
+  $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
+  body.querySelectorAll('input,select,textarea').forEach(el => {
+    el.addEventListener('input', applyPropsNow);
+    el.addEventListener('change', applyPropsNow);
   });
   const syncPair = (rangeId, numId) => {
     const r = $(rangeId), n = $(numId);
@@ -3511,7 +3536,7 @@ async function printDoc() {
         sheetW: plan.sheet.w, sheetH: plan.sheet.h, zoom });
     }
     // 灰階：Electron 圖像路徑以 canvas filter 處理；Tauri PDF 路徑維持原色（誠實限制）
-    if (window.__APP_RUNTIME__ === 'tauri' || !asImage) {
+    if (!asImage && window.__APP_RUNTIME__ !== 'tauri') {
       await window.api.printPdf(bytes, { printer, copies: 1, duplex });
       status('已送印' + (printer ? '到 ' + printer : '') + '（' + plan.sheets.length + ' 張紙）');
     } else {
@@ -3548,12 +3573,21 @@ async function printDoc() {
         '@page{size:' + plan.sheet.mm[0] + 'mm ' + plan.sheet.mm[1] + 'mm;margin:0}' +
         'body{margin:0}img{width:100vw;height:100vh;object-fit:contain;page-break-after:always}' +
         '</style></head><body>' + imgs.map(src => '<img src="' + src + '">').join('') + '</body></html>';
+      if (window.__APP_RUNTIME__ === 'tauri') {
+        // 圖像直印：不依賴預設 PDF 程式的 PrintTo（#58 實機無動作修正）
+        status('送印中…（' + imgs.length + ' 張紙）');
+        const res = await window.api.printImages(imgs, { printer, copies: 1, duplex,
+          landscape: plan.sheet.landscape });
+        status('已送印' + (printer ? '到 ' + printer : '') + '（' + plan.sheets.length + ' 張紙）');
+        void res;
+        return;
+      }
       await window.api.printHtml({ html, printer, copies: 1, duplex,
         landscape: plan.sheet.landscape,
         pageSize: { width: Math.round(plan.sheet.mm[0] * 1000), height: Math.round(plan.sheet.mm[1] * 1000) } });
       status('已送印' + (printer ? '到 ' + printer : '') + '（' + plan.sheets.length + ' 張紙）');
     }
-  } catch (err) { status('列印失敗：' + err.message); }
+  } catch (err) { status('列印失敗：' + err.message); alert('列印失敗：' + err.message); }
 }
 async function extractAllText(indices) {
   const out = [];

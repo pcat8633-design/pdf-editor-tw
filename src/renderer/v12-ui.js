@@ -152,7 +152,17 @@
   var ribbon = document.querySelector('#ribbon');
   if (ribbon) ribbon.appendChild(moreBtn);
   function activePanel() { return document.querySelector('.panel.active'); }
+  function fitRibbon() {
+    var p = activePanel(); if (!p) return;
+    // 依實際溢出逐級收納（不只看視窗寬）：縮圖示/標籤/控制格直到放得下
+    for (var lvl = 0; lvl <= 3; lvl++) {
+      document.body.classList.remove('rb-fit-1','rb-fit-2','rb-fit-3');
+      if (lvl) document.body.classList.add('rb-fit-' + lvl);
+      if (p.scrollWidth <= p.clientWidth + 4) break;
+    }
+  }
   function syncMore() {
+    fitRibbon();
     var p = activePanel();
     if (!p) { moreBtn.hidden = true; return; }
     var overflow = p.scrollWidth > p.clientWidth + 4;
@@ -174,7 +184,7 @@
   window.addEventListener('resize', syncMore);
   setInterval(syncMore, 800);
   syncMore();
-  window.RibbonOverflow = { sync: syncMore };
+  window.RibbonOverflow = { sync: syncMore, fit: fitRibbon };
 
   window.RibbonDisplay = {
     apply: apply,

@@ -715,3 +715,23 @@ body.dark #split-pane{background:#33383f}
 
 /* #64 醒目標示表單欄位 */
 .form-widget-hl{background:rgba(255,235,130,.45)!important;outline:1.5px solid #d9a400}
+
+/* ribbon 響應式收納（JS 依實際溢出加 rb-fit-1/2/3） */
+.rb-ctl-grid{align-content:center;max-height:100%}
+body.rb-fit-1{--rb-icon-lg:24px;--rb-lg-minw:48px;--rb-label-size:11px}
+body.rb-fit-1 .panel .group{padding:0 4px}
+body.rb-fit-1 .rb-ctl-grid{gap:2px 6px}
+body.rb-fit-1 .rb-ctl-grid input[type=range]{width:56px}
+body.rb-fit-1 .rb-ctl-grid select{max-width:92px}
+body.rb-fit-2{--rb-icon-lg:20px;--rb-icon-sm:13px;--rb-lg-minw:42px;--rb-label-size:10.5px}
+body.rb-fit-2 .panel .rb-sm .rb-label{display:none}
+body.rb-fit-2 .panel .glabel{display:none}
+body.rb-fit-2 .rb-ctl-grid label{font-size:11px}
+body.rb-fit-2 .rb-ctl-grid input[type=range]{width:44px}
+body.rb-fit-2 .rb-ctl-grid input[type=number]{width:44px}
+body.rb-fit-3{--rb-icon-lg:18px;--rb-lg-minw:36px}
+body.rb-fit-3 .panel .rb-lg .rb-label{display:none}
+body.rb-fit-3 .rb-ctl-grid{grid-template-rows:repeat(3,auto)}
+body.rb-fit-3 .rb-ctl-grid select{max-width:76px}
+.panel{overflow-y:hidden}
+.group-body{min-height:0;overflow:hidden}

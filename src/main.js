@@ -508,6 +508,21 @@ ipcMain.handle('model-start', async (_e, opts) => {
 });
 ipcMain.handle('model-stop', async () =>
   require('./model-manager.js').defaultInference.stop());
+ipcMain.handle('model-delete', async (_e, opts) => {
+  const fs = require('fs'); const path = require('path');
+  const dir = path.resolve(modelDirOf(opts || {}));
+  const target = path.resolve(String((opts || {}).path || ''));
+  if (!target.startsWith(dir + path.sep)) throw new Error('拒絕刪除模型資料夾外的檔案');
+  await require('./model-manager.js').defaultInference.stop().catch(() => {});
+  const deleted = [];
+  for (const n of fs.readdirSync(path.dirname(target))) {
+    const p = path.join(path.dirname(target), n);
+    if (p === target || /mmproj/i.test(n) || n.endsWith('.part') || n === '.model.json') {
+      fs.rmSync(p, { force: true }); deleted.push(p);
+    }
+  }
+  return { deleted };
+});
 ipcMain.handle('model-status', async (_e, opts) => {
   const MM = require('./model-manager.js');
   const status = await MM.defaultInference.fullStatus(Object.assign({}, opts || {},

@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('api', {
   modelList: (opts) => ipcRenderer.invoke('model-list', opts || {}),
   modelStart: (opts) => ipcRenderer.invoke('model-start', opts || {}),
   modelStop: () => ipcRenderer.invoke('model-stop'),
+  modelDelete: (opts) => ipcRenderer.invoke('model-delete', opts || {}),
   modelStatus: (opts) => ipcRenderer.invoke('model-status', opts || {}),
   modelRuntimeInstall: (opts) => ipcRenderer.invoke('model-runtime-install', opts || {}),
   onModelDownloadProgress: (cb) => ipcRenderer.on('model-download-progress', (_e, p) => cb(p)),

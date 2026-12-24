@@ -466,7 +466,20 @@ function renderLocal() {
               ? '<button data-mmproj="' + i + '">補下載視覺 mmproj</button>' : '') +
             '<button data-start="' + i + '">' +
             (runningInf ? '切換啟動（先停舊）' : '啟動（llama-server）') + '</button>')) +
+    '<button data-delete-model="' + i + '" title="刪除模型檔案（含 mmproj）">刪除模型</button>' +
     '</div>').join('');
+  box.querySelectorAll('[data-delete-model]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const m = localModels[Number(btn.dataset.deleteModel)];
+      if (!confirm('確定刪除模型「' + m.name + '」？同資料夾的視覺 mmproj 也會一併刪除，無法復原。')) return;
+      try {
+        if (runningInf) await stopInference();
+        await window.api.modelDelete({ path: m.path, dir: prefs().modelDir || '' });
+        msg('已刪除模型：' + m.name);
+        await refreshLocal();
+      } catch (e) { msg('刪除失敗：' + e.message); }
+    });
+  });
   box.querySelectorAll('[data-start]').forEach(btn => {
     btn.addEventListener('click', () => startLlama(localModels[Number(btn.dataset.start)]));
   });

@@ -552,6 +552,7 @@
       return invoke('model_start', { opts: opts || {}, onProgress: onProgress });
     },
     modelStop: function () { return invoke('model_stop'); },
+    modelDelete: function (opts) { return invoke('model_delete', { opts: opts || {} }); },
     modelStatus: function (opts) { return invoke('model_status', { opts: opts || {} }); },
     modelRuntimeInstall: function (opts) {
       var onProgress = new Channel();
@@ -632,13 +633,19 @@
         printer: opts.printer || null, copies: opts.copies || 1, duplex: opts.duplex || null });
     },
     listPrinters: function () { return invoke('list_printers', {}); },
+    printImages: function (images, opts) {
+      opts = opts || {};
+      return invoke('print_images', { images: images,
+        printer: opts.printer || null, copies: opts.copies || 1,
+        duplex: opts.duplex || null, landscape: !!opts.landscape });
+    },
     webSearch: function (opts) {
       opts = opts || {};
       return invoke('web_search', { query: opts.query || '',
         apiUrl: opts.apiUrl || null, apiKey: opts.apiKey || null });
     },
     printHtml: function () {
-      return Promise.reject(new Error('Tauri 版以 PDF 送印（PrintTo 指定印表機）'));
+      return Promise.reject(new Error('Tauri 版以圖像直印指定印表機'));
     },
     readFont: function () { return readAsset('NotoSansTC-Regular.otf'); },
     readIcc: function () { return readAsset('sRGB.icc'); },

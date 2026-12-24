@@ -383,8 +383,119 @@ pub fn list_printers() -> Result<Value, String> {
     }
 }
 
-/// 列印（#58）：指定印表機時以 Windows PrintTo 動詞靜默送印
-/// （不開外部 PDF 程式介面）；未指定則寫暫存 PDF 以預設程式開啟。
+fn print_log(msg: &str) {
+    let dir = std::env::temp_dir().join("pdf-editor-tw");
+    let _ = std::fs::create_dir_all(&dir);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    use std::io::Write as _;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
+        .open(dir.join("print.log")) {
+        let _ = writeln!(f, "[{}] {}", ts, msg);
+    }
+}
+fn ps_quote(v: &str) -> String { format!("'{}'", v.replace('\'', "''")) }
+
+/// 圖像直印（#58 修正）：前端把每張紙渲染成 PNG，Windows 以
+/// System.Drawing.Printing 直接送指定印表機，不依賴預設 PDF 程式
+/// 的 PrintTo 動詞（舊路徑在未註冊 printto 的機器上靜默無動作，
+/// 且 PowerShell 非終止錯誤 exit 0 把失敗吞掉）。
+#[tauri::command]
+pub fn print_images(
+    images: Vec<String>,
+    printer: Option<String>,
+    copies: Option<u32>,
+    duplex: Option<String>,
+    landscape: Option<bool>,
+) -> Result<String, String> {
+    if images.is_empty() { return Err("沒有可列印的頁面圖像".into()); }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let mut paths = Vec::new();
+    for (i, b64) in images.iter().enumerate() {
+        let raw = b64.rsplit(',').next().unwrap_or(b64);
+        paths.push(temp_file(&format!("print-{}-{}.png", stamp, i), raw)?);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let printer_name = printer.clone().unwrap_or_default();
+        let files = paths.iter().map(|p| ps_quote(&p.to_string_lossy()))
+            .collect::<Vec<_>>().join(",");
+        let duplex_ps = match duplex.as_deref() {
+            Some("long") => "Vertical", Some("short") => "Horizontal", _ => "Simplex",
+        };
+        let script = format!(r#"
+$ErrorActionPreference = 'Stop'
+try {{
+  Add-Type -AssemblyName System.Drawing
+  $files = @({files})
+  $doc = New-Object System.Drawing.Printing.PrintDocument
+  $doc.DocumentName = 'PDF-Editor-TW'
+  $printer = {printer}
+  if ($printer) {{
+    if ([System.Drawing.Printing.PrinterSettings]::InstalledPrinters -notcontains $printer) {{
+      throw "找不到印表機「$printer」，已安裝：$([System.Drawing.Printing.PrinterSettings]::InstalledPrinters -join ', ')"
+    }}
+    $doc.PrinterSettings.PrinterName = $printer
+  }}
+  if (-not $doc.PrinterSettings.IsValid) {{ throw "印表機設定無效：$($doc.PrinterSettings.PrinterName)" }}
+  $doc.PrinterSettings.Copies = {copies}
+  if ($doc.PrinterSettings.CanDuplex) {{
+    $doc.PrinterSettings.Duplex = [System.Drawing.Printing.Duplex]::{duplex}
+  }}
+  $doc.DefaultPageSettings.Landscape = ${landscape}
+  $script:idx = 0
+  $doc.add_PrintPage({{
+    param($sender, $e)
+    $img = [System.Drawing.Image]::FromFile($files[$script:idx])
+    try {{
+      $b = $e.PageBounds
+      $scale = [Math]::Min($b.Width / $img.Width, $b.Height / $img.Height)
+      $w = $img.Width * $scale; $h = $img.Height * $scale
+      $x = $b.X + ($b.Width - $w) / 2; $y = $b.Y + ($b.Height - $h) / 2
+      $e.Graphics.DrawImage($img, $x, $y, $w, $h)
+    }} finally {{ $img.Dispose() }}
+    $script:idx++
+    $e.HasMorePages = ($script:idx -lt $files.Count)
+  }})
+  $doc.Print()
+  Write-Output "PRINTED $($files.Count) page(s) to $($doc.PrinterSettings.PrinterName)"
+}} catch {{
+  Write-Error $_.Exception.Message
+  exit 1
+}}
+"#, files = files, printer = ps_quote(&printer_name),
+            copies = copies.unwrap_or(1).clamp(1, 99), duplex = duplex_ps,
+            landscape = if landscape.unwrap_or(false) { "true" } else { "false" });
+        let script_path = temp_file(&format!("print-{}.ps1", stamp),
+            &STANDARD.encode(script.as_bytes()))?;
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                   &script_path.to_string_lossy()])
+            .output()
+            .map_err(|e| { print_log(&format!("powershell 啟動失敗: {}", e));
+                           format!("送印失敗（無法啟動列印程序）：{}", e) })?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        print_log(&format!("print_images printer={:?} pages={} status={} stdout={} stderr={}",
+            printer_name, paths.len(), out.status, stdout, stderr));
+        if !out.status.success() || !stdout.contains("PRINTED") {
+            let detail = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(format!("送印失敗：{}（記錄：%TEMP%\\pdf-editor-tw\\print.log）",
+                if detail.is_empty() { "列印程序無回應".into() } else { detail }));
+        }
+        return Ok(stdout);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (printer, copies, duplex, landscape);
+        print_log(&format!("print_images 非 Windows，{} 張圖像未送印", paths.len()));
+        Err("此平台不支援圖像直印，請改用 PDF 送印".into())
+    }
+}
+
+/// 列印（#58）：PDF 路徑備援。PrintTo 錯誤必須浮現：
+/// $ErrorActionPreference='Stop' + 擷取輸出，含空白的印表機名加引號。
 #[tauri::command]
 pub fn print_pdf(
     app: tauri::AppHandle,
@@ -393,7 +504,7 @@ pub fn print_pdf(
     copies: Option<u32>,
     duplex: Option<String>,
 ) -> Result<String, String> {
-    let _ = (copies, duplex); // 份數/雙面由前端拼版與印表機預設處理，誠實標示
+    let _ = (copies, duplex);
     let name = format!(
         "pdf-editor-tw-print-{}.pdf",
         std::time::SystemTime::now()
@@ -405,16 +516,20 @@ pub fn print_pdf(
     #[cfg(target_os = "windows")]
     if let Some(printer_name) = printer.as_deref().filter(|p| !p.is_empty()) {
         let script = format!(
-            "Start-Process -FilePath '{}' -Verb PrintTo -ArgumentList '{}'",
-            path.to_string_lossy().replace('\'', "''"),
-            printer_name.replace('\'', "''")
-        );
-        let status = std::process::Command::new("powershell")
+            "$ErrorActionPreference='Stop'; try {{ Start-Process -FilePath {} -Verb PrintTo -ArgumentList {} -ErrorAction Stop; 'PRINTED' }} catch {{ Write-Error $_.Exception.Message; exit 1 }}",
+            ps_quote(&path.to_string_lossy()),
+            ps_quote(&format!("\"{}\"", printer_name)));
+        let out = std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command", &script])
-            .status()
+            .output()
             .map_err(|e| format!("送印失敗：{}", e))?;
-        if !status.success() {
-            return Err(format!("送印到「{}」失敗（PrintTo）", printer_name));
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        print_log(&format!("print_pdf PrintTo printer={:?} status={} stdout={} stderr={}",
+            printer_name, out.status, stdout, stderr));
+        if !out.status.success() || !stdout.contains("PRINTED") {
+            return Err(format!("送印到「{}」失敗：{}（預設 PDF 程式可能不支援 PrintTo，請改用圖像列印）",
+                printer_name, if stderr.is_empty() { stdout } else { stderr }));
         }
         return Ok(format!("已送印到 {}", printer_name));
     }
@@ -586,6 +701,31 @@ pub async fn model_stop() -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(models::stop_inference)
         .await
         .map_err(|e| format!("推論停止工作失敗：{}", e))
+}
+
+#[tauri::command]
+pub fn model_delete(app: tauri::AppHandle, opts: Value) -> Result<Value, String> {
+    let dir = model_dir_of(&app, &opts)?;
+    let path = opts.get("path").and_then(|v| v.as_str())
+        .ok_or("缺少模型路徑")?;
+    let target = PathBuf::from(path);
+    let canon_dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    let canon = target.canonicalize().map_err(|e| format!("模型檔案不存在：{}", e))?;
+    if !canon.starts_with(&canon_dir) { return Err("拒絕刪除模型資料夾外的檔案".into()); }
+    let _ = models::stop_inference();
+    let mut deleted = Vec::new();
+    let parent = canon.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    // 主模型 + 同資料夾 mmproj + .part + sidecar
+    if let Ok(rd) = std::fs::read_dir(&parent) {
+        for e in rd.flatten() {
+            let p = e.path(); let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            if p == canon || n.contains("mmproj") || n.ends_with(".part") || n == ".model.json" {
+                if std::fs::remove_file(&p).is_ok() { deleted.push(p.to_string_lossy().into_owned()); }
+            }
+        }
+    }
+    if deleted.is_empty() { return Err("刪除失敗（檔案可能被占用）".into()); }
+    Ok(json!({ "deleted": deleted }))
 }
 
 #[tauri::command]
