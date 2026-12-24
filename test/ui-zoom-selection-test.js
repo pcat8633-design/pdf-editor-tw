@@ -6,8 +6,46 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const TEST_PDF = path.join(process.env.HOME, 'workspace/proactivity/PDF編輯器-v3-測試檔.pdf');
-const MANUAL_PDF = path.join(process.env.HOME, 'workspace/your_files/Skydio-X2D-操作手冊-繁體中文-原版排版版.pdf');
+/* fixture 自產（不依賴使用者文件/手冊，乾淨 clone 可跑）：2 頁測試檔 + 88 頁大文件 */
+const TMPD = fs.mkdtempSync(path.join(require('os').tmpdir(), 'zoom-fixture-'));
+const TEST_PDF = path.join(TMPD, 'zoom-sample.pdf');
+const MANUAL_PDF = path.join(TMPD, 'large-88.pdf');
+async function genFixtures() {
+  const L = require('@cantoo/pdf-lib');
+  const fontkit = require('@cantoo/fontkit');
+  const doc = await L.PDFDocument.create();
+  doc.registerFontkit(fontkit);
+  const font = await doc.embedFont(
+    fs.readFileSync(path.join(ROOT, 'assets/NotoSansTC-Regular.otf')), { subset: true });
+  const p1 = doc.addPage([595, 842]);
+  p1.drawText('PDF編輯器測試檔', { x: 50, y: 760, size: 22, font });
+  const lines = [
+    [700, '請用「編輯文字」點下面這段，試著在原地打字、刪字、換行，'],
+    [680, '看文字會不會在區塊內自動換行排版測試看看'],
+    [650, '這一段是第二段，測試區塊會不會跟上一段黏在一起。'],
+    [620, '金額範例：新台幣 12,345 元整'],
+  ];
+  for (const [y, t] of lines) p1.drawText(t, { x: 50, y, size: 13, font });
+  const pngPath = path.join(ROOT, 'test/fixtures/ocr-chinese.png');
+  if (fs.existsSync(pngPath)) {
+    const img = await doc.embedPng(fs.readFileSync(pngPath));
+    p1.drawImage(img, { x: 50, y: 330, width: 350, height: 115 });
+  }
+  const p2 = doc.addPage([595, 842]);
+  p2.drawText('第二頁', { x: 50, y: 760, size: 22, font });
+  p2.drawText('這是第二頁的內容，用來測試翻頁與雙頁檢視。', { x: 50, y: 700, size: 13, font });
+  fs.writeFileSync(TEST_PDF, await doc.save());
+  const big = await L.PDFDocument.create();
+  const helv = await big.embedFont(L.StandardFonts.Helvetica);
+  for (let i = 0; i < 88; i++) {
+    const pg = big.addPage([595, 842]);
+    pg.drawText('Large document page ' + (i + 1), { x: 50, y: 760, size: 18, font: helv });
+    for (let j = 0; j < 20; j++)
+      pg.drawText('Zoom performance line ' + j + ' on page ' + (i + 1),
+        { x: 50, y: 700 - j * 24, size: 12, font: helv });
+  }
+  fs.writeFileSync(MANUAL_PDF, await big.save());
+}
 const REPORT_ONLY = process.env.UI_REPORT_ONLY === '1';
 app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();
@@ -32,6 +70,7 @@ function check(name, ok, detail) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 app.whenReady().then(async () => {
+  await genFixtures();
   const win = new BrowserWindow({
     width: 1400, height: 900, show: true,
     webPreferences: { preload: path.join(ROOT, 'src/preload.js'), contextIsolation: true, nodeIntegration: false }
@@ -439,14 +478,14 @@ app.whenReady().then(async () => {
     await waitFor(`window.AppBridge.pages[window.AppBridge.current].rot === 0`, 10000);
     await sleep(600);
 
-    /* ---------- 大文件：88 頁手冊縮放與選字 ---------- */
+    /* ---------- 大文件：88 頁縮放 ---------- */
     if (fs.existsSync(MANUAL_PDF)) {
       const t0 = Date.now();
       await ev(`(async () => {
         const f = await window.api.readFilePath(${JSON.stringify(MANUAL_PDF)});
         await window.AppBridge.openDocument(f.name, f.bytes, f.path, true);
       })()`);
-      check('開啟 X2D 手冊 88 頁', await waitFor('window.AppBridge.pages.length === 88', 30000),
+      check('開啟大文件 88 頁', await waitFor('window.AppBridge.pages.length === 88', 30000),
         '耗時 ' + (Date.now() - t0) + 'ms');
       await sleep(800);
       await ev('window.AppBridge.goPage(10)');
@@ -459,7 +498,7 @@ app.whenReady().then(async () => {
       }
       await sleep(1500);
       s = await state();
-      check('手冊連續滾輪縮放完成', s.scale > 1.4, `scale=${s.scale.toFixed(2)} 耗時=${Date.now() - t1}ms`);
+      check('大文件連續滾輪縮放完成', s.scale > 1.4, `scale=${s.scale.toFixed(2)} 耗時=${Date.now() - t1}ms`);
     }
 
     check('console 零錯誤', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '));

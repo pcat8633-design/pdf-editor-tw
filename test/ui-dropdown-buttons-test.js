@@ -81,26 +81,30 @@ app.whenReady().then(async () => {
         const main = [...split.querySelectorAll(':scope > button')]
           .find(b => !b.classList.contains('split-arrow'));
         const label = (main.querySelector('.rb-label') || {}).textContent || main.title;
-        const toolBefore = (document.querySelector('.tool.active') || {}).dataset?.tool || '';
-        const statusBefore = document.querySelector('#status-msg').textContent;
-        main.click();
+        const toolBefore = window.AppBridge.tool;
+        split.querySelector('.split-arrow').click();
         const menu = split.querySelector('.split-menu');
-        return { label, menuOpen: !!menu && !menu.hidden,
-          toolBefore, toolAfter: (document.querySelector('.tool.active') || {}).dataset?.tool || '',
-          statusSame: document.querySelector('#status-msg').textContent === statusBefore,
-          modal: !document.querySelector('#modal-back').hidden };
+        const arrowOnly = !!menu && !menu.hidden && window.AppBridge.tool === toolBefore &&
+          split.querySelector('.split-arrow').getAttribute('aria-expanded') === 'true';
+        split.querySelector('.split-arrow').click();
+        const closed = menu.hidden;
+        main.click();
+        const activated = main.dataset.tool ? window.AppBridge.tool === main.dataset.tool : true;
+        const menuAfterMain = !menu.hidden;
+        if (!document.querySelector('#modal-back').hidden)
+          document.querySelector('#modal-back').hidden = true;
+        return { label, arrowOnly, closed, activated, menuAfterMain,
+          mainTool: main.dataset.tool || main.dataset.act || '' };
       })()`);
-      check('主按鈕只開選單：' + r.label, r.menuOpen && r.toolAfter === r.toolBefore && r.statusSame && !r.modal,
-        JSON.stringify(r));
-      await ev(`document.querySelectorAll('.split')[${i}].querySelector('.split-arrow').click()`);
-      const closed = await ev(`document.querySelectorAll('.split')[${i}].querySelector('.split-menu').hidden`);
-      check('箭頭關閉選單：' + r.label, closed);
+      check('箭頭只開選單：' + r.label, r.arrowOnly && r.closed, JSON.stringify(r));
+      check('主按鈕啟用功能：' + r.label, r.activated && !r.menuAfterMain, JSON.stringify(r));
+      await sleep(150);
     }
     /* 選單項目仍執行功能：形狀選單選橢圓形 */
     const picked = await ev(`(() => {
       const split = [...document.querySelectorAll('.split')]
         .find(sp => sp.querySelector('.split-item[data-tool="ellipse"]'));
-      split.querySelector(':scope > button:not(.split-arrow)').click();
+      split.querySelector('.split-arrow').click();
       split.querySelector('.split-item[data-tool="ellipse"]').click();
       return { tool: (document.querySelector('.tool.active') || {}).dataset?.tool || '',
         menuHidden: split.querySelector('.split-menu').hidden };

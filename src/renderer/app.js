@@ -3952,7 +3952,7 @@ async function imagesToPages(files) {
 async function createFromImages() {
   const files = await window.api.openFiles({ title: '選擇圖片（可多選）', multi: true,
     filters: [{ name: '圖片', extensions: ['png', 'jpg', 'jpeg'] }] });
-  if (!files.length) return;
+  if (!files || !files.length) return;
   const newPages = await imagesToPages(files);
   saveDocState();
   docs.push({ name: '圖片文件.pdf', sources: [], pages: newPages, current: 0,

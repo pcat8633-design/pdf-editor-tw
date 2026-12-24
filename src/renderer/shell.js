@@ -69,9 +69,12 @@
   });
 
   /* ---------- 分割按鈕選單 ----------
-     wang 定案：下拉式選單按鈕本身不需要功能，只顯示下拉選單；
-     主按鈕與箭頭都只開/關選單，功能由選單項目執行。 */
-  function closeSplitMenus() { $$('.split-menu').forEach((m) => { m.hidden = true; }); }
+     wang 定案：下拉箭頭本身不需要功能，只顯示下拉選單；
+     主按鈕直接啟用該工具/功能（編輯文字等一點就生效），箭頭只開/關選單。 */
+  function closeSplitMenus() {
+    $$('.split-menu').forEach((m) => { m.hidden = true; });
+    $$('.split-arrow').forEach((a) => a.setAttribute('aria-expanded', 'false'));
+  }
   function toggleSplitMenu(split) {
     const menu = split.querySelector('.split-menu');
     if (!menu) return;
@@ -83,27 +86,32 @@
       menu.style.left = Math.max(4, Math.min(r.left, window.innerWidth - 230)) + 'px';
       menu.style.top = (r.bottom + 2) + 'px';
       menu.hidden = false;
+      const arrow = split.querySelector('.split-arrow');
+      if (arrow) arrow.setAttribute('aria-expanded', 'true');
     }
   }
   $$('.split').forEach((split) => {
     const arrow = split.querySelector('.split-arrow');
-    const main = Array.from(split.querySelectorAll(':scope > button'))
-      .find((b) => !b.classList.contains('split-arrow'));
-    if (main) {
-      main.setAttribute('aria-haspopup', 'true');
-      main.addEventListener('click', (e) => {
-        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+    if (arrow) {
+      arrow.setAttribute('aria-haspopup', 'true');
+      arrow.setAttribute('aria-expanded', 'false');
+      arrow.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
         toggleSplitMenu(split);
-      }, true);
+      });
     }
-    if (arrow) arrow.addEventListener('click', (e) => {
-      e.preventDefault(); e.stopPropagation();
-      toggleSplitMenu(split);
-    });
   });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.split')) closeSplitMenus();
     else if (e.target.closest('.split-item')) closeSplitMenus();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const open = $$('.split-menu').find((m) => !m.hidden);
+    if (!open) return;
+    closeSplitMenus();
+    const arrow = open.closest('.split') && open.closest('.split').querySelector('.split-arrow');
+    if (arrow) arrow.focus();
   });
 
   /* ---------- 左窗格：圖示列/標題/釘選/收合/拖曳寬度 ---------- */
