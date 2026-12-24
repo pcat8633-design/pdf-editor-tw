@@ -44,6 +44,10 @@ npm run build:win                 # Electron Windows ZIP
 5. 文件與 UI 不得出現第三方產品品牌名稱，用通用描述（商業 PDF 編輯器／商業 OCR 引擎）。
 6. 不提交密鑰/token、個人文件、大型二進位；LLM 金鑰只存使用者本機設定。
 
+## 每版 README 同步（重要）
+
+每發布新版，必須同步更新 README.md：對齊現況版號、該版新增摘要與 RELEASE 連結、功能概覽有變動時一併更新；README 與 Release 說明、版號三者一致才算發版完成。
+
 ## 貢獻流程
 
 Fork → 分支修改 → 跑測試全過 → 更新對照表與使用說明 → 送 Pull Request。
