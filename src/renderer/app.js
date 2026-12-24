@@ -2069,8 +2069,8 @@ function overlayPos(e) {
   const r = $('#overlay').getBoundingClientRect();
   return [e.clientX - r.left, e.clientY - r.top];
 }
-function addAnn(ann, pageIdx) {
-  pushHistory();
+function addAnn(ann, pageIdx, opts) {
+  if (!opts || !opts.noHistory) pushHistory(); // #55 整批執行只 push 一次
   ann.id = uid++;
   if (ann.author == null && (store.prefs.annotAuthor || store.prefs.author)) ann.author = store.prefs.annotAuthor || store.prefs.author;
   const pg = pageIdx == null ? curPage() : pages[pageIdx];
@@ -5643,6 +5643,8 @@ window.AppBridge = {
   setViewMode, syncViewModeButtons, secondPageIndex,
   get splitPage() { return splitPage; },
   opts, addAnnToPage: (ann, i) => addAnn(ann, i),
+  addAnnNoHistory: (ann, i) => addAnn(ann, i, { noHistory: true }),
+  snapshotState: () => snapshot(), restoreState: (j) => restore(j),
   altCreateAnn, altClickAnn, drawAnnsToCanvas, viewToPdfAlt, hitTestPage,
   editTextAt, inlineEditAt, inlineNewText, pdfToViewAlt, createFieldFlow, textModal, stampText, annBBox, translateAnn,
   get pendingPlace() { return pendingPlace; },
