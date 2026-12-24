@@ -454,7 +454,11 @@ app.whenReady().then(async () => {
     const scrollLabel1 = await ev(`document.querySelector('#scroll-zoom-label') ? document.querySelector('#scroll-zoom-label').textContent : ''`);
     check('連續捲動 Ctrl+滾輪縮放', scrollLabel0 && scrollLabel1 && scrollLabel1 !== scrollLabel0,
       scrollLabel0 + ' -> ' + scrollLabel1);
-    await ev(`document.querySelector('#btn-scroll').click()`);
+    // #82 模式按鈕為明確切換（再點「連續」停在連續、不 toggle 回單頁）：
+    // 離開連續要點「單頁」，等 scroll-view 移除、單頁 overlay 可見再繼續。
+    await ev(`document.querySelector('#sb-single').click()`);
+    check('離開連續回單頁 overlay 可見',
+      await waitFor(`!document.querySelector('#scroll-view') && !document.querySelector('#viewer').hidden && document.querySelector('#overlay').clientWidth > 100`, 10000));
     await sleep(600);
 
     // 旋轉頁選字（等旋轉渲染與版面穩定、座標在視窗內再拖曳，避免 flaky）
