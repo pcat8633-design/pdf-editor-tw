@@ -124,6 +124,52 @@ app.whenReady().then(async () => {
   check(`[${W}@${DPR}] ribbon 所有功能可達`, ribbon.lastVisible && (!ribbon.overflow || ribbon.moreHidden === false || ribbon.scrollW > ribbon.clientW),
     JSON.stringify(ribbon));
 
+  // 回單頁：檢視模式按鈕（狀態列單頁/雙頁/連續）存在且可切換
+  await js(`document.querySelector('#sb-single')?.click()`);
+  await sleep(800);
+  const btns = await js(`(() => ({
+    single: !!document.querySelector('#sb-single'),
+    two: !!document.querySelector('#sb-two'),
+    scroll: !!document.querySelector('#sb-scroll'),
+    viewSingle: !!document.querySelector('#btn-singlepage'),
+    scrollView: !!document.querySelector('#scroll-view'),
+    singleActive: document.querySelector('#sb-single')?.classList.contains('active')
+  }))()`);
+  check(`[${W}@${DPR}] 狀態列單頁/雙頁/連續按鈕`, btns.single && btns.two && btns.scroll && btns.viewSingle && !btns.scrollView && btns.singleActive,
+    JSON.stringify(btns));
+  await js(`document.querySelector('#sb-two').click()`);
+  await sleep(800);
+  let vm = await js(`window.AppBridge.viewMode + ':' + document.querySelector('#sb-two').classList.contains('active')`);
+  check(`[${W}@${DPR}] 雙頁切換`, vm === 'two:true', vm);
+  await js(`document.querySelector('#sb-single').click()`);
+  await sleep(800);
+
+  // 連續模式點縮圖跳頁
+  await js(`document.querySelector('#sb-scroll').click()`);
+  await sleep(900);
+  await js(`document.querySelectorAll('.thumb')[3]?.click()`);
+  await sleep(700);
+  const jump = await js(`(() => { const sv = document.querySelector('#scroll-view');
+    return { cur: window.AppBridge.current, top: sv ? sv.scrollTop : -1,
+      active: document.querySelector('#sb-scroll').classList.contains('active') }; })()`);
+  check(`[${W}@${DPR}] 連續模式點縮圖跳頁`, jump.cur === 3 && jump.top > 100 && jump.active, JSON.stringify(jump));
+  await js(`document.querySelector('#sb-single').click()`);
+  await sleep(800);
+
+  // DPR 內容裁切回歸：右邊框墨跡必須在 canvas 右緣內（雙重 DPR 會被裁掉）
+  await js(`window.AppBridge.fitW()`);
+  await sleep(900);
+  const ink = await js(`(() => {
+    const c = document.querySelector('#page-canvas');
+    const ctx = c.getContext('2d');
+    const x0 = Math.floor(c.width * 0.985);
+    const d = ctx.getImageData(x0, Math.floor(c.height*0.3), c.width-x0, Math.floor(c.height*0.4)).data;
+    let dark = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] < 80 && d[i+1] < 80 && d[i+2] < 80) dark++;
+    return { w: c.width, h: c.height, dark, dpr: window.devicePixelRatio };
+  })()`);
+  check(`[${W}@${DPR}] 頁面右緣內容未裁切`, ink.dark > 20, JSON.stringify(ink));
+
   check('console error 0', errors.length === 0, errors.join(' | ').slice(0, 200));
   const pass = results.filter(Boolean).length;
   console.log(`\n矩陣 ${W}@${DPR}：${pass}/${results.length} 通過`);

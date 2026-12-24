@@ -336,6 +336,7 @@ body.dark .rb-sm .ic{color:#b9c9dc}
 .sb-group{display:inline-flex;align-items:center;gap:3px;flex:none}
 .sb-btn{border:1px solid transparent;background:transparent;padding:3px 6px;border-radius:3px;
   color:var(--text);display:inline-flex;align-items:center;font-size:12.5px}
+.sb-btn.active{background:var(--accent);color:#fff}
 .sb-btn:hover{background:var(--btn-hover);border-color:var(--btn-border)}
 .sb-page{font-size:12.5px;color:var(--muted);display:inline-flex;align-items:center;gap:4px}
 #page-input{width:52px;padding:2px 4px;font-size:12.5px;text-align:center}

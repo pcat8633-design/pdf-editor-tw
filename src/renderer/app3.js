@@ -83,6 +83,7 @@ function exitScroll() {
   if (sv) sv.remove();
   $('#viewer').hidden = !(B.pages && B.pages.length);
   $('#btn-scroll').classList.remove('active');
+  if (B.syncViewModeButtons) B.syncViewModeButtons();
   if (B.pages && B.pages.length) {
     B.goPage(B.current);
     if (B.fitW) B.fitW(); // 回單頁重新 fit，版面正確
@@ -347,6 +348,7 @@ function enterScroll() {
   wrap.scrollLeft = 0; wrap.scrollTop = 0; // 殘留捲動會讓 absolute scroll-view 偏移露出底層
   $('#viewer').hidden = true;
   $('#btn-scroll').classList.add('active');
+  if (B.syncViewModeButtons) B.syncViewModeButtons();
   const sv = document.createElement('div');
   sv.id = 'scroll-view';
   sv.innerHTML = '<div class="scroll-bar"><button id="scroll-exit">✕ 結束連續捲動</button>' +
@@ -383,6 +385,15 @@ function enterScroll() {
       updateScrollVisible();
     },
     zoomBy: (f) => scrollZoom(f),
+    goPage: (i) => { // 連續模式跳頁：捲到該頁 offset（縮圖/書籤/頁碼共用）
+      if (!scrollLayout) return;
+      const idx = Math.max(0, Math.min(B.pages.length - 1, i));
+      sv.scrollTop = Math.max(0, scrollLayout.offsets[idx] - 50);
+      sv.scrollLeft = 0;
+      B.setCurrent(idx);
+      $('#page-input').value = idx + 1;
+      updateScrollVisible();
+    },
     refreshAnns: () => { scrollPool.forEach((holder, idx) => refreshScrollAnns(idx)); }
   };
   $('#scroll-zoom-in').addEventListener('click', () => scrollZoom(1.2));
@@ -415,6 +426,7 @@ function enterScroll() {
       scrollPool.forEach((holder, idx) => refreshScrollAnns(idx));
     }
   }, 600);
+  if (B.syncViewModeButtons) B.syncViewModeButtons();
   B.status('連續捲動模式：共 ' + B.pages.length + ' 頁，可直接編輯任一頁');
 }
 

@@ -462,6 +462,10 @@ async function renderPage() {
     if (token !== renderToken) return;
     curViewport = page.getViewport({ scale, rotation: vs.rot });
     if (pageRenderTask) { try { pageRenderTask.cancel(); } catch (e) { /* ignore */ } }
+    // #11 根因：ctx 已 setTransform(dpr) 畫底/快照，pdf.js render 又以
+    // transform 參數乘上 dpr（其 reset 不清 transform）→ 內容被放大 dpr 倍，
+    // DPR>1（Windows 125/150%）時右/下被 canvas 裁掉。render 前歸零。
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     pageRenderTask = page.render({ canvasContext: ctx, viewport: curViewport, transform: [dpr, 0, 0, dpr, 0, 0] });
     try { await pageRenderTask.promise; }
     catch (e) {
@@ -527,7 +531,8 @@ async function renderSecondPage() {
     if (scale !== scaleUsed) { renderSecondPage(); return; }
     const vp = page.getViewport({ scale: scaleUsed, rotation: vs.rot });
     if (secondRenderTask) { try { secondRenderTask.cancel(); } catch (e) { /* ignore */ } }
-    secondRenderTask = page.render({ canvasContext: ctx, viewport: vp });
+    ctx.setTransform(1, 0, 0, 1, 0, 0); // 同主頁：避免 DPR 雙重縮放裁切
+    secondRenderTask = page.render({ canvasContext: ctx, viewport: vp, transform: [dpr, 0, 0, dpr, 0, 0] });
     try { await secondRenderTask.promise; } catch (e) { return; }
     if (myToken !== renderToken) return;
   }
@@ -2763,6 +2768,15 @@ async function goPage(i) {
   if (!pages.length || !Number.isFinite(i)) return;
   commitTextEditor();
   current = Math.max(0, Math.min(pages.length - 1, i));
+  if (document.querySelector('#scroll-view') && window.ScrollView && window.ScrollView.goPage) {
+    window.ScrollView.goPage(current); // 連續模式：捲到該頁，不渲染隱藏的單頁
+    window.dispatchEvent(new CustomEvent('pdf-nav', { detail: { page: current, doc: activeDoc } }));
+    const th = $$('.thumb')[current];
+    if (th) { const box = $('#side-thumbs'); if (box) box.scrollTop = Math.max(0, th.offsetTop - box.clientHeight / 2); }
+    $$('.thumb').forEach((t, j) => t.classList.toggle('current', j === current));
+    updateProps();
+    return;
+  }
   selectedId = null; multiSel.clear();
   selection = null; lastHighlight = null;
   $('#search-layer').innerHTML = '';
@@ -3097,6 +3111,15 @@ function applySplitLayout() {
     viewer.style.flex = '';
   }
 }
+function syncViewModeButtons() {
+  const scroll = !!document.querySelector('#scroll-view');
+  const map = { '#sb-single': !scroll && viewMode === 'single',
+    '#sb-two': !scroll && viewMode === 'two',
+    '#sb-scroll': scroll, '#btn-singlepage': !scroll && viewMode === 'single' };
+  for (const [sel, on] of Object.entries(map)) {
+    const b = $(sel); if (b) b.classList.toggle('active', on);
+  }
+}
 function setViewMode(mode) {
   if (!pages.length && mode !== 'single') { status('請先開啟 PDF'); return; }
   if (document.querySelector('#scroll-view') && mode !== 'single') {
@@ -3120,6 +3143,7 @@ function setViewMode(mode) {
     $('#viewer').appendChild($('#page-holder2'));
   }
   applySplitLayout();
+  syncViewModeButtons();
   $('#btn-twopage').classList.toggle('active', mode === 'two');
   $('#btn-split').classList.toggle('active', mode === 'split');
   const coverBtn = $('#btn-cover-alone');
@@ -3999,6 +4023,7 @@ const actions = {
     if (document.fullscreenElement) document.exitFullscreen();
     else document.documentElement.requestFullscreen().catch(() => status('此環境無法全螢幕'));
   },
+  singlePage: () => { const b = $('#btn-scroll'); if (document.querySelector('#scroll-view') && b) b.click(); else setViewMode('single'); },
   twoPage: () => setViewMode(viewMode === 'two' ? 'single' : 'two'),
   twoPageCover: () => {
     coverAlone = !coverAlone;
@@ -5611,7 +5636,7 @@ window.AppBridge = {
   setExtrasBookmarks: (bms) => { extras.bookmarks = bms; },
   loadSource, markDirty, showProgress, setProgress, hideProgress,
   get viewMode() { return viewMode; },
-  setViewMode, secondPageIndex,
+  setViewMode, syncViewModeButtons, secondPageIndex,
   get splitPage() { return splitPage; },
   opts, addAnnToPage: (ann, i) => addAnn(ann, i),
   altCreateAnn, altClickAnn, drawAnnsToCanvas, viewToPdfAlt, hitTestPage,
