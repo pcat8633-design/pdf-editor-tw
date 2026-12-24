@@ -478,7 +478,7 @@ ipcMain.handle('model-download', async (_e, opts) => {
   opts = opts || {};
   const MM = require('./model-manager.js');
   return MM.downloadModel({
-    id: opts.id, repoId: opts.repoId, fileName: opts.fileName,
+    id: opts.id, repoId: opts.repoId, fileName: opts.fileName, destDir: opts.destDir || '',
     dir: modelDirOf(opts), token: opts.token || '',
     onProgress: p => sendModelProgress(Object.assign({ kind: 'download' }, p))
   });

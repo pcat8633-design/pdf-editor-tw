@@ -258,10 +258,21 @@ function localModelPath(dir, repoId, fileName) {
   const base = path.basename(String(fileName));
   const dest = path.join(dir, repoFolderName(repoId), base);
   const legacy = path.join(dir, legacyRepoFolderName(repoId), base);
+  /* 主模型在舊單底線資料夾時，補下載 mmproj 也必須放同一資料夾，
+     不能因 mmproj 本身不存在就改放新雙底線資料夾（啟動配對找不到）。 */
   if (legacy !== dest && !fs.existsSync(dest) && !fs.existsSync(dest + '.part') &&
-      (fs.existsSync(legacy) || fs.existsSync(legacy + '.part')))
+      (fs.existsSync(legacy) || fs.existsSync(legacy + '.part') ||
+       fs.existsSync(path.dirname(legacy))))
     return legacy;
   return dest;
+}
+/* 補下載指定資料夾：只接受該 repo 的新/舊資料夾名，避免任意路徑寫入。 */
+function destDirPath(destDir, repoId, fileName) {
+  if (!destDir) return '';
+  const folder = path.basename(String(destDir).replace(/[\\/]+$/, ''));
+  if (folder !== repoFolderName(repoId) && folder !== legacyRepoFolderName(repoId))
+    throw new Error('補下載資料夾與主模型資料夾不一致，已取消下載。');
+  return path.join(String(destDir), path.basename(String(fileName)));
 }
 function writeModelSidecar(dest, repoId, fileName) {
   try {
@@ -379,7 +390,8 @@ async function downloadModel(opts) {
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   if (!fetchImpl) throw new Error('此環境沒有 fetch，無法下載模型。');
   const id = opts.id || ('dl-' + (++downloadSeq));
-  const dest = localModelPath(dir, repoId, fileName);
+  const dest = destDirPath(opts.destDir, repoId, fileName) ||
+    localModelPath(dir, repoId, fileName);
   const part = dest + '.part';
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   writeModelSidecar(dest, repoId, fileName);
@@ -1129,7 +1141,7 @@ module.exports = {
   HF_DEFAULT_BASE, LLAMA_DEFAULT_PORT, OLLAMA_DEFAULT_URL, RECOMMENDED,
   formatBytes, quantOf, licenseOf, parseSearchResults, parseModelFiles,
   buildSearchUrl, buildFilesUrl, buildResolveUrl,
-  validRepoId, validFileName, localModelPath, decodeRepoFolder, redactToken,
+  validRepoId, validFileName, localModelPath, destDirPath, decodeRepoFolder, redactToken,
   hfSearch, hfFiles, downloadModel, cancelDownload, listActiveDownloads,
   listLocalModels, detectLlamaServer, probeOllama, ollamaPull,
   LLAMA_RUNTIME, llamaRuntimeDir, llamaRuntimeServerPath, llamaRuntimeInfo,

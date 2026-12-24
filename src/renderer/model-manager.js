@@ -388,6 +388,9 @@ function mmprojState(m, list) {
   const paired = pairedMmproj(m, list);
   return { vision: true, paired, missing: !paired };
 }
+function dirOfPath(p) {
+  return String(p || '').replace(/\\/g, '/').replace(/\/[^/]*$/, '');
+}
 async function supplementMmproj(model) {
   const repoId = model.repoId || decodeRepoFolder(model.repoFolder);
   if (!repoId) {
@@ -412,12 +415,19 @@ async function supplementMmproj(model) {
   const ok = await B.showModal('補下載視覺 mmproj',
     '<p>主模型 <b>' + esc(model.name) + '</b> 是多模態模型，但資料夾缺少視覺 mmproj。</p>' +
     '<p>將從 ' + esc(repoId) + ' 下載 <b>' + esc(mmproj.name) + '</b>（' +
-    fmtBytes(mmproj.size) + '）到同一資料夾，啟動時自動帶 --mmproj。</p>', '補下載');
+    fmtBytes(mmproj.size) + '）到主模型同一資料夾（' +
+    esc(dirOfPath(model.path) || model.repoFolder || '') +
+    '），啟動時自動帶 --mmproj。</p>', '補下載');
   if (!ok) return false;
   try {
-    await runDownload(repoId, mmproj.name);
+    await runDownload(repoId, mmproj.name, dirOfPath(model.path));
     await refreshLocal();
-    msg('視覺 mmproj 補下載完成：' + mmproj.name + '，視覺功能可用。');
+    const main = localModels.find(m => m.path === model.path) || model;
+    if (!pairedMmproj(main)) {
+      msg('視覺 mmproj 已下載，但未在主模型同一資料夾配對到，視覺仍不可用。');
+      return false;
+    }
+    msg('視覺 mmproj 補下載完成（與主模型同一資料夾）：' + mmproj.name + '，視覺功能可用。');
     return true;
   } catch (e) {
     msg('mmproj 補下載失敗：' + e.message + '。視覺功能仍不可用。');
@@ -568,11 +578,11 @@ async function downloadWithConfirm(repoId, fileName, known) {
     '<p class="hint">下載可取消，取消後保留 .part 檔，下次下載自動續傳。</p>',
     '開始下載');
   if (!ok) return;
-  await runDownload(repoId, fileName);
+  const mainDl = await runDownload(repoId, fileName);
   if (mmproj) {
     msg('主模型完成，配對下載視覺 mmproj：' + mmproj.name + ' …');
     try {
-      await runDownload(repoId, mmproj.name);
+      await runDownload(repoId, mmproj.name, dirOfPath(mainDl && mainDl.path));
       msg('視覺 mmproj 配對完成：啟動主模型時會自動帶 --mmproj，視覺功能可用。');
     } catch (e) {
       msg('視覺 mmproj 配對下載失敗：' + e.message +
@@ -581,14 +591,14 @@ async function downloadWithConfirm(repoId, fileName, known) {
   }
 }
 
-async function runDownload(repoId, fileName) {
+async function runDownload(repoId, fileName, destDir) {
   busy = true;
   downloadingFile = fileName;
   activeId = 'dl-' + Date.now();
   showProgress('準備下載 ' + fileName + '…', null);
   try {
     const r = await window.api.modelDownload({
-      id: activeId, repoId, fileName,
+      id: activeId, repoId, fileName, destDir: destDir || '',
       dir: prefs().modelDir || '', token: prefs().hfToken || ''
     });
     msg(r.alreadyComplete
@@ -596,6 +606,7 @@ async function runDownload(repoId, fileName) {
       : '下載完成：' + fileName + '（' + fmtBytes(r.size) +
         (r.resumedFrom ? '，續傳自 ' + fmtBytes(r.resumedFrom) : '') +
         '）。按已下載列表的「啟動」即可使用。');
+    return r;
   } catch (e) {
     msg(/取消/.test(e.message) ? e.message : '下載失敗：' + e.message);
     throw e;

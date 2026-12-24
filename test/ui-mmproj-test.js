@@ -26,13 +26,13 @@ ipcMain.handle('clipboard-write-image', async (_e, d) => { clipImage = d; return
 let models = [{ name: 'gemma-4-E2B-it-UD-IQ2_M.gguf', repoId: 'unsloth/gemma-4-E2B-it-GGUF',
   repoFolder: 'unsloth_gemma-4-E2B-it-GGUF', size: 2130000000, partial: false,
   path: 'C:\\models\\unsloth_gemma-4-E2B-it-GGUF\\gemma-4-E2B-it-UD-IQ2_M.gguf' }];
-let downloaded = null;
+let downloaded = null, downloadedOpts = null;
 ipcMain.handle('model-list', async () => ({ dir: 'C:\\models', models, recommended: [] }));
 ipcMain.handle('model-status', async () => ({ dir: 'C:\\models', llamaServer: { found: true }, ollama: { ok: false } }));
 ipcMain.handle('model-files', async () => ({ id: 'unsloth/gemma-4-E2B-it-GGUF', files: [
   { name: 'gemma-4-E2B-it-UD-IQ2_M.gguf', size: 2130000000 },
   { name: 'mmproj-gemma-4-E2B-it-f16.gguf', size: 900000000 }] }));
-ipcMain.handle('model-download', async (_e, o) => { downloaded = o.fileName;
+ipcMain.handle('model-download', async (_e, o) => { downloaded = o.fileName; downloadedOpts = o;
   models = models.concat([{ name: o.fileName, repoFolder: 'unsloth_gemma-4-E2B-it-GGUF',
     size: 900000000, partial: false,
     path: 'C:\\models\\unsloth_gemma-4-E2B-it-GGUF\\' + o.fileName }]);
@@ -72,6 +72,8 @@ app.whenReady().then(async () => {
   await js(`document.getElementById('modal-ok').click()`);
   await sleep(1500);
   ok(downloaded === 'mmproj-gemma-4-E2B-it-f16.gguf', '補下載已執行 ' + downloaded);
+  ok(downloadedOpts && downloadedOpts.destDir === 'C:/models/unsloth_gemma-4-E2B-it-GGUF',
+    '補下載 destDir=主模型同一資料夾 ' + (downloadedOpts && downloadedOpts.destDir));
   const listText2 = await js(`document.getElementById('mm-local').innerText`);
   ok(/已配對/.test(listText2) && !/缺視覺/.test(listText2), '補下載後清單顯示已配對');
   ok(errors.length === 0, 'console error 0' + (errors[0] ? ' ' + errors[0] : ''));

@@ -100,6 +100,23 @@ async function main() {
     ok(done.resumedFrom === kept && fs.readFileSync(done.path).equals(BYTES),
       '取消後續傳完成且 byte 一致');
     ok(done.path.includes('a__B-GGUF'), '新下載使用雙底線資料夾');
+
+    /* wang 要求：主模型在舊單底線資料夾，補下載 mmproj 必須同資料夾 */
+    const mmName = 'mmproj-gemma-4-E2B-it-f16.gguf';
+    ok(MM.localModelPath(tmp, repoId, mmName) === path.join(legacyDir, mmName),
+      'mmproj 補下載路徑=主模型舊資料夾（非新雙底線）');
+    const mm = await MM.downloadModel({
+      repoId, fileName: mmName, dir: tmp, destDir: legacyDir, apiBase: base
+    });
+    ok(path.dirname(mm.path) === legacyDir, 'mmproj 實際下載與主模型同一資料夾');
+    ok(MM.siblingMmproj(path.join(legacyDir, fileName)) === mm.path,
+      '啟動配對 siblingMmproj 找得到同資料夾 mmproj');
+    ok(MM.buildLlamaArgs(path.join(legacyDir, fileName), 8080)
+      .join(' ').includes('--mmproj ' + mm.path), '啟動參數帶同資料夾 --mmproj');
+    let rejected = false;
+    try { MM.destDirPath(path.join(tmp, 'other_repo'), repoId, mmName); }
+    catch (e) { rejected = true; }
+    ok(rejected, 'destDir 與主模型資料夾不一致時拒絕');
   } finally {
     server.close();
     fs.rmSync(tmp, { recursive: true, force: true });

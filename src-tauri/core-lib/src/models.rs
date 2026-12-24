@@ -387,14 +387,40 @@ pub fn local_model_path(dir: &Path, repo_id: &str, file_name: &str) -> PathBuf {
         .collect();
     let legacy = dir.join(legacy_folder).join(&base);
     let part_of = |p: &PathBuf| PathBuf::from(format!("{}.part", p.to_string_lossy()));
+    // 主模型在舊單底線資料夾時，補下載 mmproj 也必須放同一資料夾
     if legacy != dest
         && !dest.exists()
         && !part_of(&dest).exists()
-        && (legacy.exists() || part_of(&legacy).exists())
+        && (legacy.exists()
+            || part_of(&legacy).exists()
+            || legacy.parent().map(|p| p.exists()).unwrap_or(false))
     {
         return legacy;
     }
     dest
+}
+
+/// 補下載指定資料夾：只接受該 repo 的新/舊資料夾名，避免任意路徑寫入。
+pub fn dest_dir_path(dest_dir: &str, repo_id: &str, file_name: &str) -> Result<Option<PathBuf>, String> {
+    if dest_dir.is_empty() {
+        return Ok(None);
+    }
+    let folder = Path::new(dest_dir.trim_end_matches(['/', '\\']))
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let legacy_folder: String = repo_id
+        .chars()
+        .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    if folder != repo_folder_name(repo_id) && folder != legacy_folder {
+        return Err("補下載資料夾與主模型資料夾不一致，已取消下載。".into());
+    }
+    let base = Path::new(file_name)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file_name.to_string());
+    Ok(Some(Path::new(dest_dir).join(base)))
 }
 
 fn write_model_sidecar(dest: &Path, repo_id: &str, file_name: &str) {
@@ -654,7 +680,8 @@ pub fn download_model(
     if dir.is_empty() {
         return Err("尚未指定模型資料夾。".into());
     }
-    let dest = local_model_path(Path::new(dir), repo_id, file_name);
+    let dest = dest_dir_path(get_str(opts, "destDir"), repo_id, file_name)?
+        .unwrap_or_else(|| local_model_path(Path::new(dir), repo_id, file_name));
     let part = PathBuf::from(format!("{}.part", dest.to_string_lossy()));
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
@@ -2045,6 +2072,29 @@ mod tests {
             reqs.iter().any(|r| r.to_lowercase().contains(&format!("range: bytes={}-", half))),
             "未送 Range 續傳標頭"
         );
+
+        // wang 要求：主模型在舊單底線資料夾，補下載 mmproj 必須同資料夾
+        let dir3 = std::env::temp_dir().join(format!("v124-mmproj-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir3);
+        let legacy = dir3.join("unsloth_gemma-4-E2B-it-GGUF");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("gemma-4-E2B-it-UD-IQ2_M.gguf"), b"main").unwrap();
+        assert_eq!(
+            local_model_path(&dir3, "unsloth/gemma-4-E2B-it-GGUF", "mmproj-f16.gguf"),
+            legacy.join("mmproj-f16.gguf")
+        );
+        assert_eq!(
+            dest_dir_path(legacy.to_str().unwrap(), "unsloth/gemma-4-E2B-it-GGUF", "mmproj-f16.gguf")
+                .unwrap(),
+            Some(legacy.join("mmproj-f16.gguf"))
+        );
+        assert!(dest_dir_path(
+            dir3.join("other_repo").to_str().unwrap(),
+            "unsloth/gemma-4-E2B-it-GGUF",
+            "mmproj-f16.gguf"
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&dir3);
 
         let listed = list_local_models(&dir);
         assert_eq!(listed.as_array().unwrap().len(), 1);
