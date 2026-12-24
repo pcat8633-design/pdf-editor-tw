@@ -45,12 +45,21 @@ const tm = A.buildTranslateMessages([{id:'p1b0',text:'Warning'}]);
 check('翻譯 prompt 台灣用語+JSON', tm[0].content.includes('台灣') && tm[0].content.includes('translations'));
 const pr = A.parseTranslations('{"translations":[{"id":"p1b0","text":"警告"}]}', ['p1b0','p1b1']);
 check('譯文解析+漏段', pr.translations.p1b0==='警告' && pr.missing[0]==='p1b1');
-let badId=false; try{ A.parseTranslations('{"translations":[{"id":"x","text":"y"}]}',['p1b0']); }catch(e){ badId=true; }
-check('未知 id 拒絕', badId);
-let dup=false; try{ A.parseTranslations('{"translations":[{"id":"p1b0","text":"a"},{"id":"p1b0","text":"b"}]}',['p1b0']); }catch(e){ dup=true; }
-check('重複 id 拒絕', dup);
-let empty=false; try{ A.parseTranslations('{"translations":[{"id":"p1b0","text":"  "}]}',['p1b0']); }catch(e){ empty=true; }
-check('空譯文拒絕', empty);
+/* 小模型容錯：未知 id 依序補位、重複保留第一筆、空譯文算漏段，
+   都不整批失敗（wang 回報小模型一直未知段落 id 失敗） */
+const unk = A.parseTranslations('{"translations":[{"id":"x","text":"y"}]}',['p1b0']);
+check('未知 id 自動補位不整批失敗', unk.translations.p1b0==='y' && unk.repaired===1);
+const dup = A.parseTranslations('{"translations":[{"id":"p1b0","text":"a"},{"id":"p1b0","text":"b"}]}',['p1b0']);
+check('重複 id 保留第一筆', dup.translations.p1b0==='a');
+const emp = A.parseTranslations('{"translations":[{"id":"p1b0","text":"  "},{"id":"p1b1","text":"乙"}]}',['p1b0','p1b1']);
+check('空譯文算漏段不整批失敗', emp.missing[0]==='p1b0' && emp.translations.p1b1==='乙');
+check('方括號 id 對位', A.parseTranslations('{"translations":[{"id":"[p1b0]","text":"甲"}]}',['p1b0']).translations.p1b0==='甲');
+check('數字序號 id 對位', A.parseTranslations('{"translations":[{"id":1,"text":"甲"},{"id":"2","text":"乙"}]}',['p1b0','p1b1']).translations.p1b1==='乙');
+check('對照表根層', A.parseTranslations('{"p1b0":"甲"}',['p1b0']).translations.p1b0==='甲');
+check('單段純文字救援', A.parseTranslations('警告：請閱讀',['p1b0']).translations.p1b0==='警告：請閱讀');
+check('純文字逐行救援', A.parseTranslations('[p1b0] 甲\n[p1b1] 乙',['p1b0','p1b1']).translations.p1b1==='乙');
+let garbage=false; try{ A.parseTranslations('抱歉無法翻譯',['p1b0','p1b1']); }catch(e){ garbage=/逐段重送/.test(e.message); }
+check('完全救不到才白話錯誤', garbage);
 check('短譯文不縮字', A.fitFontSize(14,'警告',200,20)===14);
 check('長譯文縮字塞入', A.fitFontSize(14,'警告：請務必閱讀安全與操作指南的所有內容說明',200,20)<14);
 check('字級下限 6', A.fitFontSize(14,'字'.repeat(500),100,15)>=6);

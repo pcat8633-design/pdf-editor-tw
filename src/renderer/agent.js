@@ -326,8 +326,13 @@ function renderTrPreview() {
       html += '<h4 style="margin:8px 0 4px">第 ' + (it.page + 1) + ' 頁</h4>';
     }
     html += '<label class="row" style="gap:6px;align-items:flex-start">' +
-      '<input type="checkbox" class="ai-tr-pick" data-i="' + i + '" checked>' +
-      '<span style="flex:1"><span class="hint">' + esc(it.orig) + '</span><br>' +
+      '<input type="checkbox" class="ai-tr-pick" data-i="' + i + '"' +
+      (it.failed ? '' : ' checked') + '>' +
+      '<span style="flex:1"><span class="hint">' + esc(it.orig) + '</span>' +
+      (it.failed
+        ? '<br><span class="hint">⚠ ' + esc(it.failReason || '這段沒翻好') +
+          '，可手填譯文後勾選</span>'
+        : '') + '<br>' +
       '<textarea class="ai-tr-text" data-i="' + i + '" rows="2" style="width:100%">' +
       esc(it.translated) + '</textarea></span></label>';
   });
@@ -352,46 +357,75 @@ async function makeTranslatePreview() {
       throw new Error(noTextPages
         ? '範圍內沒有可翻譯的文字層（掃描件請先 OCR，或已是中文）'
         : '範圍內沒有需要翻譯的段落（可能已是中文）');
-    const chunks = Core.chunkSegments(segs, 3000, 20);
+    /* 小模型容錯：先整批送，格式跑掉/漏段就自動拆小（半批→逐段）
+       重送，成功的段落先收下，絕不整批失敗；最後仍失敗的段落
+       也進預覽（未勾選、標明原因），使用者可手填或略過。 */
+    const chunks = Core.chunkSegments(segs, 2400, 12);
     const done = [];
+    const failedSegs = [];
     let finished = 0;
     trProgress(0, segs.length);
+    async function translateBatch(batch, depth) {
+      if (trCancel || !batch.length) return;
+      let got = {}, pending = batch, lastErr = null;
+      for (let attempt = 0; attempt < 2 && pending.length; attempt++) {
+        if (trCancel) break;
+        try {
+          const reply = await llmReply(
+            Core.buildTranslateMessages(pending, lang));
+          const r = Core.parseTranslations(reply, pending.map(x => x.id));
+          Object.assign(got, r.translations);
+          pending = pending.filter(x => r.missing.includes(x.id));
+          if (pending.length && attempt === 0)
+            trStatus('模型漏了 ' + pending.length + ' 段，自動重送漏掉的…');
+        } catch (e) {
+          lastErr = e;
+          if (attempt === 0 && batch.length === 1)
+            trStatus('這段格式跑掉，自動再送一次…');
+        }
+      }
+      batch.forEach(seg => {
+        if (got[seg.id]) done.push({ ...seg, translated: got[seg.id] });
+      });
+      const rest = batch.filter(seg => !got[seg.id]);
+      if (!rest.length || trCancel) return;
+      if (rest.length > 1) {
+        trStatus('有 ' + rest.length + ' 段沒翻好，自動拆小逐段重送…');
+        const mid = Math.ceil(rest.length / 2);
+        await translateBatch(rest.slice(0, mid), depth + 1);
+        await translateBatch(rest.slice(mid), depth + 1);
+      } else {
+        failedSegs.push({ ...rest[0], translated: '', failed: true,
+          failReason: lastErr
+            ? '模型回覆格式跑掉，已自動逐段重送仍失敗'
+            : '模型一直漏譯這段，已自動逐段重送仍失敗' });
+      }
+    }
     for (const chunk of chunks) {
       if (trCancel) break;
       trStatus('翻譯中… ' + finished + ' / ' + segs.length + ' 段（可按取消）');
-      let pending = chunk, got = {};
-      for (let attempt = 0; attempt < 3 && pending.length; attempt++) {
-        if (trCancel) break;
-        const messages = Core.buildTranslateMessages(pending, lang);
-        const reply = await llmReply(messages);
-        try {
-          const r = Core.parseTranslations(reply, pending.map(s => s.id));
-          Object.assign(got, r.translations);
-          pending = pending.filter(s => r.missing.includes(s.id));
-          if (pending.length)
-            trStatus('模型漏了 ' + pending.length + ' 段，自動重送…');
-        } catch (e) {
-          if (attempt === 2) throw e;
-          trStatus('譯文格式不正確，自動要求模型重送…');
-        }
-      }
-      if (pending.length && !trCancel)
-        throw new Error('有 ' + pending.length + ' 段模型一直漏譯，請縮小範圍再試');
-      chunk.forEach(seg => {
-        if (got[seg.id]) done.push({ ...seg, translated: got[seg.id] });
-      });
+      await translateBatch(chunk, 0);
       finished += chunk.length;
       trProgress(Math.min(finished, segs.length), segs.length);
     }
+    const order = new Map(segs.map((x, i) => [x.id, i]));
+    done.sort((a, b) => order.get(a.id) - order.get(b.id));
+    failedSegs.forEach(seg => done.push(seg));
     trItems = done;
     renderTrPreview();
+    const okCount = done.filter(d => !d.failed).length;
     trStatus(trCancel
-      ? '已取消翻譯；已完成 ' + done.length + ' 段可預覽套用，其餘未處理。'
-      : '翻譯完成共 ' + done.length + ' 段' +
+      ? '已取消翻譯；已完成 ' + okCount + ' 段可預覽套用，其餘未處理。'
+      : '翻譯完成共 ' + okCount + ' 段' +
+        (failedSegs.length
+          ? '，另有 ' + failedSegs.length +
+            ' 段模型翻不好（預覽中未勾選，可手填譯文後勾選，或換大一點的模型重跑）'
+          : '') +
         (noTextPages ? '（' + noTextPages + ' 頁無文字層略過）' : '') +
         '。逐段勾選、需要可改譯文，再按「執行勾選取代」。');
   } catch (e) {
-    trStatus('翻譯失敗：' + e.message);
+    trStatus('翻譯沒有完成：' + (e && e.message ? e.message : '模型沒有回應') +
+      '。可以縮小範圍、換大一點的模型，或確認模型已啟動後再試一次。');
   } finally {
     busy = false; trProgress(0, 0);
     if (cancelBtn) cancelBtn.disabled = true;

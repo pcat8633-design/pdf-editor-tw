@@ -172,36 +172,116 @@
   }
   function buildTranslateMessages(segments, targetLang) {
     var lang = targetLang || '繁體中文（台灣用語）';
+    var firstId = segments.length ? segments[0].id : 'p1b0';
     var system = '你是專業文件翻譯。把每段原文翻譯成' + lang + '，' +
       '用台灣慣用詞彙與標點，不要用中國大陸用語。' +
       '保留數字、日期、金額、編號、專有名詞、型號與網址原樣；' +
       '介面按鈕/選單名稱用「中文（English）」中英對照。' +
-      '只輸出一個 JSON 物件：{"translations":[{"id":"段落id","text":"譯文"}]}，' +
-      '每段都要回、id 不可改、不要加說明、不要寫程式碼。';
-    var user = segments.map(function (seg) {
-      return '[' + seg.id + ']\n' + String(seg.text || '').replace(/\s*\n\s*/g, ' ');
-    }).join('\n\n');
+      '只輸出一個 JSON 物件，格式範例：{"translations":[{"id":"' + firstId +
+      '","text":"譯文"}]}。' +
+      '每段都要回一筆，id 必須照抄原文前的方括號內容（例如 ' + firstId +
+      '），不可改編號、不可新增段落、不要加說明、不要寫程式碼。';
+    var user = '共 ' + segments.length + ' 段，id 依序為：' +
+      segments.map(function (seg) { return seg.id; }).join('、') + '\n\n' +
+      segments.map(function (seg) {
+        return '[' + seg.id + ']\n' +
+          String(seg.text || '').replace(/\s*\n\s*/g, ' ');
+      }).join('\n\n');
     return [{ role: 'system', content: system }, { role: 'user', content: user }];
   }
-  /* 嚴格驗證譯文：id 必須是送出的集合、不可重複、譯文非空且長度合理。
-     缺段回報 missing（呼叫端可重送），未知 id 整批拒絕。 */
+  /* 小模型容錯解析（wang 回報：小模型一直「未知段落 id」整批失敗）：
+     id 變形（[p1b0]/"p1 b0"/P1B0/數字序號/1.）自動對位；未知 id 的
+     譯文依序補到漏掉的段落；重複保留第一筆；空/過長只算漏段；
+     根層陣列、{id:譯文} 對照表、替代欄位名、純文字 [id] 譯文、
+     單段純文字回覆都能救。只在完全救不到任何譯文時才丟白話錯誤，
+     絕不因一筆 id 不對就整批拒絕。回 {translations, missing, repaired}。 */
+  function normSegId(raw) {
+    return String(raw == null ? '' : raw).trim()
+      .replace(/^[\[\(【「"']+|[\]\)】」"',:：.。]+$/g, '')
+      .replace(/[\s_-]+/g, '').toLowerCase();
+  }
+  function segTextOf(t) {
+    if (typeof t === 'string') return t;
+    if (!isPlainObject(t)) return '';
+    var keys = ['text', 'translation', 'translated', 'content', 'value',
+      'result', '譯文', '翻譯'];
+    for (var i = 0; i < keys.length; i++)
+      if (typeof t[keys[i]] === 'string') return t[keys[i]];
+    return '';
+  }
+  function segIdOf(t) {
+    if (!isPlainObject(t)) return '';
+    var keys = ['id', 'segment', 'segmentId', 'segment_id', 'key', '段落', '編號'];
+    for (var i = 0; i < keys.length; i++)
+      if (t[keys[i]] != null && String(t[keys[i]]).trim()) return t[keys[i]];
+    return '';
+  }
   function parseTranslations(text, expectedIds) {
-    var obj = parsePlan(text);
-    if (!isPlainObject(obj) || !Array.isArray(obj.translations))
-      throw new Error('譯文回覆須為 {"translations":[...]}');
-    var want = {}; (expectedIds || []).forEach(function (id) { want[id] = true; });
-    var out = {}, seen = {};
-    obj.translations.forEach(function (t) {
-      if (!isPlainObject(t) || typeof t.id !== 'string' || !want[t.id])
-        throw new Error('譯文含未知段落 id：' + JSON.stringify(t && t.id));
-      if (seen[t.id]) throw new Error('譯文段落重複：' + t.id);
-      seen[t.id] = true;
-      if (typeof t.text !== 'string' || !t.text.trim() || t.text.length > 8000)
-        throw new Error('段落 ' + t.id + ' 譯文為空或過長');
-      out[t.id] = t.text.trim();
+    var expected = (expectedIds || []).slice();
+    var byNorm = {};
+    expected.forEach(function (id, i) {
+      byNorm[normSegId(id)] = id;
+      byNorm[String(i + 1)] = byNorm[String(i + 1)] || id; // 序號 1..N
+      byNorm['s' + (i + 1)] = id;
     });
-    var missing = (expectedIds || []).filter(function (id) { return !seen[id]; });
-    return { translations: out, missing: missing };
+    var items = null;
+    try {
+      var obj = parsePlan(text);
+      if (Array.isArray(obj)) items = obj;
+      else if (isPlainObject(obj)) {
+        if (Array.isArray(obj.translations)) items = obj.translations;
+        else if (isPlainObject(obj.translations))
+          items = Object.keys(obj.translations).map(function (k) {
+            return { id: k, text: segTextOf(obj.translations[k]) };
+          });
+        else {
+          var keys = Object.keys(obj).filter(function (k) {
+            return typeof obj[k] === 'string';
+          });
+          if (keys.length) items = keys.map(function (k) {
+            return { id: k, text: obj[k] };
+          });
+        }
+      }
+    } catch (e) { items = null; }
+    if (!items) {
+      /* 純文字救援：[id] 譯文 / id: 譯文 逐行；或單段直接整段當譯文 */
+      var raw = String(text || '').trim()
+        .replace(/```(?:json)?/g, '').trim();
+      var lines = raw.split(/\n+/).map(function (l) { return l.trim(); })
+        .filter(Boolean);
+      var salvaged = [];
+      lines.forEach(function (line) {
+        var m = line.match(/^\[?([A-Za-z]?\d+(?:[bB]\d+)?)\]?\s*[:：.、)]\s*(.+)$/) ||
+          line.match(/^\[([^\]]+)\]\s*(.+)$/);
+        if (m && byNorm[normSegId(m[1])])
+          salvaged.push({ id: m[1], text: m[2] });
+      });
+      if (salvaged.length) items = salvaged;
+      else if (expected.length === 1 && raw && !/^\s*[\[{]/.test(raw))
+        items = [{ id: expected[0], text: raw }];
+      else items = [];
+    }
+    var out = {}, repaired = 0, orphans = [];
+    items.forEach(function (t) {
+      var txt = segTextOf(t).trim();
+      if (!txt || txt.length > 8000) return; // 空/過長：算漏段，不整批失敗
+      var id = byNorm[normSegId(segIdOf(t))];
+      if (id && !out[id]) { out[id] = txt; return; }
+      if (id && out[id]) { repaired++; return; } // 重複：保留第一筆
+      orphans.push(txt); // 未知 id：先收著，依序補漏段
+    });
+    var missing = expected.filter(function (id) { return !out[id]; });
+    /* 未知 id 譯文依序補到漏段（小模型常自創編號但順序正確） */
+    while (orphans.length && missing.length) {
+      out[missing.shift()] = orphans.shift();
+      repaired++;
+    }
+    missing = expected.filter(function (id) { return !out[id]; });
+    if (!Object.keys(out).length)
+      throw new Error('模型這次沒有回傳可用的譯文（格式跑掉或內容空白）。' +
+        '已自動改逐段重送；若仍失敗，請換大一點的模型或縮小翻譯範圍。');
+    return { translations: out, missing: missing, repaired: repaired };
   }
   /* 譯文塞回原區塊的字級估算：中文字寬≈字級、半形≈0.55 字級。
      依區塊寬高估行數，必要時縮字級（下限 6），避免譯文溢出蓋到下文。 */

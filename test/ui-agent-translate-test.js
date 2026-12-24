@@ -41,13 +41,25 @@ ipcMain.handle('rust-engine', async () => null);
 ipcMain.handle('ocr-start', async () => true);
 ipcMain.handle('ocr-cancel', async () => true);
 ipcMain.handle('ocr-recognize', async () => ({ text: '', words: [] }));
+/* 小模型模擬（wang 回報一直未知段落 id 整批失敗）：第一次回垃圾，
+   之後 id 自創序號 1..N、夾重複與未知 id，預覽仍須產生。 */
+let llmCallNo = 0;
 ipcMain.handle('llm-chat', async (_e, req) => {
   llmCalls.push(req);
+  llmCallNo++;
+  if (llmCallNo === 1)
+    return { text: '好的，這是翻譯結果，希望對您有幫助！', backend: 'js' };
   const user = req.messages[req.messages.length - 1].content;
   const translations = [];
+  let n = 0;
   for (const m of user.matchAll(/\[(p\d+b\d+)\]\n([^\n]+)/g)) {
     const hit = DICT.find(([re]) => re.test(m[2]));
-    translations.push({ id: m[1], text: hit ? hit[1] : '譯文：' + m[2] });
+    translations.push({ id: String(++n),
+      text: hit ? hit[1] : '譯文：' + m[2] });
+  }
+  if (translations.length) {
+    translations.push({ id: 'segment-99', text: '多餘的一段' });
+    translations.push({ id: '1', text: '重複的一段' });
   }
   return { text: JSON.stringify({ translations }), backend: 'js' };
 });
