@@ -1,4 +1,4 @@
-/* 繁中 PDF 編輯器 #55 AI Agent 操作 PDF（第一期）純邏輯核心。
+/* 繁中 PDF 編輯器 #55 AI Agent 操作 PDF（第一期＋第二期翻譯取代）純邏輯核心。
    模型只產生 JSON 動作計畫；本檔負責白名單 schema 嚴格驗證，
    未知動作/欄位、型別錯誤、超出範圍一律拒絕，絕不執行模型給的程式碼。
    執行與預覽 UI 在 src/renderer/agent.js。 */
@@ -141,10 +141,96 @@
         '。請只輸出修正後的 JSON 物件，不要其他文字。' }
     ]);
   }
+
+  /* ---------- 第二期：翻譯取代原文 ---------- */
+  /* 是否值得翻譯：含字母、非純數字/符號、非已是中文為主。
+     數字、日期、編號、網址本身不翻，避免把資料翻壞。 */
+  function isTranslatable(text) {
+    var t = String(text || '').trim();
+    if (t.length < 2) return false;
+    var letters = (t.match(/[A-Za-z]/g) || []).length;
+    if (!letters) return false;
+    var cjk = (t.match(/[\u3400-\u9fff]/g) || []).length;
+    if (cjk > letters) return false; // 已是中文為主
+    if (/^https?:\/\/\S+$/.test(t)) return false;
+    if (/^[\d\s.,:%+\-/()]+$/.test(t)) return false;
+    return true;
+  }
+  /* 依字數/段數切批送模型，避免整份文件一次塞爆上下文 */
+  function chunkSegments(segments, maxChars, maxCount) {
+    maxChars = maxChars || 3000; maxCount = maxCount || 20;
+    var chunks = [], cur = [], chars = 0;
+    (segments || []).forEach(function (seg) {
+      var len = String(seg.text || '').length;
+      if (cur.length && (chars + len > maxChars || cur.length >= maxCount)) {
+        chunks.push(cur); cur = []; chars = 0;
+      }
+      cur.push(seg); chars += len;
+    });
+    if (cur.length) chunks.push(cur);
+    return chunks;
+  }
+  function buildTranslateMessages(segments, targetLang) {
+    var lang = targetLang || '繁體中文（台灣用語）';
+    var system = '你是專業文件翻譯。把每段原文翻譯成' + lang + '，' +
+      '用台灣慣用詞彙與標點，不要用中國大陸用語。' +
+      '保留數字、日期、金額、編號、專有名詞、型號與網址原樣；' +
+      '介面按鈕/選單名稱用「中文（English）」中英對照。' +
+      '只輸出一個 JSON 物件：{"translations":[{"id":"段落id","text":"譯文"}]}，' +
+      '每段都要回、id 不可改、不要加說明、不要寫程式碼。';
+    var user = segments.map(function (seg) {
+      return '[' + seg.id + ']\n' + String(seg.text || '').replace(/\s*\n\s*/g, ' ');
+    }).join('\n\n');
+    return [{ role: 'system', content: system }, { role: 'user', content: user }];
+  }
+  /* 嚴格驗證譯文：id 必須是送出的集合、不可重複、譯文非空且長度合理。
+     缺段回報 missing（呼叫端可重送），未知 id 整批拒絕。 */
+  function parseTranslations(text, expectedIds) {
+    var obj = parsePlan(text);
+    if (!isPlainObject(obj) || !Array.isArray(obj.translations))
+      throw new Error('譯文回覆須為 {"translations":[...]}');
+    var want = {}; (expectedIds || []).forEach(function (id) { want[id] = true; });
+    var out = {}, seen = {};
+    obj.translations.forEach(function (t) {
+      if (!isPlainObject(t) || typeof t.id !== 'string' || !want[t.id])
+        throw new Error('譯文含未知段落 id：' + JSON.stringify(t && t.id));
+      if (seen[t.id]) throw new Error('譯文段落重複：' + t.id);
+      seen[t.id] = true;
+      if (typeof t.text !== 'string' || !t.text.trim() || t.text.length > 8000)
+        throw new Error('段落 ' + t.id + ' 譯文為空或過長');
+      out[t.id] = t.text.trim();
+    });
+    var missing = (expectedIds || []).filter(function (id) { return !seen[id]; });
+    return { translations: out, missing: missing };
+  }
+  /* 譯文塞回原區塊的字級估算：中文字寬≈字級、半形≈0.55 字級。
+     依區塊寬高估行數，必要時縮字級（下限 6），避免譯文溢出蓋到下文。 */
+  function estimateWidth(text, size) {
+    var w = 0;
+    String(text || '').split('').forEach(function (ch) {
+      w += /[\u3400-\u9fff\uff00-\uffef]/.test(ch) ? size : size * 0.55;
+    });
+    return w;
+  }
+  function fitFontSize(origSize, translated, width, height, lineHeight) {
+    var size = Math.max(6, origSize || 12);
+    var lh = lineHeight || 1.3;
+    var w = Math.max(20, width || 200), h = Math.max(size, height || size * lh);
+    while (size > 6) {
+      var lines = Math.max(1, Math.ceil(estimateWidth(translated, size) / w));
+      if (lines * size * lh <= h + size * 0.35) break;
+      size = Math.round((size - 0.5) * 10) / 10;
+    }
+    return size;
+  }
   var api = { ACTIONS: ACTIONS, MAX_ACTIONS: MAX_ACTIONS,
     validatePlan: validatePlan, parsePlan: parsePlan,
     describeAction: describeAction, buildMessages: buildMessages,
-    repairMessages: repairMessages, schemaText: schemaText };
+    repairMessages: repairMessages, schemaText: schemaText,
+    isTranslatable: isTranslatable, chunkSegments: chunkSegments,
+    buildTranslateMessages: buildTranslateMessages,
+    parseTranslations: parseTranslations, fitFontSize: fitFontSize,
+    estimateWidth: estimateWidth };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.AgentCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);

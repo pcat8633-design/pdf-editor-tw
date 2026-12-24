@@ -1,0 +1,152 @@
+/* #55 第二期：AI Agent 翻譯取代原文（預覽勾選/原地取代/整批 undo/存檔真移除）。
+   執行：xvfb-run -a npx electron --no-sandbox test/ui-agent-translate-test.js */
+const { app, BrowserWindow, ipcMain } = require('electron');
+const fs = require('fs'); const path = require('path');
+const L = require('@cantoo/pdf-lib');
+const ROOT = path.join(__dirname, '..');
+app.commandLine.appendSwitch('no-sandbox'); app.disableHardwareAcceleration();
+const FIXTURE = path.join(ROOT, '.tmp', 'agent-translate-fixture.pdf');
+async function makeFixture() {
+  fs.mkdirSync(path.dirname(FIXTURE), { recursive: true });
+  const doc = await L.PDFDocument.create();
+  const font = await doc.embedFont(L.StandardFonts.Helvetica);
+  const p1 = doc.addPage([595, 842]);
+  p1.drawText('Safety Guidelines', { x: 60, y: 760, size: 20, font });
+  p1.drawText('Warning: read the safety guide before flight.', { x: 60, y: 700, size: 13, font });
+  p1.drawText('12345', { x: 60, y: 660, size: 13, font });
+  const p2 = doc.addPage([595, 842]);
+  p2.drawText('Warranty terms apply to this product.', { x: 60, y: 700, size: 13, font });
+  fs.writeFileSync(FIXTURE, await doc.save());
+}
+let store = { prefs: { llmEngine: 'ollama', llmOllamaModel: 'test-model' } };
+let llmCalls = [];
+const DICT = [
+  [/Safety Guidelines/, '安全指南'],
+  [/Warning/, '警告：飛行前請閱讀安全指南。'],
+  [/Warranty/, '本產品適用保固條款。']
+];
+ipcMain.handle('read-file-path', async (_e, p) => fs.existsSync(p)
+  ? { name: 'manual.pdf', path: p, bytes: new Uint8Array(fs.readFileSync(p)) } : null);
+ipcMain.handle('store-get', async () => store);
+ipcMain.handle('store-set', async (_e, d) => { store = Object.assign({}, store, d); return store; });
+ipcMain.handle('read-font', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/NotoSansTC-Regular.otf'))));
+ipcMain.handle('read-icc', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/sRGB.icc'))));
+ipcMain.handle('clipboard-write-text', async () => true);
+ipcMain.handle('clipboard-write-image', async () => true);
+ipcMain.handle('pending-open', async () => null);
+ipcMain.handle('app-version', async () => 'test');
+ipcMain.handle('save-file', async (_e, b, n) => '/tmp/' + n);
+ipcMain.handle('save-pdf', async (_e, b, n) => '/tmp/' + n);
+ipcMain.handle('rust-engine', async () => null);
+ipcMain.handle('ocr-start', async () => true);
+ipcMain.handle('ocr-cancel', async () => true);
+ipcMain.handle('ocr-recognize', async () => ({ text: '', words: [] }));
+ipcMain.handle('llm-chat', async (_e, req) => {
+  llmCalls.push(req);
+  const user = req.messages[req.messages.length - 1].content;
+  const translations = [];
+  for (const m of user.matchAll(/\[(p\d+b\d+)\]\n([^\n]+)/g)) {
+    const hit = DICT.find(([re]) => re.test(m[2]));
+    translations.push({ id: m[1], text: hit ? hit[1] : '譯文：' + m[2] });
+  }
+  return { text: JSON.stringify({ translations }), backend: 'js' };
+});
+ipcMain.handle('llm-test', async () => ({ ok: true, reply: '正常', backend: 'js' }));
+ipcMain.handle('model-status', async () => ({ dir: '/tmp', inference: { running: false },
+  llamaServer: { found: false }, ollama: { running: false, models: [] }, llamaRuntime: {} }));
+ipcMain.handle('model-list', async () => ({ dir: '/tmp', recommended: [], models: [] }));
+for (const ch of ['open-pdf','open-files','open-external','encrypt-pdf','sign-pdf',
+  'clipboard-read','office-to-pdf','scanner-list','scanner-scan','verify-signatures',
+  'tsa-request','open-app-folder','watch-folder-start','watch-folder-stop',
+  'check-update','print-pdf','open-image','choose-folder','save-to-folder',
+  'save-overwrite','url-to-pdf','html-to-pdf','email-document','web-search'])
+  ipcMain.handle(ch, async () => null);
+const results = [];
+const check = (n, ok, d) => { results.push(ok); console.log((ok?'PASS ':'FAIL ')+n+(d?' — '+d:'')); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+app.whenReady().then(async () => {
+  await makeFixture();
+  const win = new BrowserWindow({ width: 1500, height: 950, show: true,
+    webPreferences: { preload: path.join(ROOT, 'src/preload.js'),
+      contextIsolation: true, nodeIntegration: false } });
+  const errs = [];
+  win.webContents.on('console-message', (_e, lv, m) => { if (lv >= 3) errs.push(m); });
+  await win.loadFile(path.join(ROOT, 'src/renderer/index.html'));
+  const wc = win.webContents, ev = c => wc.executeJavaScript(c, true);
+  async function waitFor(c, t = 25000) { const t0 = Date.now();
+    while (Date.now() - t0 < t) { try { if (await ev(c)) return true; } catch(e){} await sleep(150); }
+    return false; }
+  try {
+    check('載入', await waitFor('!!window.AppBridge && !!window.AgentUI'));
+    await ev(`(async()=>{const f=await window.api.readFilePath(${JSON.stringify(FIXTURE)});
+      await window.AppBridge.openDocument(f.name,f.bytes,f.path,false);})()`);
+    check('文件開啟', await waitFor('window.AppBridge.pages.length===2'));
+    await sleep(500);
+    // 整份文件範圍產生預覽
+    await ev(`window.AppBridge.actions.aiAgent();
+      document.querySelector('#ai-tr-scope').value='doc';
+      document.querySelector('#ai-tr-plan').click()`);
+    check('預覽段落（數字段略過）', await waitFor(
+      `document.querySelectorAll('.ai-tr-pick').length===3`),
+      await ev(`document.querySelector('#ai-tr-status').textContent`));
+    check('預覽含原文與譯文', await ev(
+      `document.querySelector('#ai-tr-preview').textContent.includes('Safety Guidelines') &&
+       [...document.querySelectorAll('.ai-tr-text')].some(t=>t.value==='安全指南')`));
+    check('模型收到台灣用語指示', llmCalls.length > 0 &&
+      llmCalls[0].messages[0].content.includes('台灣'));
+    // 取消勾選保固段、修改一段譯文後套用
+    await ev(`[...document.querySelectorAll('.ai-tr-pick')].forEach((c,i)=>{
+        const ta=document.querySelector('.ai-tr-text[data-i="'+i+'"]');
+        if (ta.value.includes('保固')) c.checked=false;
+        if (ta.value==='安全指南') ta.value='安全須知';
+      });
+      document.querySelector('#ai-tr-run').click()`);
+    check('套用完成', await waitFor(
+      `document.querySelector('#ai-tr-status').textContent.includes('已取代 2 段')`),
+      await ev(`document.querySelector('#ai-tr-status').textContent`));
+    check('譯文 textblock 原地寫入', await ev(
+      `window.AppBridge.pages[0].anns.some(a=>a.type==='textblock'&&a.text==='安全須知'&&a.translatedByAgent&&a.eraseRect)`));
+    check('未勾選段未取代', await ev(
+      `!window.AppBridge.pages[1].anns.some(a=>a.type==='textblock')`));
+    // 存檔真移除：輸出 PDF 不含舊英文明文、且可重開
+    // 一次 undo 整批復原
+    await ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true}))`);
+    await sleep(400);
+    check('一次 undo 整批復原', await ev(
+      `!window.AppBridge.pages[0].anns.some(a=>a.type==='textblock'&&a.translatedByAgent)`));
+    await ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'y',ctrlKey:true,bubbles:true}))`);
+    await sleep(400);
+    check('redo 整批回來', await ev(
+      `window.AppBridge.pages[0].anns.some(a=>a.type==='textblock'&&a.translatedByAgent)`));
+    const outText = await ev(`(async()=>{
+      const bytes = await window.AppBridge.buildOutput();
+      await window.AppBridge.openDocument('輸出.pdf', bytes, null, false);
+      const t = await window.AppBridge.pageText(window.AppBridge.pages[0]);
+      return t.text;
+    })()`);
+    check('存檔重開含譯文、舊英文真移除',
+      outText.includes('安全須知') && !outText.includes('Safety Guidelines') &&
+      !outText.includes('Warning'),
+      JSON.stringify(outText.slice(0, 160)));
+    // 指令路由：打「翻譯取代」走第二期（目前頁）
+    await ev(`(async()=>{const f=await window.api.readFilePath(${JSON.stringify(FIXTURE)});
+      await window.AppBridge.openDocument(f.name,f.bytes,f.path,false);})()`);
+    await sleep(500);
+    await ev(`document.querySelector('#ai-agent-input').value='把這頁翻譯成繁體中文並取代原文';
+      document.querySelector('#ai-agent-plan').click()`);
+    check('指令路由到翻譯預覽', await waitFor(
+      `document.querySelectorAll('.ai-tr-pick').length===2`),
+      await ev(`document.querySelector('#ai-tr-status').textContent`));
+    await ev(`window.AppBridge.selectAllText().then(()=>{
+      document.querySelector('#ai-tr-scope').value='selection';
+      document.querySelector('#ai-tr-plan').click();
+    })`);
+    check('選取範圍翻譯預覽', await waitFor(
+      `document.querySelectorAll('.ai-tr-pick').length>=2`),
+      await ev(`document.querySelector('#ai-tr-status').textContent`));
+    check('console error 0', errs.length === 0, errs.join('; ').slice(0,200));
+  } catch (e) { check('例外', false, e.message); }
+  const fail = results.filter(r => !r).length;
+  console.log(fail ? `FAIL ${fail}/${results.length}` : `ALL PASS ${results.length}/${results.length}`);
+  app.exit(fail ? 1 : 0);
+});

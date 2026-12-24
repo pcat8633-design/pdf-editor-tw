@@ -1,4 +1,4 @@
-/* #55 AI Agent 操作 PDF（第一期）：下指令 → 模型產生 JSON 計畫 →
+/* #55 AI Agent 操作 PDF（第一期＋第二期翻譯取代）：下指令 → 模型產生 JSON 計畫 →
    白名單驗證（agent-core.js）→ 預覽逐項勾選 → 整批執行。
    整批只 pushHistory 一次（一次 Ctrl+Z 全復原）；任一項失敗 rollback。
    動作：唯讀查詢、搜尋、跳頁、便箋/文字註解、螢光標記、書籤。 */
@@ -26,7 +26,31 @@ if (host) {
     '<button id="ai-agent-run" disabled>執行勾選項目</button></div>' +
     '<div id="ai-agent-preview"></div>' +
     '<p class="hint" id="ai-agent-status"></p>' +
-    '<div id="ai-agent-log" style="white-space:pre-wrap"></div>';
+    '<div id="ai-agent-log" style="white-space:pre-wrap"></div>' +
+    '<hr><h3 style="margin:8px 0">翻譯取代原文（第二期）</h3>' +
+    '<p class="hint">把英文 PDF 逐段翻成繁體中文（台灣用語）並原地取代：' +
+    '先產生譯文預覽，逐段勾選（譯文可直接修改）後才套用；' +
+    '套用整批可用一次 Ctrl+Z 復原，存檔時舊英文自檔案底層真移除。' +
+    '掃描件無文字層無法定位取代，請先 OCR。也可以在上方指令打「把整份文件翻譯成繁體中文並取代原文」。</p>' +
+    '<div class="row" style="flex-wrap:wrap;gap:6px;align-items:center">' +
+    '<label>範圍 <select id="ai-tr-scope">' +
+    '<option value="selection">選取文字</option>' +
+    '<option value="page" selected>目前頁</option>' +
+    '<option value="range">頁面範圍</option>' +
+    '<option value="doc">整份文件</option></select></label>' +
+    '<input id="ai-tr-range" type="text" placeholder="如 1-3,5" style="width:90px" hidden>' +
+    '<label>譯成 <select id="ai-tr-lang">' +
+    '<option selected>繁體中文（台灣用語）</option>' +
+    '<option>簡體中文</option><option>English</option><option>日本語</option>' +
+    '</select></label></div>' +
+    '<div class="row" style="flex-wrap:wrap;gap:6px">' +
+    '<button id="ai-tr-plan">產生翻譯預覽</button>' +
+    '<button id="ai-tr-cancel" disabled>取消</button>' +
+    '<button id="ai-tr-run" disabled>執行勾選取代</button></div>' +
+    '<div id="ai-tr-progress" hidden><div style="height:8px;background:#ddd;border-radius:4px">' +
+    '<div id="ai-tr-bar" style="height:8px;width:0;background:#1976d2;border-radius:4px"></div></div></div>' +
+    '<p class="hint" id="ai-tr-status"></p>' +
+    '<div id="ai-tr-preview"></div>';
   host.appendChild(box);
 }
 function setStatus(m) { const el = $('#ai-agent-status'); if (el) el.textContent = m || ''; }
@@ -56,6 +80,14 @@ async function makePlan() {
   if (busy || !B.needDoc()) return;
   const instruction = $('#ai-agent-input').value.trim();
   if (!instruction) { setStatus('先輸入指令'); return; }
+  if (/翻譯|翻成|譯成/.test(instruction) &&
+      /(取代|改成|換成|繁體|繁中|中文|原地)/.test(instruction)) {
+    const scopeEl = $('#ai-tr-scope');
+    if (scopeEl) scopeEl.value = /整份|全部|全文件/.test(instruction) ? 'doc'
+      : /選取/.test(instruction) ? 'selection' : 'page';
+    setStatus('改走「翻譯取代原文」：產生譯文預覽中…');
+    return makeTranslatePreview();
+  }
   busy = true; plan = null; renderPreview();
   try {
     setStatus('讀取文件內容並產生動作清單中…');
@@ -209,9 +241,220 @@ async function runPlan() {
     setStatus('執行失敗，已回復到執行前狀態：' + e.message);
   } finally { busy = false; }
 }
+
+/* ---- 第二期：翻譯取代原文 ---- */
+let trItems = null; // [{id,page,x,y,w,h,fontSize,lineHeight,orig,translated}]
+let trCancel = false;
+function trStatus(m) { const el = $('#ai-tr-status'); if (el) el.textContent = m || ''; }
+function trProgress(done, total) {
+  const wrap = $('#ai-tr-progress'), bar = $('#ai-tr-bar');
+  if (!wrap || !bar) return;
+  wrap.hidden = !total;
+  bar.style.width = total ? Math.round(done / total * 100) + '%' : '0';
+}
+function parseRangeInput(v, pageCount) {
+  const out = [];
+  String(v || '').split(',').forEach(part => {
+    const m = part.trim().match(/^(\d+)\s*-\s*(\d*)$/);
+    if (m) {
+      const a = Number(m[1]), b = m[2] ? Number(m[2]) : pageCount;
+      for (let i = a; i <= Math.min(b, pageCount); i++) if (i >= 1) out.push(i - 1);
+    } else if (/^\d+$/.test(part.trim())) {
+      const i = Number(part.trim());
+      if (i >= 1 && i <= pageCount) out.push(i - 1);
+    }
+  });
+  return [...new Set(out)].sort((a, b) => a - b);
+}
+async function collectSegments(scope) {
+  let pageIdxs;
+  if (scope === 'doc') pageIdxs = B.pages.map((_, i) => i);
+  else if (scope === 'range') {
+    pageIdxs = parseRangeInput($('#ai-tr-range').value, B.pages.length);
+    if (!pageIdxs.length) throw new Error('頁面範圍格式錯誤，請填如 1-3,5');
+  } else if (scope === 'selection') {
+    if (!B.selection || !B.selection.text)
+      throw new Error('請先在頁面上拖曳選取要翻譯的文字');
+    pageIdxs = [B.selection.page];
+  } else pageIdxs = [B.current];
+  const segs = [];
+  let noTextPages = 0;
+  for (const pi of pageIdxs) {
+    const pg = B.pages[pi];
+    if (!pg || pg.blank || pg.imageDataUrl) { noTextPages++; continue; }
+    const { items } = await B.pageText(pg);
+    if (!items.length) { noTextPages++; continue; }
+    let blocks = window.Core3.groupTextBlocks(items);
+    if (scope === 'selection') {
+      const rects = B.selection.rects || [];
+      const hit = blocks.filter(b => rects.some(r =>
+        b.x < r.x + r.w && b.x + b.w > r.x && b.y < r.y + r.h && b.y + b.h > r.y));
+      if (hit.length) blocks = hit;
+      else if (rects.length) {
+        const x = Math.min(...rects.map(r => r.x)), y = Math.min(...rects.map(r => r.y));
+        blocks = [{ x, y, w: Math.max(...rects.map(r => r.x + r.w)) - x,
+          h: Math.max(...rects.map(r => r.y + r.h)) - y,
+          fontSize: Math.max(9, rects[0].h * 0.8), lineHeight: 1.3,
+          text: B.selection.text }];
+      }
+    }
+    blocks.forEach((b, bi) => {
+      const text = String(b.text || '').replace(/\s*\n\s*/g, ' ').trim();
+      if (!Core.isTranslatable(text)) return;
+      segs.push({ id: 'p' + (pi + 1) + 'b' + bi, page: pi,
+        x: b.x, y: b.y, w: b.w, h: b.h,
+        fontSize: b.fontSize || 12, lineHeight: b.lineHeight || 1.3,
+        text, orig: text });
+    });
+  }
+  return { segs, noTextPages, pageCount: pageIdxs.length };
+}
+function renderTrPreview() {
+  const el = $('#ai-tr-preview'), run = $('#ai-tr-run');
+  if (!el) return;
+  if (!trItems || !trItems.length) {
+    el.innerHTML = ''; if (run) run.disabled = true; return;
+  }
+  let html = '<div class="row" style="gap:6px">' +
+    '<button id="ai-tr-all">全選</button><button id="ai-tr-none">全不選</button>' +
+    '<span class="hint">共 ' + trItems.length + ' 段，譯文可直接修改</span></div>';
+  let lastPage = -1;
+  trItems.forEach((it, i) => {
+    if (it.page !== lastPage) {
+      lastPage = it.page;
+      html += '<h4 style="margin:8px 0 4px">第 ' + (it.page + 1) + ' 頁</h4>';
+    }
+    html += '<label class="row" style="gap:6px;align-items:flex-start">' +
+      '<input type="checkbox" class="ai-tr-pick" data-i="' + i + '" checked>' +
+      '<span style="flex:1"><span class="hint">' + esc(it.orig) + '</span><br>' +
+      '<textarea class="ai-tr-text" data-i="' + i + '" rows="2" style="width:100%">' +
+      esc(it.translated) + '</textarea></span></label>';
+  });
+  el.innerHTML = html;
+  const setAll = (v) => document.querySelectorAll('.ai-tr-pick')
+    .forEach(c => { c.checked = v; });
+  $('#ai-tr-all').addEventListener('click', () => setAll(true));
+  $('#ai-tr-none').addEventListener('click', () => setAll(false));
+  if (run) run.disabled = false;
+}
+async function makeTranslatePreview() {
+  if (busy || !B.needDoc()) return;
+  busy = true; trCancel = false; trItems = null; renderTrPreview();
+  const cancelBtn = $('#ai-tr-cancel');
+  if (cancelBtn) cancelBtn.disabled = false;
+  try {
+    const scope = $('#ai-tr-scope').value;
+    const lang = $('#ai-tr-lang').value;
+    trStatus('收集原文段落中…');
+    const { segs, noTextPages } = await collectSegments(scope);
+    if (!segs.length)
+      throw new Error(noTextPages
+        ? '範圍內沒有可翻譯的文字層（掃描件請先 OCR，或已是中文）'
+        : '範圍內沒有需要翻譯的段落（可能已是中文）');
+    const chunks = Core.chunkSegments(segs, 3000, 20);
+    const done = [];
+    let finished = 0;
+    trProgress(0, segs.length);
+    for (const chunk of chunks) {
+      if (trCancel) break;
+      trStatus('翻譯中… ' + finished + ' / ' + segs.length + ' 段（可按取消）');
+      let pending = chunk, got = {};
+      for (let attempt = 0; attempt < 3 && pending.length; attempt++) {
+        if (trCancel) break;
+        const messages = Core.buildTranslateMessages(pending, lang);
+        const reply = await llmReply(messages);
+        try {
+          const r = Core.parseTranslations(reply, pending.map(s => s.id));
+          Object.assign(got, r.translations);
+          pending = pending.filter(s => r.missing.includes(s.id));
+          if (pending.length)
+            trStatus('模型漏了 ' + pending.length + ' 段，自動重送…');
+        } catch (e) {
+          if (attempt === 2) throw e;
+          trStatus('譯文格式不正確，自動要求模型重送…');
+        }
+      }
+      if (pending.length && !trCancel)
+        throw new Error('有 ' + pending.length + ' 段模型一直漏譯，請縮小範圍再試');
+      chunk.forEach(seg => {
+        if (got[seg.id]) done.push({ ...seg, translated: got[seg.id] });
+      });
+      finished += chunk.length;
+      trProgress(Math.min(finished, segs.length), segs.length);
+    }
+    trItems = done;
+    renderTrPreview();
+    trStatus(trCancel
+      ? '已取消翻譯；已完成 ' + done.length + ' 段可預覽套用，其餘未處理。'
+      : '翻譯完成共 ' + done.length + ' 段' +
+        (noTextPages ? '（' + noTextPages + ' 頁無文字層略過）' : '') +
+        '。逐段勾選、需要可改譯文，再按「執行勾選取代」。');
+  } catch (e) {
+    trStatus('翻譯失敗：' + e.message);
+  } finally {
+    busy = false; trProgress(0, 0);
+    if (cancelBtn) cancelBtn.disabled = true;
+  }
+}
+function overlaps(a, b) {
+  const ix = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const iy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return ix > 0 && iy > 0 && ix * iy > 0.5 * Math.min(a.w * a.h, b.w * b.h);
+}
+async function runTranslateReplace() {
+  if (busy || !trItems || !B.needDoc()) return;
+  const picks = [...document.querySelectorAll('.ai-tr-pick')]
+    .filter(c => c.checked).map(c => {
+      const i = Number(c.dataset.i);
+      const ta = document.querySelector('.ai-tr-text[data-i="' + i + '"]');
+      return { ...trItems[i], translated: ta ? ta.value.trim() : trItems[i].translated };
+    });
+  if (!picks.length) { trStatus('沒有勾選任何段落'); return; }
+  if (picks.some(p => !p.translated)) { trStatus('有勾選段落的譯文是空的，請填寫或取消勾選'); return; }
+  busy = true;
+  const before = B.snapshotState();
+  B.pushHistory(); // 整批一次 undo
+  try {
+    const byPage = {};
+    picks.forEach(p => { (byPage[p.page] = byPage[p.page] || []).push(p); });
+    Object.keys(byPage).forEach(pi => {
+      const pg = B.pages[Number(pi)];
+      // 同位置舊的編輯區塊先移除，避免新舊譯文疊在一起
+      pg.anns = (pg.anns || []).filter(a =>
+        !(a.type === 'textblock' && byPage[pi].some(p => overlaps(a, p))));
+    });
+    picks.forEach(p => {
+      B.addAnnNoHistory({ type: 'textblock',
+        x: p.x, y: p.y, w: p.w, h: p.h, text: p.translated,
+        size: Core.fitFontSize(p.fontSize, p.translated, p.w, p.h, p.lineHeight),
+        color: '#000000', align: 'left', lineHeight: p.lineHeight || 1.3,
+        fontFamily: 'sans', cover: true,
+        eraseRect: { x: p.x - 2, y: p.y - 2, w: p.w + 4, h: p.h + 4 },
+        origText: p.orig, translatedByAgent: true }, p.page);
+    });
+    B.drawOverlay(); B.buildAnnotList();
+    trStatus('已取代 ' + picks.length + ' 段。存檔時舊英文真移除；' +
+      '不滿意按一次 Ctrl+Z 整批復原。');
+    log('✓ 翻譯取代 ' + picks.length + ' 段（第 ' +
+      [...new Set(picks.map(p => p.page + 1))].join('、') + ' 頁）');
+    trItems = null; renderTrPreview();
+  } catch (e) {
+    B.restoreState(before);
+    trStatus('取代失敗，已整批回復：' + e.message);
+  } finally { busy = false; }
+}
+
 if (host) {
   $('#ai-agent-plan').addEventListener('click', makePlan);
   $('#ai-agent-run').addEventListener('click', runPlan);
+  $('#ai-tr-scope').addEventListener('change', (e) => {
+    $('#ai-tr-range').hidden = e.target.value !== 'range';
+  });
+  $('#ai-tr-plan').addEventListener('click', makeTranslatePreview);
+  $('#ai-tr-run').addEventListener('click', runTranslateReplace);
+  $('#ai-tr-cancel').addEventListener('click', () => {
+    trCancel = true; trStatus('取消中…目前這批翻完就停。');
+  });
 }
 Object.assign(B.actions, {
   aiAgent: () => {
@@ -220,5 +463,7 @@ Object.assign(B.actions, {
     if (input) { input.scrollIntoView(); input.focus(); }
   }
 });
-window.AgentUI = { makePlan, runPlan, execAction,
+window.AgentUI = { makePlan, runPlan, execAction, makeTranslatePreview,
+  runTranslateReplace, collectSegments, parseRangeInput,
+  get trItems() { return trItems; },
   get plan() { return plan; }, setPlan: (p) => { plan = p; renderPreview(); } };
