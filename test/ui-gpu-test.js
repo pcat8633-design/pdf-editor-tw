@@ -1,0 +1,70 @@
+/* AI 執行裝置 UI：GPU 清單偵測顯示、多 GPU 選擇保存、無 GPU 提示。
+   執行：xvfb-run -a npx electron --no-sandbox test/ui-gpu-test.js */
+const { app, BrowserWindow, ipcMain } = require('electron');
+const fs = require('fs'); const path = require('path');
+const ROOT = path.join(__dirname, '..');
+app.commandLine.appendSwitch('no-sandbox'); app.disableHardwareAcceleration();
+let store = { prefs: {} };
+let gpus = [
+  { index: 0, name: 'NVIDIA GeForce RTX 4060', vramBytes: 8589934592, device: 'Vulkan0' },
+  { index: 1, name: 'Intel(R) UHD Graphics', vramBytes: 1073741824, device: 'Vulkan1' }
+];
+ipcMain.handle('store-get', async () => store);
+ipcMain.handle('store-set', async (_e, d) => { store = Object.assign({}, store, d); return store; });
+ipcMain.handle('read-font', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/NotoSansTC-Regular.otf'))));
+ipcMain.handle('read-icc', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/sRGB.icc'))));
+for (const ch of ['open-pdf','open-files','open-external','save-pdf','save-file','choose-folder',
+  'encrypt-pdf','sign-pdf','office-to-pdf','scanner-list','scanner-scan','verify-signatures',
+  'tsa-request','pending-open','app-version','read-file-path','open-image','save-overwrite',
+  'save-to-folder','email-document','url-to-pdf','html-to-pdf','ocr-start','ocr-recognize',
+  'ocr-cancel','check-update','open-app-folder','watch-folder-start','watch-folder-stop',
+  'rust-engine','llm-chat','llm-test','model-cancel','model-start','model-stop',
+  'model-runtime-install','list-printers','print-html','print-pdf','clipboard-read',
+  'clipboard-write-text','clipboard-write-image'])
+  ipcMain.handle(ch, async () => null);
+ipcMain.handle('model-list', async () => ({ dir: '/tmp/models', models: [], recommended: [] }));
+ipcMain.handle('model-status', async () => ({ dir: '/tmp/models',
+  inference: { running: false }, llamaServer: { found: true, path: 'llama-server.exe' },
+  ollama: { running: false, models: [] },
+  llamaRuntime: { version: 'b13642', installed: true, bundledHasGpu: false,
+    vulkan: { installed: false } },
+  gpus }));
+let pass = 0, fail = 0;
+const ok = (c, n) => { if (c) { pass++; console.log('  ok', n); } else { fail++; console.log('  FAIL', n); } };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+app.whenReady().then(async () => {
+  const win = new BrowserWindow({ width: 1500, height: 950, show: true,
+    webPreferences: { preload: path.join(ROOT, 'src/preload.js'), contextIsolation: true } });
+  const errors = [];
+  win.webContents.on('console-message', (_e, lv, m) => { if (lv >= 3) errors.push(m); });
+  await win.loadFile(path.join(ROOT, 'src/renderer/index.html'));
+  await sleep(1500);
+  const js = s => win.webContents.executeJavaScript(s);
+  await js(`window.ModelManagerUI.openPanel();0`);
+  await sleep(1200);
+  const opts = await js(`[...document.querySelectorAll('#mm-gpu-select option')].map(o=>o.textContent)`);
+  ok(opts.length === 2 && opts[0].includes('RTX 4060') && opts[1].includes('Intel'),
+    'GPU 清單顯示兩顆：' + JSON.stringify(opts));
+  const hint = await js(`document.getElementById('mm-gpu-hint').textContent`);
+  ok(hint.includes('偵測到 2 顆 GPU') && hint.includes('CPU 版'),
+    '提示預設 GPU + 需下載 Vulkan 版：' + hint.slice(0, 80));
+  ok(await js(`document.getElementById('mm-device-mode').value`) === 'auto',
+    '預設自動（有 GPU 用 GPU）');
+  await js(`(()=>{const s=document.getElementById('mm-gpu-select'); s.value='1';
+    s.dispatchEvent(new Event('change',{bubbles:true}));
+    const m=document.getElementById('mm-device-mode'); m.value='gpu';
+    m.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await sleep(500);
+  ok(store.prefs.aiGpuIndex === 1 && store.prefs.aiDeviceMode === 'gpu',
+    '選擇第二顆 GPU 已保存：' + JSON.stringify(store.prefs));
+  // 無 GPU
+  gpus = [];
+  await js(`document.getElementById('mm-refresh').click()`);
+  await sleep(1000);
+  const hint2 = await js(`document.getElementById('mm-gpu-hint').textContent`);
+  ok(hint2.includes('未偵測到 GPU') && hint2.includes('CPU'),
+    '無 GPU 明確提示用 CPU：' + hint2.slice(0, 60));
+  ok(errors.length === 0, 'console error 0' + (errors.length ? '：' + errors[0] : ''));
+  console.log(`\nui-gpu: ${pass} passed, ${fail} failed`);
+  app.exit(fail ? 1 : 0);
+});

@@ -42,6 +42,39 @@ let currentRepo = null; /* {id, license, gated, files} */
 let activeId = null;    /* 進行中的下載/pull id（取消用） */
 let busy = false;
 let runningInf = null; /* {kind,model,port} 啟停狀態機 */
+let detectedGpus = [];
+function deviceLabel() {
+  const mode = prefs().aiDeviceMode || 'auto';
+  if (mode === 'cpu') return 'CPU';
+  if (!detectedGpus.length) return 'CPU（未偵測到 GPU）';
+  const idx = Math.min(prefs().aiGpuIndex || 0, detectedGpus.length - 1);
+  return 'GPU：' + detectedGpus[idx].name;
+}
+function renderGpus(status) {
+  detectedGpus = (status && status.gpus) || [];
+  const sel = panel && $('#mm-gpu-select', panel);
+  const hint = panel && $('#mm-gpu-hint', panel);
+  if (!sel) return;
+  sel.innerHTML = detectedGpus.length
+    ? detectedGpus.map((g, i) => '<option value="' + i + '">' + esc(g.name) +
+        (g.vramBytes ? '（VRAM 約 ' + fmtBytes(g.vramBytes) + '）' : '') + '</option>').join('')
+    : '<option value="0">（未偵測到 GPU）</option>';
+  sel.value = String(Math.min(prefs().aiGpuIndex || 0,
+    Math.max(0, detectedGpus.length - 1)));
+  sel.disabled = !detectedGpus.length;
+  const rt = (status && status.llamaRuntime) || {};
+  const hasGpuRuntime = !!(rt.bundledHasGpu || (rt.vulkan && rt.vulkan.installed));
+  if (hint) hint.textContent = detectedGpus.length
+    ? '偵測到 ' + detectedGpus.length + ' 顆 GPU，預設自動用 GPU（' +
+      deviceLabel() + '）。' + (hasGpuRuntime
+        ? 'GPU 版 llama-server 已就緒。'
+        : '內建 llama-server 是 CPU 版；按啟動時會先下載 GPU 版（Vulkan，約 30 MB），或先按下方按鈕下載。')
+    : '未偵測到 GPU，將用 CPU 執行（較慢）。若有顯卡，請確認驅動已安裝後按「重新整理狀態」。';
+  const vb = panel && $('#mm-runtime-vulkan', panel);
+  if (vb) vb.textContent = hasGpuRuntime
+    ? 'GPU 版 llama-server 已下載（Vulkan）'
+    : '下載 GPU 版 llama-server（Vulkan，約 30 MB）';
+}
 
 function injectPaneStatus() {
   const body = $('#ai-pane-body');
@@ -105,6 +138,20 @@ function buildPanel() {
     '<div id="mm-status" class="mm-box">尚未查詢…</div>' +
     '<div class="row"><button id="mm-refresh">重新整理狀態</button>' +
     '<button id="mm-stop" disabled>停止推論</button></div>' +
+
+    '<h4>AI 執行裝置（CPU / GPU）</h4>' +
+    '<div class="row"><label>執行裝置</label>' +
+    '<select id="mm-device-mode">' +
+    '<option value="auto">自動（有 GPU 用 GPU）</option>' +
+    '<option value="gpu">GPU</option>' +
+    '<option value="cpu">CPU</option></select>' +
+    '<label>GPU</label><select id="mm-gpu-select"></select>' +
+    '<label>GPU layers</label>' +
+    '<input id="mm-gpu-layers" type="number" min="0" max="999" style="width:80px" ' +
+    'title="999=全部層放 GPU（最快）；VRAM 不足時調小"></div>' +
+    '<p class="hint" id="mm-gpu-hint">偵測 GPU 中…</p>' +
+    '<div class="row"><button id="mm-runtime-vulkan">' +
+    '下載 GPU 版 llama-server（Vulkan，約 30 MB）</button></div>' +
 
     '<h4>已下載模型（啟動/停止）</h4>' +
     '<div id="mm-local" class="mm-box">載入中…</div>' +
@@ -179,6 +226,17 @@ function buildPanel() {
     }
   });
   $('#mm-ollama-start', back).addEventListener('click', startOllama);
+  $('#mm-runtime-vulkan', back).addEventListener('click', () => installRuntime(true, 'vulkan'));
+  const saveDevice = async () => {
+    prefs().aiDeviceMode = $('#mm-device-mode', back).value;
+    prefs().aiGpuIndex = parseInt($('#mm-gpu-select', back).value, 10) || 0;
+    const layers = parseInt($('#mm-gpu-layers', back).value, 10);
+    prefs().aiGpuLayers = (layers >= 0 && layers <= 999) ? layers : 999;
+    await savePrefs();
+    msg('執行裝置已設定（下次啟動模型生效）：' + deviceLabel());
+  };
+  ['#mm-device-mode', '#mm-gpu-select', '#mm-gpu-layers'].forEach(sel =>
+    $(sel, back).addEventListener('change', saveDevice));
   $('#mm-runtime-install', back).addEventListener('click', () => installRuntime(true));
   $('#mm-dir-change', back).addEventListener('click', async () => {
     const dir = await window.api.chooseFolder('選擇模型資料夾');
@@ -243,6 +301,9 @@ async function openPanel() {
   $('#mm-server-path', panel).value = p.llamaServerPath || '';
   $('#mm-port', panel).value = p.llamaPort || 8080;
   $('#mm-ollama-model', panel).value = p.llmOllamaModel || 'qwen2.5:7b';
+  $('#mm-device-mode', panel).value = p.aiDeviceMode || 'auto';
+  $('#mm-gpu-layers', panel).value =
+    (p.aiGpuLayers === undefined ? 999 : p.aiGpuLayers);
   await refreshAll();
 }
 
@@ -259,6 +320,7 @@ async function refreshStatus() {
       dir: prefs().modelDir || ''
     });
     effectiveDir = s.dir || effectiveDir;
+    renderGpus(s);
     renderDir();
     const inf = s.inference || {};
     runningInf = inf.running ? inf : null;
@@ -269,7 +331,9 @@ async function refreshStatus() {
     if (inf.running) {
       html += '<div><b>推論執行中</b>：' +
         (inf.kind === 'llama'
-          ? 'llama-server（' + esc(inf.model) + '，http://localhost:' + inf.port + '/v1）'
+          ? 'llama-server（' + esc(inf.model) + '，' +
+            esc(inf.deviceNote || (inf.device === 'gpu' ? 'GPU 執行' : 'CPU 執行')) +
+            '，http://localhost:' + inf.port + '/v1）'
           : 'Ollama（' + esc(inf.model) + '，' + esc(inf.baseUrl) + '）') +
         '。總結/翻譯已切到此本機端點。</div>';
     } else {
@@ -689,7 +753,7 @@ async function applyLlmPrefs(result, label) {
 
 /* v11.1：一鍵下載 llama-server（官方固定版、驗 SHA-256、自動填路徑）。
    confirmFirst=true 時先跳確認框說明來源/大小/授權。成功回傳路徑，失敗回 null。 */
-async function installRuntime(confirmFirst) {
+async function installRuntime(confirmFirst, variant) {
   if (busy) { msg('已有下載/啟動進行中，請等它完成或先取消。'); return null; }
   if (!window.api.modelRuntimeInstall) {
     msg('此版本後端不支援一鍵下載 llama-server，請更新程式，或手動指定路徑 / 改用 Ollama。');
@@ -698,19 +762,22 @@ async function installRuntime(confirmFirst) {
   if (confirmFirst) {
     const ok = await B.showModal('下載 llama-server',
       '<p>將從 <b>llama.cpp 官方 GitHub Releases</b>（ggml-org/llama.cpp，MIT 授權）' +
-      '下載固定版本 Windows CPU x64 包，約 27 MB，下載後自動驗證 SHA-256 並設定路徑。</p>' +
+      '下載固定版本 Windows ' + (variant === 'vulkan' ? 'Vulkan GPU' : 'CPU') +
+      ' x64 包，約 ' + (variant === 'vulkan' ? '30' : '27') +
+      ' MB，下載後自動驗證 SHA-256 並設定路徑。</p>' +
       '<p class="hint">只需要下載一次；之後按模型的「啟動（llama-server）」就能用。' +
       '也可以取消，改用 Ollama 或手動指定路徑。</p>', '開始下載');
     if (!ok) return null;
   }
   busy = true;
   activeId = 'runtime-' + Date.now();
-  showProgress('準備下載 llama-server（官方 llama.cpp，約 27 MB）…', null);
+  showProgress('準備下載 llama-server（官方 llama.cpp ' +
+    (variant === 'vulkan' ? 'Vulkan GPU 版，約 30 MB' : 'CPU 版，約 27 MB') + '）…', null);
   try {
     const r = await window.api.modelRuntimeInstall({
-      id: activeId, dir: prefs().modelDir || ''
+      id: activeId, dir: prefs().modelDir || '', variant: variant || 'cpu'
     });
-    prefs().llamaServerPath = r.path;
+    if (variant !== 'vulkan') prefs().llamaServerPath = r.path;
     await savePrefs();
     const input = $('#mm-server-path', panel);
     if (input) input.value = r.path;
@@ -754,6 +821,18 @@ async function startLlama(model) {
       ollamaUrl: prefs().llmOllamaUrl || 'http://localhost:11434',
       dir: prefs().modelDir || ''
     });
+    renderGpus(s);
+    const wantGpu = (prefs().aiDeviceMode || 'auto') !== 'cpu' &&
+      detectedGpus.length > 0;
+    const rt = s.llamaRuntime || {};
+    if (wantGpu && !rt.bundledHasGpu && !(rt.vulkan && rt.vulkan.installed)) {
+      const installed = await installRuntime(true, 'vulkan');
+      if (!installed) {
+        msg('GPU 版 llama-server 未下載，未啟動（避免假裝 GPU 實際 CPU）。' +
+          '可改選 CPU 執行，或下載 GPU 版後再啟動。');
+        return;
+      }
+    }
     if (!(s.llamaServer && s.llamaServer.found)) {
       const installed = await installRuntime(true);
       if (!installed) {
@@ -769,9 +848,13 @@ async function startLlama(model) {
     const r = await window.api.modelStart({
       kind: 'llama', modelPath: model.path, dir: prefs().modelDir || '',
       serverPath: prefs().llamaServerPath || '',
-      port: prefs().llamaPort || 8080
+      port: prefs().llamaPort || 8080,
+      deviceMode: prefs().aiDeviceMode || 'auto',
+      gpuIndex: prefs().aiGpuIndex || 0,
+      gpuLayers: prefs().aiGpuLayers === undefined ? 999 : prefs().aiGpuLayers
     });
-    await applyLlmPrefs(r, 'llama-server 已啟動（' + model.name +
+    await applyLlmPrefs(r, 'llama-server 已啟動（' + model.name + '，' +
+      (r.deviceNote || (r.device === 'gpu' ? 'GPU 執行' : 'CPU 執行')) +
       '，http://localhost:' + (r.port || prefs().llamaPort || 8080) + '/v1）');
   } catch (e) {
     msg('啟動失敗：' + e.message);

@@ -41,6 +41,106 @@ pub const LLAMA_RUNTIME_SHA256: &str =
     "fc193cab4a3bc2b927936e15d541736d66e7b29946ce5e64304bf9ea42aaafb6";
 pub const LLAMA_RUNTIME_SIZE: u64 = 27_765_248;
 pub const LLAMA_RUNTIME_SOURCE: &str = "https://github.com/ggml-org/llama.cpp";
+/// GPU 版：官方 Vulkan x64 包（與 JS LLAMA_RUNTIME_VULKAN 同規格；
+/// 2026-12-24 實際下載核實大小/SHA-256）。
+pub const LLAMA_VULKAN_ASSET: &str = "llama-b13642-bin-win-vulkan-x64.zip";
+pub const LLAMA_VULKAN_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip";
+pub const LLAMA_VULKAN_SHA256: &str =
+    "bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8";
+pub const LLAMA_VULKAN_SIZE: u64 = 31_158_122;
+
+pub fn llama_runtime_dir_variant(model_dir: &Path, variant: &str) -> PathBuf {
+    model_dir.join("runtime").join(format!(
+        "llama.cpp-{}{}",
+        LLAMA_RUNTIME_VERSION,
+        if variant == "vulkan" { "-vulkan" } else { "" }
+    ))
+}
+pub fn llama_runtime_server_path_variant(model_dir: &Path, variant: &str) -> PathBuf {
+    llama_runtime_dir_variant(model_dir, variant).join("llama-server.exe")
+}
+/// server 目錄是否有 GPU backend DLL（Vulkan 或 CUDA）
+pub fn server_has_gpu_backend(server_path: &Path) -> bool {
+    let dir = match server_path.parent() { Some(d) => d, None => return false };
+    std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            n.starts_with("ggml-vulkan") || n.starts_with("ggml-cuda")
+        }))
+        .unwrap_or(false)
+}
+
+/// GPU 偵測（Windows PowerShell Win32_VideoController）；解析獨立供測試。
+pub fn parse_gpu_list(text: &str) -> Value {
+    let mut out: Vec<Value> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() { continue; }
+        let mut parts = t.split('|');
+        let name = parts.next().unwrap_or("").trim();
+        if name.is_empty() { continue; }
+        let lower = name.to_lowercase();
+        if lower.contains("microsoft basic") || lower.contains("remote display")
+            || lower.contains("virtual") { continue; }
+        let vram: u64 = parts.next().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let idx = out.len();
+        out.push(json!({
+            "index": idx, "name": name,
+            "vramBytes": if vram > 0 { json!(vram) } else { Value::Null },
+            "device": format!("Vulkan{}", idx)
+        }));
+    }
+    Value::Array(out)
+}
+pub fn detect_gpus() -> Value {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command",
+            "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + '|' + $_.AdapterRAM }"]);
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        if let Ok(out) = cmd.output() {
+            return parse_gpu_list(&String::from_utf8_lossy(&out.stdout));
+        }
+        json!([])
+    }
+    #[cfg(not(windows))]
+    { json!([]) }
+}
+/// opts deviceMode auto|cpu|gpu（預設 auto=有 GPU 用 GPU）、gpuIndex、gpuLayers
+/// 回 (device, gpu_index, gpu_layers, gpu_name, note)
+pub fn resolve_device(opts: &Value, gpus: &Value) -> (String, u64, u64, String, String) {
+    let mode = get_str(opts, "deviceMode");
+    let mode = if ["auto", "cpu", "gpu"].contains(&mode) { mode } else { "auto" };
+    let mut layers = opts.get("gpuLayers").and_then(|v| v.as_u64()).unwrap_or(999);
+    if layers > 999 { layers = 999; }
+    if mode == "cpu" {
+        return ("cpu".into(), 0, 0, String::new(), "CPU 執行".into());
+    }
+    let list = gpus.as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        let note = if mode == "gpu" {
+            "未偵測到 GPU，改用 CPU 執行"
+        } else { "未偵測到 GPU，用 CPU 執行" };
+        return ("cpu".into(), 0, 0, String::new(), note.into());
+    }
+    let mut idx = opts.get("gpuIndex").and_then(|v| v.as_u64()).unwrap_or(0);
+    if idx as usize >= list.len() { idx = 0; }
+    let name = list[idx as usize]["name"].as_str().unwrap_or("").to_string();
+    ("gpu".into(), idx, layers, name.clone(), format!("GPU 執行：{}", name))
+}
+/// 裝置參數（白名單化，避免任意參數注入）
+pub fn device_args(device: &str, gpu_index: u64, gpu_layers: u64) -> Vec<String> {
+    if device == "gpu" {
+        vec!["--device".into(), format!("Vulkan{}", gpu_index.min(15)),
+             "--n-gpu-layers".into(), gpu_layers.min(999).to_string()]
+    } else {
+        vec!["--n-gpu-layers".into(), "0".into()]
+    }
+}
 
 pub fn llama_runtime_dir(model_dir: &Path) -> PathBuf {
     model_dir
@@ -102,6 +202,15 @@ pub fn llama_runtime_info(model_dir: &str, bundled_dir: Option<&str>) -> Value {
             exists,
         )
     };
+    let (vulkan_path, vulkan_installed) = if model_dir.is_empty() {
+        (String::new(), false)
+    } else {
+        let vp = llama_runtime_server_path_variant(Path::new(model_dir), "vulkan");
+        let ok = vp.exists() && server_has_gpu_backend(&vp);
+        (vp.to_string_lossy().into_owned(), ok)
+    };
+    let bundled_has_gpu = bundled_path.as_ref()
+        .map(|p| server_has_gpu_backend(p)).unwrap_or(false);
     let bundled_str = bundled_path
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
@@ -117,7 +226,15 @@ pub fn llama_runtime_info(model_dir: &str, bundled_dir: Option<&str>) -> Value {
         "installed": bundled_path.is_some() || downloaded,
         "bundled": bundled_path.is_some(),
         "bundledPath": bundled_str,
-        "downloadedPath": downloaded_path
+        "downloadedPath": downloaded_path,
+        "bundledHasGpu": bundled_has_gpu,
+        "vulkan": {
+            "version": LLAMA_RUNTIME_VERSION, "variant": "vulkan",
+            "assetName": LLAMA_VULKAN_ASSET, "url": LLAMA_VULKAN_URL,
+            "sha256": LLAMA_VULKAN_SHA256, "sizeBytes": LLAMA_VULKAN_SIZE,
+            "license": "MIT", "source": LLAMA_RUNTIME_SOURCE,
+            "path": vulkan_path, "installed": vulkan_installed
+        }
     })
 }
 pub fn build_llama_args(model_path: &str, port: u64, extra: &[String]) -> Vec<String> {
@@ -1047,12 +1164,17 @@ pub fn extract_runtime_zip(zip_path: &Path, dest_dir: &Path) -> Result<Vec<Strin
     Ok(extracted)
 }
 
-fn runtime_notice_text() -> String {
+fn runtime_notice_text(variant: &str) -> String {
+    let (asset, url, sha, kind) = if variant == "vulkan" {
+        (LLAMA_VULKAN_ASSET, LLAMA_VULKAN_URL, LLAMA_VULKAN_SHA256, "Vulkan GPU")
+    } else {
+        (LLAMA_RUNTIME_ASSET, LLAMA_RUNTIME_URL, LLAMA_RUNTIME_SHA256, "CPU")
+    };
     format!(
         "llama-server 來源與授權\n\
          ======================\n\
          來源：llama.cpp 官方 GitHub Releases（{source}）\n\
-         版本：{version}（Windows CPU x64）\n\
+         版本：{version}（Windows {kind} x64）\n\
          下載檔：{asset}\n\
          下載 URL：{url}\n\
          SHA-256：{sha}\n\
@@ -1062,9 +1184,7 @@ fn runtime_notice_text() -> String {
          {source}/blob/{version}/LICENSE\n",
         source = LLAMA_RUNTIME_SOURCE,
         version = LLAMA_RUNTIME_VERSION,
-        asset = LLAMA_RUNTIME_ASSET,
-        url = LLAMA_RUNTIME_URL,
-        sha = LLAMA_RUNTIME_SHA256
+        asset = asset, url = url, sha = sha, kind = kind
     )
 }
 
@@ -1076,37 +1196,44 @@ pub fn install_llama_runtime(
     opts: &Value,
     mut on_progress: impl FnMut(Value),
 ) -> Result<Value, String> {
-    // v12：已內建就不用下載（UI 的一鍵下載按鈕直接回成功）
+    let variant = if get_str(opts, "variant") == "vulkan" { "vulkan" } else { "cpu" };
+    // 已內建就不用下載；但內建 CPU 版不能冒充 vulkan
     if let Some(bundled) = bundled_llama_server_path(bundled_dir_of(opts)) {
-        return Ok(json!({
-            "path": bundled.to_string_lossy(),
-            "runtimeDir": bundled.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-            "version": LLAMA_RUNTIME_VERSION,
-            "extracted": [], "alreadyInstalled": true, "bundled": true
-        }));
+        if variant == "cpu" || server_has_gpu_backend(&bundled) {
+            return Ok(json!({
+                "path": bundled.to_string_lossy(),
+                "runtimeDir": bundled.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                "version": LLAMA_RUNTIME_VERSION, "variant": variant,
+                "extracted": [], "alreadyInstalled": true, "bundled": true
+            }));
+        }
     }
     let dir = get_str(opts, "dir");
     if dir.is_empty() {
         return Err("尚未指定模型資料夾，無法安裝 llama-server。".into());
     }
     let model_dir = Path::new(dir);
-    let runtime_dir = llama_runtime_dir(model_dir);
-    let server_path = llama_runtime_server_path(model_dir);
-    if server_path.exists() {
+    let runtime_dir = llama_runtime_dir_variant(model_dir, variant);
+    let server_path = llama_runtime_server_path_variant(model_dir, variant);
+    if server_path.exists() && (variant == "cpu" || server_has_gpu_backend(&server_path)) {
         return Ok(json!({
             "path": server_path.to_string_lossy(),
             "runtimeDir": runtime_dir.to_string_lossy(),
-            "version": LLAMA_RUNTIME_VERSION,
+            "version": LLAMA_RUNTIME_VERSION, "variant": variant,
             "extracted": [], "alreadyInstalled": true
         }));
     }
     let url = {
         let u = get_str(opts, "url");
-        if u.is_empty() { LLAMA_RUNTIME_URL } else { u }.to_string()
+        if u.is_empty() {
+            if variant == "vulkan" { LLAMA_VULKAN_URL } else { LLAMA_RUNTIME_URL }
+        } else { u }.to_string()
     };
     let expected_sha = {
         let s = get_str(opts, "sha256");
-        if s.is_empty() { LLAMA_RUNTIME_SHA256 } else { s }.to_lowercase()
+        if s.is_empty() {
+            if variant == "vulkan" { LLAMA_VULKAN_SHA256 } else { LLAMA_RUNTIME_SHA256 }
+        } else { s }.to_lowercase()
     };
     let id = {
         let v = get_str(opts, "id");
@@ -1124,7 +1251,7 @@ pub fn install_llama_runtime(
     };
     let zip_part = model_dir
         .join("runtime")
-        .join(format!("{}.part", LLAMA_RUNTIME_ASSET));
+        .join(format!("{}.part", if variant == "vulkan" { LLAMA_VULKAN_ASSET } else { LLAMA_RUNTIME_ASSET }));
     if let Some(parent) = zip_part.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("建立 runtime 資料夾失敗：{}", e))?;
@@ -1181,7 +1308,7 @@ fn install_llama_runtime_inner(
         .header("content-length")
         .and_then(|v| v.trim().parse::<u64>().ok())
         .or_else(|| opts.get("sizeBytes").and_then(|v| v.as_u64()))
-        .or(Some(LLAMA_RUNTIME_SIZE));
+        .or(Some(if get_str(opts, "variant") == "vulkan" { LLAMA_VULKAN_SIZE } else { LLAMA_RUNTIME_SIZE }));
     let mut received: u64 = 0;
     let mut hasher = sha2::Sha256::new();
     let mut out = std::fs::OpenOptions::new()
@@ -1266,7 +1393,7 @@ fn install_llama_runtime_inner(
         Ok(list) => {
             let _ = std::fs::write(
                 staging.join("llama.cpp-NOTICE.txt"),
-                runtime_notice_text(),
+                runtime_notice_text(get_str(opts, "variant")),
             );
             list
         }
@@ -1284,6 +1411,7 @@ fn install_llama_runtime_inner(
         "path": server_path.to_string_lossy(),
         "runtimeDir": runtime_dir.to_string_lossy(),
         "version": LLAMA_RUNTIME_VERSION,
+        "variant": if get_str(opts, "variant") == "vulkan" { "vulkan" } else { "cpu" },
         "url": url, "sha256": actual_sha,
         "extracted": extracted, "alreadyInstalled": false
     }))
@@ -1413,6 +1541,11 @@ struct Inference {
     server_path: String,
     server_source: String,
     bundled: bool,
+    device: String,
+    gpu_index: u64,
+    gpu_layers: u64,
+    gpu_name: String,
+    device_note: String,
     pid: Option<u32>,
     started_at: String,
     child: Option<Child>,
@@ -1436,7 +1569,10 @@ fn status_json(inf: &Inference) -> Value {
         "running": true, "kind": inf.kind, "model": inf.model,
         "modelPath": inf.model_path, "port": inf.port, "baseUrl": inf.base_url,
         "serverPath": inf.server_path, "serverSource": inf.server_source,
-        "bundled": inf.bundled, "pid": inf.pid, "startedAt": inf.started_at
+        "bundled": inf.bundled, "pid": inf.pid, "startedAt": inf.started_at,
+        "device": inf.device, "gpuIndex": inf.gpu_index,
+        "gpuLayers": inf.gpu_layers, "gpuName": inf.gpu_name,
+        "deviceNote": inf.device_note
     })
 }
 
@@ -1573,12 +1709,18 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
             if model_path.is_empty() { "（未指定）" } else { &model_path }
         ));
     }
+    let gpus = detect_gpus();
+    let (device, gpu_index, gpu_layers, gpu_name, device_note) =
+        resolve_device(opts, &gpus);
     {
         let slot = inference_slot().lock().unwrap();
         if let Some(inf) = slot.as_ref() {
-            // 同模型已在跑：直接回現況（埠以實際為準）
+            // 同模型+同裝置已在跑：直接回現況（埠以實際為準）
             if inf.kind == "llama"
                 && inf.model_path == model_path
+                && inf.device == device
+                && (device != "gpu" || (inf.gpu_index == gpu_index
+                    && inf.gpu_layers == gpu_layers))
                 && !(strict_port && requested_port.is_some() && inf.port != requested_port)
             {
                 let mut s = status_json(inf);
@@ -1599,19 +1741,26 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
                 .into(),
         );
     }
-    let server_path = detected["path"].as_str().unwrap_or("").to_string();
-    let server_source = detected["source"].as_str().unwrap_or("").to_string();
-    let bundled = detected["bundled"] == json!(true);
+    let mut server_path = detected["path"].as_str().unwrap_or("").to_string();
+    let mut server_source = detected["source"].as_str().unwrap_or("").to_string();
+    let mut bundled = detected["bundled"] == json!(true);
+    if device == "gpu" && !server_has_gpu_backend(Path::new(&server_path)) {
+        let dir = get_str(opts, "dir");
+        let vp = if dir.is_empty() { PathBuf::new() }
+            else { llama_runtime_server_path_variant(Path::new(dir), "vulkan") };
+        if vp.exists() && server_has_gpu_backend(&vp) {
+            server_path = vp.to_string_lossy().into_owned();
+            server_source = format!(
+                "本程式一鍵下載 Vulkan GPU 版（llama.cpp {}）", LLAMA_RUNTIME_VERSION);
+            bundled = false;
+        } else {
+            return Err(format!(
+                "已選 GPU 執行（{}），但目前的 llama-server 是 CPU 版（無 Vulkan/CUDA 後端）。                 請在模型管理按「下載 GPU 版 llama-server（Vulkan）」下載一次後再啟動，                 或把執行裝置改為 CPU。", gpu_name));
+        }
+    }
     stop_inference();
-    let extra: Vec<String> = opts
-        .get("extraArgs")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|a| a.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
+    // 不接受 renderer extraArgs，避免任意命令列參數注入（與 JS 版一致）
+    let extra: Vec<String> = Vec::new();
     let health_timeout = opts
         .get("healthTimeoutMs")
         .and_then(|v| v.as_u64())
@@ -1637,6 +1786,7 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
         }
         let mut cmd = Command::new(&server_path);
         let mut extra2 = extra.clone();
+        extra2.extend(device_args(&device, gpu_index, gpu_layers));
         if !model_path.to_lowercase().contains("mmproj") {
             if let Some(dir) = Path::new(&model_path).parent() {
                 if let Ok(rd) = std::fs::read_dir(dir) {
@@ -1730,6 +1880,8 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
                 server_path: server_path.clone(),
                 server_source: server_source.clone(),
                 bundled,
+                device: device.clone(), gpu_index, gpu_layers,
+                gpu_name: gpu_name.clone(), device_note: device_note.clone(),
                 pid: Some(pid),
                 started_at: now_string(),
                 child: Some(child),
@@ -1850,6 +2002,8 @@ fn start_ollama(
         server_path: String::new(),
         server_source: String::new(),
         bundled: false,
+        device: String::new(), gpu_index: 0, gpu_layers: 0,
+        gpu_name: String::new(), device_note: String::new(),
         pid: None,
         started_at: now_string(),
         child: None,
@@ -1868,6 +2022,7 @@ pub fn full_status(opts: &Value) -> Value {
         "llamaServer": detect_llama_server(get_str(opts, "serverPath"), get_str(opts, "dir"), bundled_dir_of(opts)),
         "llamaRuntime": llama_runtime_info(get_str(opts, "dir"), bundled_dir_of(opts)),
         "ollama": probe_ollama(&ollama_base(opts)),
+        "gpus": detect_gpus(),
         "downloads": list_active_downloads(),
     })
 }

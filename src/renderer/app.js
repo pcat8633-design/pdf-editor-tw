@@ -757,6 +757,23 @@ function bindAltOverlay() {
       return;
     }
     if (tool === 'zoomtool') { setScale(scale * (e.altKey ? 1 / 1.4 : 1.4)); return; }
+    if (tool === 'editobjects' || tool === 'editimage') {
+      const wasTool = tool;
+      let down = true;
+      const onUp = () => { down = false; document.removeEventListener('pointerup', onUp); };
+      document.addEventListener('pointerup', onUp);
+      const res = window.UxLayer && window.UxLayer.editObjectAtPage
+        ? await window.UxLayer.editObjectAtPage(idx, px, py,
+            { openEditor: wasTool === 'editimage', onCommit: () => drawAltOverlay() })
+        : null;
+      drawAltOverlay(); updateProps();
+      if (res && res.ann && wasTool === 'editobjects' && down) {
+        if (!res.created) pushHistory();
+        drag = { kind: 'move', ann: res.ann, last: [px, py], moved: false, idx,
+          ownsHistory: !res.created };
+      }
+      return;
+    }
     if (pendingPlace || ['text', 'typewriter', 'note', 'stamp', 'placeholder', 'edittext'].includes(tool)) {
       await altClickAnn(idx, px, py, { holder: $('#page-holder2'), scaleVal: scale,
         clientX: e.clientX, clientY: e.clientY, onCommit: () => drawAltOverlay() });
@@ -767,7 +784,7 @@ function bindAltOverlay() {
       const hit = hitTestPage(idx, px, py);
       selectedId = hit ? hit.id : null;
       multiSel.clear();
-      if (hit) { pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, idx }; }
+      if (hit) { pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true }; }
       drawAltOverlay(); updateProps();
       if (hit) status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
       return;
@@ -821,7 +838,7 @@ function bindAltOverlay() {
     const d = drag; drag = null;
     const { px, py } = pos(e);
     if (d.kind === 'move') {
-      if (!d.moved) undoStack.pop();
+      if (!d.moved && d.ownsHistory !== false) undoStack.pop();
       drawAltOverlay(); updateProps();
       return;
     }
@@ -2730,7 +2747,7 @@ function bindOverlay() {
     const d = drag; drag = null;
     const o = opts();
     if (d.kind === 'move' || d.kind === 'callout-leader') {
-      if (!d.moved) undoStack.pop();
+      if (!d.moved && d.ownsHistory !== false) undoStack.pop();
       else if (d.kind === 'move') snapToGuides(d.ann);
       drawOverlay();
       return;
@@ -3029,7 +3046,7 @@ function paneAvail() {
   const el = viewMode === 'split' ? $('#viewer') : $('#viewer-wrap');
   return { w: el.clientWidth, h: el.clientHeight, el };
 }
-function fitWidth() {
+function fitWidth(opts) {
   if (!pages.length) return;
   if (document.querySelector('#scroll-view') && window.ScrollView) {
     fitMode = 'width'; // 連續模式也要記住，窗格/視窗變化時 ResizeObserver 才會重算（#11）
@@ -3050,20 +3067,27 @@ function fitWidth() {
   const vs = pageViewSize(curPage());
   const across = pagesAcross();
   const avail = paneAvail();
+  const keep = opts && opts.preserveScroll
+    ? { l: wrap.scrollLeft, t: wrap.scrollTop, s: scale } : null;
   scale = clampScale((avail.w - 44 - (across - 1) * 18) / (vs.w * across));
   renderPage();
-  wrap.scrollLeft = 0; wrap.scrollTop = 0;
-  if (viewMode === 'split') { $('#viewer').scrollLeft = 0; $('#viewer').scrollTop = 0; }
-  requestAnimationFrame(() => { // 捲軸出現造成版面微移後再歸零
-    if (fitMode === 'width') { wrap.scrollLeft = 0; wrap.scrollTop = 0; }
-  });
+  if (keep && keep.s) { // #74 refit 保留捲動位置（依倍率比例）
+    wrap.scrollLeft = keep.l * (scale / keep.s);
+    wrap.scrollTop = keep.t * (scale / keep.s);
+  } else {
+    wrap.scrollLeft = 0; wrap.scrollTop = 0;
+    if (viewMode === 'split') { $('#viewer').scrollLeft = 0; $('#viewer').scrollTop = 0; }
+    requestAnimationFrame(() => { // 捲軸出現造成版面微移後再歸零
+      if (fitMode === 'width') { wrap.scrollLeft = 0; wrap.scrollTop = 0; }
+    });
+  }
 }
 function secondViewSize() {
   if (viewMode === 'single') return null;
   const idx = viewMode === 'two' ? current + 1 : splitPage;
   return idx >= 0 && idx < pages.length ? pageViewSize(pages[idx]) : null;
 }
-function fitPage() {
+function fitPage(opts) {
   if (!pages.length) return;
   if (document.querySelector('#scroll-view') && window.ScrollView) {
     fitMode = 'page';
@@ -3087,9 +3111,14 @@ function fitPage() {
   scale = clampScale(Math.min(
     (avail.w - 44 - (across - 1) * 18) / (vs.w * across),
     (avail.h - 44) / vs.h));
+  const keep = opts && opts.preserveScroll
+    ? { l: wrap.scrollLeft, t: wrap.scrollTop } : null;
   renderPage();
-  wrap.scrollLeft = 0; wrap.scrollTop = 0;
-  if (viewMode === 'split') { $('#viewer').scrollLeft = 0; $('#viewer').scrollTop = 0; }
+  if (keep) { wrap.scrollLeft = keep.l; wrap.scrollTop = keep.t; }
+  else {
+    wrap.scrollLeft = 0; wrap.scrollTop = 0;
+    if (viewMode === 'split') { $('#viewer').scrollLeft = 0; $('#viewer').scrollTop = 0; }
+  }
 }
 /* v10.1：符合寬度/頁面模式下，可視畫布尺寸改變（左窗格開關/拖寬、
    右屬性窗格、視窗 resize/最大化）時自動重算倍率，避免頁面被切邊。
@@ -3100,7 +3129,8 @@ function refitIfFitMode() {
   clearTimeout(refitTimer);
   refitTimer = setTimeout(() => {
     if (!fitMode || !pages.length) return;
-    if (fitMode === 'width') fitWidth(); else fitPage();
+    if (fitMode === 'width') fitWidth({ preserveScroll: true });
+    else fitPage({ preserveScroll: true });
   }, 60);
 }
 if (window.ResizeObserver) {
@@ -5728,6 +5758,7 @@ window.AppBridge = {
   get selectedId() { return selectedId; },
   set selectedId(v) { selectedId = v; },
   get multiSel() { return multiSel; },
+  get undoStack() { return undoStack; },
   get actions() { return actions; },
   deleteSelected, updateProps, applyArrowStyle: (v) => setArrowStyle(v),
   pageText, pdfToView, viewToPdf, getTextLines, buildTextLines, clearTextSelection, selectAllText,

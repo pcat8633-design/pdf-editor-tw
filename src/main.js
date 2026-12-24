@@ -494,7 +494,8 @@ ipcMain.handle('model-runtime-install', async (_e, opts) => {
   opts = opts || {};
   const MM = require('./model-manager.js');
   return MM.installLlamaRuntime({
-    id: opts.id, dir: modelDirOf(opts), bundledDir: bundledLlamaDir(),
+    id: opts.id, variant: opts.variant === 'vulkan' ? 'vulkan' : 'cpu',
+    dir: modelDirOf(opts), bundledDir: bundledLlamaDir(),
     onProgress: p => sendModelProgress(p)
   });
 });

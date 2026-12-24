@@ -458,7 +458,7 @@
       if (dx || dy) {
         (objDrag.targets || []).forEach(a => translate(a, dx, dy));
         objDrag.lastPdf = p;
-        B.drawOverlay(); drawHandles();
+        B.drawOverlay(); if (objDrag.onMove) objDrag.onMove(); drawHandles();
       }
     }
   });
@@ -537,9 +537,11 @@
   }, { passive: false });
 
   /* ---------- 編輯物件：偵測既有圖片 ---------- */
-  async function pageImages() {
-    const src = B.sources[B.pages[B.current].src];
-    const page = await src.doc.getPage(B.pages[B.current].srcIndex + 1);
+  async function pageImages(pageIdx) {
+    const pg = B.pages[pageIdx == null ? B.current : pageIdx];
+    if (!pg || pg.blank || pg.imageDataUrl || !B.sources[pg.src]) return [];
+    const src = B.sources[pg.src];
+    const page = await src.doc.getPage(pg.srcIndex + 1);
     const ops = await page.getOperatorList();
     const OPS = window.pdfjsLib.OPS;
     let ctm = [1, 0, 0, 1, 0, 0];
@@ -572,10 +574,15 @@
   }
   async function extractImageDataUrl(page, name) {
     return new Promise(resolve => {
+      let done = false;
+      const finish = v => { if (!done) { done = true; resolve(v); } };
+      setTimeout(() => finish(null), 3000);
       try {
-        page.objs.get(name, img => {
+        const store = (page.commonObjs && page.commonObjs.has(name))
+          ? page.commonObjs : page.objs;
+        store.get(name, img => {
           try {
-            if (!img || !img.width) return resolve(null);
+            if (!img || !img.width) return finish(null);
             const c = document.createElement('canvas');
             c.width = img.width; c.height = img.height;
             const ctx = c.getContext('2d');
@@ -590,40 +597,49 @@
                 id.data[j + 3] = ch > 3 ? img.data[i + 3] : 255;
               }
               ctx.putImageData(id, 0, 0);
-            } else return resolve(null);
-            resolve(c.toDataURL('image/png'));
-          } catch (err) { resolve(null); }
+            } else return finish(null);
+            finish(c.toDataURL('image/png'));
+          } catch (err) { finish(null); }
         });
-      } catch (err) { resolve(null); }
+      } catch (err) { finish(null); }
     });
   }
-  async function editObjectAt(e, pending, openEditor) {
-    if (!B.pages.length) { B.status('請先開啟 PDF'); return; }
-    const p = pdfPoint(e);
-    // 滑鼠還按著就接續拖曳：按住圖片直接拖，一次完成選取+移動（比照參考編輯器）
+  async function editObjectAtPage(pageIdx, px, py, opts) {
+    opts = opts || {};
+    if (!B.pages.length) { B.status('請先開啟 PDF'); return null; }
+    const page = B.pages[pageIdx];
+    if (!page) return null;
+    const redraw = () => { if (opts.onCommit) opts.onCommit(); else B.drawOverlay(); };
     const armDrag = (ann, historyPushed) => {
-      if (pending && pending.down) {
-        objDrag = { startX: pending.startX, startY: pending.startY, lastPdf: pending.startPdf,
-          copyFrom: null, targets: [ann], started: false, historyPushed };
+      if (opts.pending && opts.pending.down) {
+        objDrag = { startX: opts.pending.startX, startY: opts.pending.startY,
+          lastPdf: opts.pending.startPdf, copyFrom: null, targets: [ann],
+          started: false, historyPushed,
+          onMove: opts.onCommit || null };
       }
     };
-    // 先看已建立的 imageedit/image 註解
-    const page = B.pages && B.pages[B.current];
     const existing = (page.anns || []).slice().reverse().find(a =>
       (a.type === 'imageedit' || a.type === 'image') &&
-      p.x >= a.x && p.x <= a.x + a.w && p.y >= a.y && p.y <= a.y + a.h);
+      px >= a.x && px <= a.x + a.w && py >= a.y && py <= a.y + a.h);
     if (existing) {
       B.selectedId = existing.id; B.multiSel.clear(); B.multiSel.add(existing.id);
-      B.setTool('select'); B.drawOverlay(); B.updateProps(); drawHandles();
-      B.status('已選取圖片：拖曳移動、拉角縮放（Shift 等比例）、橘色把手旋轉、右鍵更多功能');
-      if (openEditor && window.ImageEditor) { window.ImageEditor.open(existing); return; }
+      B.setTool('select'); redraw(); B.updateProps(); drawHandles();
+      B.status('已選取第 ' + (pageIdx + 1) + ' 頁圖片：拖曳移動、拉角縮放（Shift 等比例）、橘色把手旋轉、右鍵更多功能');
+      if (opts.openEditor && window.ImageEditor) {
+        window.ImageEditor.open(existing, opts.onCommit);
+        return { ann: existing, created: false };
+      }
       armDrag(existing, false);
-      return;
+      return { ann: existing, created: false };
     }
-    B.status('偵測頁面圖片中…');
-    const imgs = await pageImages();
-    const hit = imgs.slice().reverse().find(im => p.x >= im.x && p.x <= im.x + im.w && p.y >= im.y && p.y <= im.y + im.h);
-    if (!hit) { B.status('此處沒有圖片物件（本頁共 ' + imgs.length + ' 張圖片）'); return; }
+    B.status('偵測第 ' + (pageIdx + 1) + ' 頁圖片中…');
+    const imgs = await pageImages(pageIdx);
+    const hit = imgs.slice().reverse().find(im =>
+      px >= im.x && px <= im.x + im.w && py >= im.y && py <= im.y + im.h);
+    if (!hit) {
+      B.status('第 ' + (pageIdx + 1) + ' 頁此處沒有圖片物件（本頁共 ' + imgs.length + ' 張圖片）');
+      return null;
+    }
     const dataUrl = await extractImageDataUrl(hit.page, hit.name);
     B.pushHistory();
     const ann = {
@@ -635,12 +651,20 @@
     page.anns.push(ann);
     B.selectedId = ann.id; B.multiSel.clear(); B.multiSel.add(ann.id);
     B.setTool('select');
-    B.drawOverlay(); B.updateProps(); drawHandles();
+    redraw(); B.updateProps(); drawHandles();
     B.status(dataUrl
-      ? '已選取既有圖片：拖曳移動、拉角縮放、旋轉、右鍵取代/擷取/刪除（匯出時底層替換原圖）'
-      : '已選取圖片位置（無法擷取像素，可右鍵取代圖片或刪除）');
-    if (openEditor && window.ImageEditor) { window.ImageEditor.open(ann); return; }
-    armDrag(ann, true); // 建立已寫歷史，拖移併入同一步 Undo
+      ? '已選取第 ' + (pageIdx + 1) + ' 頁既有圖片：拖曳移動、拉角縮放、旋轉、右鍵取代/擷取/刪除（匯出時底層替換原圖）'
+      : '已選取第 ' + (pageIdx + 1) + ' 頁圖片位置（無法擷取像素，可右鍵取代圖片或刪除）');
+    if (opts.openEditor && window.ImageEditor) {
+      window.ImageEditor.open(ann, opts.onCommit);
+      return { ann, created: true };
+    }
+    armDrag(ann, true);
+    return { ann, created: true };
+  }
+  async function editObjectAt(e, pending, openEditor) {
+    const p = pdfPoint(e);
+    return editObjectAtPage(B.current, p.x, p.y, { pending, openEditor });
   }
 
   /* ---------- 縮圖多選 ---------- */
@@ -678,5 +702,5 @@
     if (a) { B.updateProps(); B.status('在右側屬性面板編輯此物件，修改即時預覽'); }
   });
 
-  window.UxLayer = { drawHandles, showMenu, pageImages };
+  window.UxLayer = { drawHandles, showMenu, pageImages, editObjectAtPage };
 })();

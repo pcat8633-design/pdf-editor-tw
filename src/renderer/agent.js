@@ -401,6 +401,39 @@ function overlaps(a, b) {
   const iy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
   return ix > 0 && iy > 0 && ix * iy > 0.5 * Math.min(a.w * a.h, b.w * b.h);
 }
+
+/* #74 翻譯取代完成後停留原頁/原捲動：addAnn 逐段選取會開屬性面板，
+   面板開關改變工作區寬度觸發 refit，頁面因此亂跳。執行前記錄，
+   完成後（含 refit 延遲）還原頁碼、選取與各捲動容器位置。 */
+function captureViewState() {
+  const grab = sel => { const el = document.querySelector(sel);
+    return el ? { left: el.scrollLeft, top: el.scrollTop } : null; };
+  return { current: B.current, selectedId: B.selectedId,
+    wrap: grab('#viewer-wrap'), viewer: grab('#viewer'),
+    split: grab('#split-scroll'), scroll: grab('#scroll-view') };
+}
+function restoreViewState(v) {
+  if (!v) return;
+  const apply = () => {
+    if (B.setCurrent) B.setCurrent(v.current);
+    const input = document.querySelector('#page-input');
+    if (input) input.value = v.current + 1;
+    B.selectedId = v.selectedId;
+    if (B.multiSel) { B.multiSel.clear();
+      if (v.selectedId != null) B.multiSel.add(v.selectedId); }
+    const put = (sel, pos) => { const el = document.querySelector(sel);
+      if (el && pos) { el.scrollLeft = pos.left; el.scrollTop = pos.top; } };
+    put('#viewer-wrap', v.wrap); put('#viewer', v.viewer);
+    put('#split-scroll', v.split); put('#scroll-view', v.scroll);
+    if (window.ScrollView && window.ScrollView.refreshAnns)
+      window.ScrollView.refreshAnns();
+    B.drawOverlay(); B.updateProps();
+  };
+  apply();
+  requestAnimationFrame(() => requestAnimationFrame(apply));
+  setTimeout(apply, 180); // refit timer(60ms) 之後再還原一次
+}
+
 async function runTranslateReplace() {
   if (busy || !trItems || !B.needDoc()) return;
   const picks = [...document.querySelectorAll('.ai-tr-pick')]
@@ -412,6 +445,7 @@ async function runTranslateReplace() {
   if (!picks.length) { trStatus('沒有勾選任何段落'); return; }
   if (picks.some(p => !p.translated)) { trStatus('有勾選段落的譯文是空的，請填寫或取消勾選'); return; }
   busy = true;
+  const viewBefore = captureViewState();
   const before = B.snapshotState();
   B.pushHistory(); // 整批一次 undo
   try {
@@ -438,8 +472,10 @@ async function runTranslateReplace() {
     log('✓ 翻譯取代 ' + picks.length + ' 段（第 ' +
       [...new Set(picks.map(p => p.page + 1))].join('、') + ' 頁）');
     trItems = null; renderTrPreview();
+    restoreViewState(viewBefore); // #74 停留原頁/原捲動
   } catch (e) {
     B.restoreState(before);
+    restoreViewState(viewBefore);
     trStatus('取代失敗，已整批回復：' + e.message);
   } finally { busy = false; }
 }

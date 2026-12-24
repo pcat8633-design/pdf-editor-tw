@@ -229,6 +229,23 @@ function bindScrollPageEdit(holder, idx) {
       layoutScroll();
       return;
     }
+    if (tool === 'editobjects' || tool === 'editimage') {
+      let down = true;
+      const onUp = () => { down = false; document.removeEventListener('pointerup', onUp); };
+      document.addEventListener('pointerup', onUp);
+      const res = window.UxLayer && window.UxLayer.editObjectAtPage
+        ? await window.UxLayer.editObjectAtPage(idx, px, py,
+            { openEditor: tool === 'editimage', onCommit: () => refreshScrollAnns(idx) })
+        : null;
+      refreshScrollAnns(idx);
+      B.updateProps();
+      if (res && res.ann && tool === 'editobjects' && down) {
+        if (!res.created) B.pushHistory();
+        drag = { kind: 'move', ann: res.ann, last: [px, py], moved: false,
+          ownsHistory: !res.created };
+      }
+      return;
+    }
     if (B.pendingPlace ||
         ['text', 'typewriter', 'note', 'stamp', 'placeholder', 'edittext'].includes(tool)) {
       await B.altClickAnn(idx, px, py, { holder, scaleVal: scrollScale,
@@ -250,7 +267,7 @@ function bindScrollPageEdit(holder, idx) {
       const hit = B.hitTestPage(idx, px, py);
       B.selectedId = hit ? hit.id : null;
       if (B.multiSel) B.multiSel.clear();
-      if (hit) { B.pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false }; }
+      if (hit) { B.pushHistory(); drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true }; }
       refreshScrollAnns(idx);
       B.updateProps();
       B.status(hit ? '已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性'
@@ -313,6 +330,7 @@ function bindScrollPageEdit(holder, idx) {
     const d = drag; drag = null;
     const { px, py } = pos(e);
     if (d.kind === 'move') {
+      if (!d.moved && d.ownsHistory && B.undoStack) B.undoStack.pop();
       refreshScrollAnns(idx);
       B.updateProps();
       return;
@@ -381,9 +399,16 @@ function enterScroll() {
     exit: exitScroll,
     getScale: () => scrollScale,
     setScale: (v) => {
+      const old = scrollScale;
+      const top = sv.scrollTop, left = sv.scrollLeft;
       scrollScale = Math.max(0.3, Math.min(3, v));
       setLabel();
       layoutScroll();
+      // #74 refit 改倍率時保留閱讀位置（依倍率比例換算），頁面不亂跳
+      if (old && scrollScale !== old) {
+        sv.scrollTop = top * (scrollScale / old);
+        sv.scrollLeft = left * (scrollScale / old);
+      }
       updateScrollVisible();
     },
     zoomBy: (f) => scrollZoom(f),

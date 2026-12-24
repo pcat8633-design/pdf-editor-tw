@@ -94,6 +94,12 @@ app.whenReady().then(async () => {
        [...document.querySelectorAll('.ai-tr-text')].some(t=>t.value==='安全指南')`));
     check('模型收到台灣用語指示', llmCalls.length > 0 &&
       llmCalls[0].messages[0].content.includes('台灣'));
+    // #74：套用前停在第 2 頁+捲動位置，套用後不得亂跳頁
+    await ev(`window.AppBridge.actions.next()`);
+    await sleep(600);
+    await ev(`const w=document.querySelector('#viewer-wrap'); if(w) w.scrollTop=120;`);
+    const beforeView = await ev(`({current:window.AppBridge.current,
+      scroll:document.querySelector('#viewer-wrap')?.scrollTop||0})`);
     // 取消勾選保固段、修改一段譯文後套用
     await ev(`[...document.querySelectorAll('.ai-tr-pick')].forEach((c,i)=>{
         const ta=document.querySelector('.ai-tr-text[data-i="'+i+'"]');
@@ -104,6 +110,14 @@ app.whenReady().then(async () => {
     check('套用完成', await waitFor(
       `document.querySelector('#ai-tr-status').textContent.includes('已取代 2 段')`),
       await ev(`document.querySelector('#ai-tr-status').textContent`));
+    await sleep(500);
+    const afterView = await ev(`({current:window.AppBridge.current,
+      scroll:document.querySelector('#viewer-wrap')?.scrollTop||0})`);
+    check('#74 取代完成停留原頁', afterView.current === beforeView.current,
+      JSON.stringify({beforeView, afterView}));
+    check('#74 取代完成停留原捲動位置',
+      Math.abs(afterView.scroll - beforeView.scroll) <= 2,
+      JSON.stringify({beforeView, afterView}));
     check('譯文 textblock 原地寫入', await ev(
       `window.AppBridge.pages[0].anns.some(a=>a.type==='textblock'&&a.text==='安全須知'&&a.translatedByAgent&&a.eraseRect)`));
     check('未勾選段未取代', await ev(

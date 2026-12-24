@@ -159,12 +159,12 @@
   function status(msg) { setHint(msg); if (B.status) B.status(msg); }
 
   /* ---------------- 開啟 / 關閉 ---------------- */
-  function open(ann) {
+  function open(ann, onCommit) {
     if (!ann || !ann.dataUrl) {
       if (B.status) B.status('此圖片沒有可編輯的像素資料，無法開啟圖片編輯器');
       return false;
     }
-    return start(ann.dataUrl, ann, null);
+    return start(ann.dataUrl, ann, null, onCommit || null);
   }
   function openNew(dataUrl, onApply) {
     if (!dataUrl) return false;
@@ -172,9 +172,12 @@
   }
   function selectedImageAnn() {
     try {
-      var page = B.pages && B.pages[B.current];
-      if (!page || B.selectedId == null) return null;
-      var ann = (page.anns || []).find(function (a) { return a.id === B.selectedId; });
+      if (!B.pages || B.selectedId == null) return null;
+      var ann = null;
+      B.pages.forEach(function (page) {
+        var f = (page.anns || []).find(function (a) { return a.id === B.selectedId; });
+        if (f) ann = f;
+      });
       return ann && ['image', 'imageedit', 'signature'].indexOf(ann.type) >= 0 ? ann : null;
     } catch (e) { return null; }
   }
@@ -183,11 +186,11 @@
     if (!ann) { if (B.status) B.status('請先選取一張圖片，再開啟圖片編輯器'); return false; }
     return open(ann);
   }
-  function start(dataUrl, ann, onApply) {
+  function start(dataUrl, ann, onApply, onCommit) {
     buildDom();
     var img = new Image();
     img.onload = function () {
-      S.ann = ann; S.onApply = onApply; S.open = true; S.dirty = false;
+      S.ann = ann; S.onApply = onApply; S.onCommit = onCommit || null; S.open = true; S.dirty = false;
       S.undoStack = []; S.redoStack = []; S.session = null; S.cropRect = null;
       S.fitMode = true;
       var c = canvas();
@@ -217,7 +220,7 @@
     if (!S.open) return;
     if (!force && S.dirty && typeof confirm === 'function' &&
         !confirm('圖片已修改但尚未套用，確定要放棄這些修改嗎？')) return;
-    S.open = false; S.ann = null; S.onApply = null; S.session = null;
+    S.open = false; S.ann = null; S.onApply = null; S.onCommit = null; S.session = null;
     S.cropRect = null; S.drag = null;
     if (el('ie-root')) el('ie-root').hidden = true;
   }
@@ -875,6 +878,7 @@
       ann.w = Math.max(1, (ann.w || c.width * 0.75) * ratioX);
       ann.h = Math.max(1, (ann.h || c.height * 0.75) * ratioY);
       if (B.drawOverlay) B.drawOverlay();
+      if (S.onCommit) S.onCommit();
       if (B.updateProps) B.updateProps();
       status('已套用編輯後圖片（' + c.width + '×' + c.height + ' 像素，PNG）');
     } else if (S.onApply) {

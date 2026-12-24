@@ -14,7 +14,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const net = require('net');
@@ -45,11 +45,34 @@ const LLAMA_RUNTIME = {
   license: 'MIT',
   source: 'https://github.com/ggml-org/llama.cpp'
 };
-function llamaRuntimeDir(modelDir) {
-  return path.join(String(modelDir || ''), 'runtime', 'llama.cpp-' + LLAMA_RUNTIME.version);
+/* GPU 版：官方 Vulkan x64 包（NVIDIA/AMD/Intel 通用；CUDA 包需另配
+   cudart DLL，故選 Vulkan）。內建包只有 CPU backend；選 GPU 且缺
+   ggml-vulkan.dll 時一鍵下載此包到 runtime/llama.cpp-<版本>-vulkan/。
+   大小/SHA-256 於 2026-12-24 實際下載核實。 */
+const LLAMA_RUNTIME_VULKAN = {
+  version: 'b13642', variant: 'vulkan',
+  assetName: 'llama-b13642-bin-win-vulkan-x64.zip',
+  url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip',
+  sha256: 'bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8',
+  sizeBytes: 31158122, license: 'MIT',
+  source: 'https://github.com/ggml-org/llama.cpp'
+};
+function runtimeSpec(variant) {
+  return variant === 'vulkan' ? LLAMA_RUNTIME_VULKAN : LLAMA_RUNTIME;
 }
-function llamaRuntimeServerPath(modelDir) {
-  return path.join(llamaRuntimeDir(modelDir), 'llama-server.exe');
+function llamaRuntimeDir(modelDir, variant) {
+  return path.join(String(modelDir || ''), 'runtime',
+    'llama.cpp-' + LLAMA_RUNTIME.version + (variant === 'vulkan' ? '-vulkan' : ''));
+}
+function llamaRuntimeServerPath(modelDir, variant) {
+  return path.join(llamaRuntimeDir(modelDir, variant), 'llama-server.exe');
+}
+/* server 目錄是否有 GPU backend DLL（Vulkan 或 CUDA） */
+function serverHasGpuBackend(serverPath) {
+  try {
+    const dir = path.dirname(String(serverPath || ''));
+    return fs.readdirSync(dir).some(n => /^ggml-(vulkan|cuda)/i.test(n));
+  } catch (e) { return false; }
 }
 /* 內建 llama-server 目錄候選（依序）：呼叫端傳入 bundledDir
    （Electron main 依 app.isPackaged 算 resourcesPath/llama.cpp 或
@@ -91,7 +114,14 @@ function llamaRuntimeInfo(modelDir, opts) {
     installed: !!(bundledPath || downloaded),
     bundled: !!bundledPath,
     bundledPath,
-    downloadedPath: downloaded ? serverPath : ''
+    downloadedPath: downloaded ? serverPath : '',
+    vulkan: (() => {
+      const vp = modelDir ? llamaRuntimeServerPath(modelDir, 'vulkan') : '';
+      return Object.assign({}, LLAMA_RUNTIME_VULKAN, {
+        path: vp, installed: !!(vp && fs.existsSync(vp) && serverHasGpuBackend(vp))
+      });
+    })(),
+    bundledHasGpu: bundledPath ? serverHasGpuBackend(bundledPath) : false
   });
 }
 
@@ -509,13 +539,76 @@ function siblingMmproj(modelPath) {
     return hit ? path.join(dir, hit) : null;
   } catch (e) { return null; }
 }
-function buildLlamaArgs(modelPath, port, mmprojPath) {
-  /* 不接受 renderer 傳入的 extraArgs，避免任意命令列參數注入 */
+/* deviceOpts: {device:'cpu'|'gpu', gpuIndex, gpuLayers} 已由
+   resolveDevice 驗證；此處再白名單化，避免任意參數注入。
+   CPU: --n-gpu-layers 0；GPU: --device Vulkan<idx> --n-gpu-layers <n> */
+function buildLlamaArgs(modelPath, port, mmprojPath, deviceOpts) {
   const args = ['--model', String(modelPath), '--host', '127.0.0.1',
     '--port', String(parseInt(port, 10) || LLAMA_DEFAULT_PORT)];
   const mm = (typeof mmprojPath === 'string' && mmprojPath) ? mmprojPath : siblingMmproj(modelPath);
   if (mm && !isMmproj(modelPath)) args.push('--mmproj', String(mm));
+  const d = deviceOpts || {};
+  if (d.device === 'gpu') {
+    const idx = Math.max(0, Math.min(15, parseInt(d.gpuIndex, 10) || 0));
+    let layers = parseInt(d.gpuLayers, 10);
+    if (!(layers >= 0 && layers <= 999)) layers = 999;
+    args.push('--device', 'Vulkan' + idx, '--n-gpu-layers', String(layers));
+  } else if (d.device === 'cpu') {
+    args.push('--n-gpu-layers', '0');
+  }
   return args;
+}
+
+/* ---------- GPU 偵測與裝置解析 ----------
+   Windows: PowerShell Get-CimInstance Win32_VideoController（名稱/VRAM）；
+   解析函式獨立供測試。Vulkan 裝置序號以偵測清單順序對映（多數機器
+   與 Vulkan 列舉一致；不一致時使用者可在清單改選）。 */
+function parseGpuList(text) {
+  const out = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const t = line.trim(); if (!t) continue;
+    const parts = t.split('|').map(x => x.trim());
+    const name = parts[0]; if (!name) continue;
+    if (/microsoft basic|remote display|virtual/i.test(name)) continue;
+    const vram = parseInt(parts[1], 10);
+    out.push({ index: out.length, name,
+      vramBytes: vram > 0 ? vram : null, device: 'Vulkan' + out.length });
+  }
+  return out;
+}
+function detectGpus(opts) {
+  opts = opts || {};
+  if (opts.gpus) return Promise.resolve(opts.gpus);
+  const platform = opts.platform || process.platform;
+  const run = opts.execFileImpl || execFile;
+  if (platform !== 'win32') return Promise.resolve([]);
+  const script = "Get-CimInstance Win32_VideoController | " +
+    "ForEach-Object { $_.Name + '|' + $_.AdapterRAM }";
+  return new Promise(resolve => {
+    try {
+      run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+        { timeout: 8000, windowsHide: true }, (err, stdout) => {
+          resolve(err ? [] : parseGpuList(stdout));
+        });
+    } catch (e) { resolve([]); }
+  });
+}
+/* prefs: deviceMode auto|cpu|gpu（預設 auto=有 GPU 用 GPU）、
+   gpuIndex、gpuLayers。回 {device,gpuIndex,gpuLayers,gpuName,note} */
+function resolveDevice(opts, gpus) {
+  opts = opts || {}; gpus = gpus || [];
+  const mode = ['auto', 'cpu', 'gpu'].includes(opts.deviceMode) ? opts.deviceMode : 'auto';
+  let layers = parseInt(opts.gpuLayers, 10);
+  if (!(layers >= 0 && layers <= 999)) layers = 999;
+  if (mode === 'cpu')
+    return { device: 'cpu', gpuIndex: 0, gpuLayers: 0, gpuName: '', note: 'CPU 執行' };
+  if (!gpus.length)
+    return { device: 'cpu', gpuIndex: 0, gpuLayers: 0, gpuName: '',
+      note: mode === 'gpu' ? '未偵測到 GPU，改用 CPU 執行' : '未偵測到 GPU，用 CPU 執行' };
+  let idx = parseInt(opts.gpuIndex, 10);
+  if (!(idx >= 0 && idx < gpus.length)) idx = 0;
+  return { device: 'gpu', gpuIndex: idx, gpuLayers: layers,
+    gpuName: gpus[idx].name, note: 'GPU 執行：' + gpus[idx].name };
 }
 function cancelledError(id) {
   const err = new Error('下載已取消（.part 檔保留，下次下載會自動續傳）。');
@@ -653,15 +746,16 @@ function extractRuntimeZip(zipPath, destDir) {
   return extracted.sort();
 }
 
-function runtimeNoticeText() {
+function runtimeNoticeText(spec) {
+  spec = spec || LLAMA_RUNTIME;
   return [
     'llama-server 來源與授權',
     '======================',
     '來源：llama.cpp 官方 GitHub Releases（' + LLAMA_RUNTIME.source + '）',
-    '版本：' + LLAMA_RUNTIME.version + '（Windows CPU x64）',
-    '下載檔：' + LLAMA_RUNTIME.assetName,
-    '下載 URL：' + LLAMA_RUNTIME.url,
-    'SHA-256：' + LLAMA_RUNTIME.sha256,
+    '版本：' + spec.version + '（Windows ' + (spec.variant === 'vulkan' ? 'Vulkan GPU' : 'CPU') + ' x64）',
+    '下載檔：' + spec.assetName,
+    '下載 URL：' + spec.url,
+    'SHA-256：' + spec.sha256,
     '授權：MIT License（Copyright (c) 2023-2026 The ggml authors）',
     '本目錄只保留 llama-server.exe 與相依 DLL；官方包內的',
     'LICENSE-LLVM-OpenMP 一併保留。MIT 全文見：',
@@ -676,30 +770,33 @@ function runtimeNoticeText() {
    取消：cancelDownload(id)。回傳 {path, runtimeDir, version, extracted, alreadyInstalled?} */
 async function installLlamaRuntime(opts) {
   opts = opts || {};
-  /* v12：已內建就不用下載（UI 的一鍵下載按鈕直接回成功） */
+  const variant = opts.variant === 'vulkan' ? 'vulkan' : 'cpu';
+  const spec = runtimeSpec(variant);
+  /* 已內建就不用下載；但內建是 CPU 版，vulkan 需求不能用內建冒充 */
   const bundledPath = bundledLlamaServerPath(opts);
-  if (bundledPath) {
+  if (bundledPath && (variant === 'cpu' || serverHasGpuBackend(bundledPath))) {
     return { path: bundledPath, runtimeDir: path.dirname(bundledPath),
-      version: LLAMA_RUNTIME.version, extracted: [],
+      version: spec.version, variant, extracted: [],
       alreadyInstalled: true, bundled: true };
   }
   if (!opts.dir) throw new Error('尚未指定模型資料夾，無法安裝 llama-server。');
-  const runtimeDir = llamaRuntimeDir(opts.dir);
-  const serverPath = llamaRuntimeServerPath(opts.dir);
-  if (fs.existsSync(serverPath)) {
-    return { path: serverPath, runtimeDir, version: LLAMA_RUNTIME.version,
+  const runtimeDir = llamaRuntimeDir(opts.dir, variant);
+  const serverPath = llamaRuntimeServerPath(opts.dir, variant);
+  if (fs.existsSync(serverPath) &&
+      (variant === 'cpu' || serverHasGpuBackend(serverPath))) {
+    return { path: serverPath, runtimeDir, version: spec.version, variant,
       extracted: [], alreadyInstalled: true };
   }
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   if (!fetchImpl) throw new Error('此環境沒有 fetch，無法下載 llama-server。');
-  const url = opts.url || LLAMA_RUNTIME.url;
-  const expectedSha = String(opts.sha256 || LLAMA_RUNTIME.sha256).toLowerCase();
+  const url = opts.url || spec.url;
+  const expectedSha = String(opts.sha256 || spec.sha256).toLowerCase();
   const id = opts.id || ('runtime-' + (++downloadSeq));
-  const zipPart = path.join(opts.dir, 'runtime', LLAMA_RUNTIME.assetName + '.part');
+  const zipPart = path.join(opts.dir, 'runtime', spec.assetName + '.part');
   fs.mkdirSync(path.dirname(zipPart), { recursive: true });
   const controller = new AbortController();
-  const state = { controller, repoId: 'llama.cpp', fileName: LLAMA_RUNTIME.assetName,
-    received: 0, total: opts.sizeBytes || LLAMA_RUNTIME.sizeBytes };
+  const state = { controller, repoId: 'llama.cpp', fileName: spec.assetName,
+    received: 0, total: opts.sizeBytes || spec.sizeBytes };
   activeDownloads.set(id, state);
   const startedAt = Date.now();
   let lastProgressAt = 0, lastSampleAt = startedAt, lastSampleBytes = 0, speedBps = 0;
@@ -766,7 +863,7 @@ async function installLlamaRuntime(opts) {
     let extracted;
     try {
       extracted = extractRuntimeZip(zipPart, staging);
-      fs.writeFileSync(path.join(staging, 'llama.cpp-NOTICE.txt'), runtimeNoticeText());
+      fs.writeFileSync(path.join(staging, 'llama.cpp-NOTICE.txt'), runtimeNoticeText(spec));
     } catch (e) {
       fs.rmSync(staging, { recursive: true, force: true });
       throw new Error('解壓 llama-server 失敗：' + (e && e.message ? e.message : e));
@@ -775,7 +872,7 @@ async function installLlamaRuntime(opts) {
     }
     fs.rmSync(runtimeDir, { recursive: true, force: true });
     fs.renameSync(staging, runtimeDir);
-    return { path: serverPath, runtimeDir, version: LLAMA_RUNTIME.version,
+    return { path: serverPath, runtimeDir, version: spec.version, variant,
       url, sha256: actualSha, extracted, alreadyInstalled: false };
   } finally {
     activeDownloads.delete(id);
@@ -988,7 +1085,12 @@ function createInferenceManager(deps) {
     if (!modelPath || !fs.existsSync(modelPath))
       throw new Error('找不到模型檔：' + (modelPath || '（未指定）') + '，請先下載模型。');
     /* 同模型已在跑：直接回現況（埠以實際為準，不因 UI 預設 8080 重啟） */
+    const gpus = await detectGpus(opts);
+    const dev = resolveDevice(opts, gpus);
     if (state && state.kind === 'llama' && state.modelPath === modelPath &&
+        state.device === dev.device &&
+        (dev.device !== 'gpu' || (state.gpuIndex === dev.gpuIndex &&
+          state.gpuLayers === dev.gpuLayers)) &&
         !(opts.strictPort && parseInt(opts.port, 10) &&
           state.port !== parseInt(opts.port, 10)))
       return Object.assign(status(), { llmPrefs: llmPrefsFor(state) });
@@ -1000,6 +1102,25 @@ function createInferenceManager(deps) {
       throw new Error('找不到 llama-server（內建檔案可能遺失）。' +
         '請在模型管理面板按「一鍵下載 llama-server」（從 llama.cpp 官方下載，約 27 MB），' +
         '或手動指定路徑，也可以改用 Ollama 啟動。');
+    }
+    /* GPU 執行需要含 Vulkan/CUDA backend 的 server：內建 CPU 版不夠，
+       優先用已下載的 Vulkan runtime；都沒有就明確報錯讓 UI 一鍵下載，
+       不假裝 GPU（實際 CPU 跑卻顯示 GPU）。 */
+    let serverPath = detected.path, serverSource = detected.source || '';
+    if (dev.device === 'gpu' && !serverHasGpuBackend(serverPath)) {
+      const vp = opts.dir ? llamaRuntimeServerPath(opts.dir, 'vulkan') : '';
+      if (vp && fs.existsSync(vp) && serverHasGpuBackend(vp)) {
+        serverPath = vp;
+        serverSource = '本程式一鍵下載 Vulkan GPU 版（llama.cpp ' +
+          LLAMA_RUNTIME_VULKAN.version + '）';
+      } else {
+        const err = new Error('已選 GPU 執行（' + dev.gpuName + '），但目前的 ' +
+          'llama-server 是 CPU 版（無 Vulkan/CUDA 後端）。請在模型管理按' +
+          '「下載 GPU 版 llama-server（Vulkan）」下載一次後再啟動，' +
+          '或把執行裝置改為 CPU。');
+        err.code = 'gpu-runtime-missing';
+        throw err;
+      }
     }
     await stop();
     const preferred = (opts.port === undefined || opts.port === null)
@@ -1018,12 +1139,12 @@ function createInferenceManager(deps) {
         port = await findFreePort(0);
         continue;
       }
-      const args = buildLlamaArgs(modelPath, port);
+      const args = buildLlamaArgs(modelPath, port, null, dev);
       childLogTail = '';
       let exited = null;
       /* cwd 設在 server 目錄：同目錄 DLL 與 ggml-cpu-* backend 載入最穩 */
-      child = spawnImpl(detected.path, args,
-        { windowsHide: true, cwd: path.dirname(detected.path) });
+      child = spawnImpl(serverPath, args,
+        { windowsHide: true, cwd: path.dirname(serverPath) });
       const thisChild = child;
       const onData = (d) => {
         childLogTail = (childLogTail + d.toString('utf8')).slice(-4000);
@@ -1052,9 +1173,11 @@ function createInferenceManager(deps) {
           kind: 'llama',
           model: path.basename(modelPath),
           modelPath, port, baseUrl,
-          serverPath: detected.path,
-          serverSource: detected.source || '',
-          bundled: !!detected.bundled,
+          serverPath, serverSource,
+          bundled: !!detected.bundled && serverPath === detected.path,
+          device: dev.device, gpuIndex: dev.gpuIndex,
+          gpuLayers: dev.gpuLayers, gpuName: dev.gpuName,
+          deviceNote: dev.note,
           pid: thisChild.pid || null,
           startedAt: new Date().toISOString()
         };
@@ -1120,14 +1243,15 @@ function createInferenceManager(deps) {
   /* 綜合狀態：目前推論 + llama-server 偵測 + Ollama 偵測。 */
   async function fullStatus(opts) {
     opts = opts || {};
-    const [ollama] = await Promise.all([
-      probeOllama({ ollamaUrl: opts.ollamaUrl, fetchImpl })
+    const [ollama, gpus] = await Promise.all([
+      probeOllama({ ollamaUrl: opts.ollamaUrl, fetchImpl }),
+      detectGpus(opts)
     ]);
     return {
       inference: status(),
       llamaServer: detectLlamaServer({ explicitPath: opts.serverPath, extraDirs: opts.extraDirs, dir: opts.dir, bundledDir: opts.bundledDir }),
       llamaRuntime: llamaRuntimeInfo(opts.dir, opts),
-      ollama,
+      ollama, gpus,
       downloads: listActiveDownloads()
     };
   }
@@ -1144,7 +1268,9 @@ module.exports = {
   validRepoId, validFileName, localModelPath, destDirPath, decodeRepoFolder, redactToken,
   hfSearch, hfFiles, downloadModel, cancelDownload, listActiveDownloads,
   listLocalModels, detectLlamaServer, probeOllama, ollamaPull,
-  LLAMA_RUNTIME, llamaRuntimeDir, llamaRuntimeServerPath, llamaRuntimeInfo,
+  LLAMA_RUNTIME, LLAMA_RUNTIME_VULKAN, runtimeSpec, serverHasGpuBackend,
+  parseGpuList, detectGpus, resolveDevice,
+  llamaRuntimeDir, llamaRuntimeServerPath, llamaRuntimeInfo,
   bundledLlamaDirs, bundledLlamaServerPath, findFreePort, isPortInUseLog,
   installLlamaRuntime, extractRuntimeZip, isRuntimeEntry, buildLlamaArgs,
   isMmproj, findMmprojPair, siblingMmproj,
