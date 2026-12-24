@@ -93,7 +93,7 @@ check('index.html CSP 允許 wasm',
   read('src/renderer/index.html').includes('wasm-unsafe-eval'));
 
 /* 簽章 fixture 跨實作驗證 */
-const signed = fs.readFileSync(path.join(ROOT, 'test/fixtures/signed-sample.pdf'));
+const signed = Buffer.from(fs.readFileSync(path.join(ROOT, 'test/fixtures/signed-sample.pdf.b64'), 'utf8').replace(/\s/g, ''), 'base64');
 const verify = require(path.join(ROOT, 'src/protect3.js')).verifySignatures(signed);
 check('signed fixture JS 驗證 valid',
   Array.isArray(verify) && verify.length === 1 && verify[0].verdict === 'valid',
