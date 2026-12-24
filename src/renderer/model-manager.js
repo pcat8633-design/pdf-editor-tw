@@ -12,6 +12,87 @@
 const B = window.AppBridge;
 const $ = (s, root) => (root || document).querySelector(s);
 const esc = (s) => B.esc(String(s == null ? '' : s));
+const Llm = window.LlmCore || null;
+const VC_REDIST_URL = (Llm && Llm.VC_REDIST_URL) ||
+  'https://aka.ms/vs/17/release/vc_redist.x64.exe';
+/* 錯誤正規化：Tauri invoke 以純字串 reject、Electron IPC 包前綴、
+   物件缺 message 時，直接讀 message 會變 undefined——一律經此還原真因。 */
+function errText(e, fallback) {
+  if (Llm && Llm.normalizeError) return Llm.normalizeError(e, fallback);
+  if (typeof e === 'string' && e.trim()) return e.trim();
+  if (e && typeof e.message === 'string' && e.message.trim()) return e.message.trim();
+  return fallback || '未知錯誤（後端沒有回傳錯誤細節）';
+}
+function llamaErrText(e) {
+  return (Llm && Llm.llamaStartErrorText) ? Llm.llamaStartErrorText(e) : errText(e);
+}
+/* 缺 VC++ runtime（0xC0000135 / 缺 MSVCP140 等 DLL），或程序無輸出就結束
+   （載入階段失敗的典型樣子）時，介面直接顯示官方下載連結。 */
+function needsVcHelp(e) {
+  if (Llm && Llm.isMissingVcRuntime && Llm.isMissingVcRuntime(e)) return true;
+  return /stderr 為空|沒有輸出任何訊息/.test(errText(e, ''));
+}
+function vcHelpHtml() {
+  return '<div class="mm-vc-help" id="mm-vc-help" hidden>' +
+    '<b>缺少 Microsoft VC++ runtime？</b>' +
+    '<span>llama-server 需要 VC++ 2015-2022 x64 Redistributable 才能啟動。</span>' +
+    '<a id="mm-vc-link" class="mm-vc-link" href="' + VC_REDIST_URL + '">' +
+    '下載 Microsoft VC++ 2015-2022 x64 Redistributable（官方）</a>' +
+    '<span>下載安裝完成後，請<b>重啟本程式</b>，再重新啟動模型。</span></div>';
+}
+function showVcHelp(show) {
+  const el = panel && $('#mm-vc-help', panel);
+  if (el) el.hidden = !show;
+}
+/* 一鍵複製錯誤詳情：wang 回報時貼上即可看出真因（exit code/stderr/
+   參數/路徑）。不含 HF token / API 金鑰。 */
+let lastErrorDetailText = '';
+function showErrorDetail(title, err, extra) {
+  const detail = [
+    '【繁中 PDF 編輯器 錯誤詳情】',
+    '時間：' + new Date().toISOString(),
+    '執行環境：' + (window.__APP_RUNTIME__ === 'tauri' ? 'Tauri' : 'Electron'),
+    '項目：' + title,
+    extra || '',
+    '錯誤：' + llamaErrText(err)
+  ].filter(Boolean).join('\n');
+  lastErrorDetailText = detail;
+  const box = panel && $('#mm-error-box', panel);
+  const pre = panel && $('#mm-error-detail', panel);
+  if (pre) pre.textContent = detail;
+  if (box) box.hidden = false;
+  return detail;
+}
+function hideErrorDetail() {
+  const box = panel && $('#mm-error-box', panel);
+  if (box) box.hidden = true;
+  lastErrorDetailText = '';
+}
+async function copyErrorDetail() {
+  if (!lastErrorDetailText) { msg('目前沒有錯誤詳情可複製。'); return; }
+  try {
+    await window.api.clipboardText(lastErrorDetailText);
+    msg('錯誤詳情已複製，貼上即可回報（不含 token/金鑰）。');
+  } catch (e) {
+    try {
+      await navigator.clipboard.writeText(lastErrorDetailText);
+      msg('錯誤詳情已複製，貼上即可回報（不含 token/金鑰）。');
+    } catch (e2) {
+      msg('複製失敗（' + errText(e2) + '），請手動選取上方錯誤詳情文字複製。');
+    }
+  }
+}
+/* 連結點擊走既有 openExternal bridge（Electron shell.openExternal /
+   Tauri opener plugin），preventDefault 避免 WebView 內導航吞掉。 */
+async function openVcDownload(ev) {
+  if (ev) ev.preventDefault();
+  try {
+    await window.api.openExternal(VC_REDIST_URL);
+    msg('已開啟官方 VC++ 下載頁：下載安裝後請重啟本程式，再重新啟動模型。');
+  } catch (e) {
+    msg('無法自動開啟下載連結（' + errText(e) + '），請手動開啟：' + VC_REDIST_URL);
+  }
+}
 
 function prefs() {
   B.store.prefs = B.store.prefs || {};
@@ -42,6 +123,9 @@ let currentRepo = null; /* {id, license, gated, files} */
 let activeId = null;    /* 進行中的下載/pull id（取消用） */
 let busy = false;
 let runningInf = null; /* {kind,model,port} 啟停狀態機 */
+let startingModel = null; /* 啟動中的模型名（狀態卡/清單徽章用） */
+let lastStatus = null;    /* 最近一次 modelStatus 結果（狀態卡重繪用） */
+let lastDownload = null;  /* 最近一次下載進度欄位（狀態卡/進度區用） */
 let detectedGpus = [];
 function deviceLabel() {
   const mode = prefs().aiDeviceMode || 'auto';
@@ -70,6 +154,8 @@ function renderGpus(status) {
         ? 'GPU 版 llama-server 已就緒。'
         : '內建 llama-server 是 CPU 版；按啟動時會先下載 GPU 版（Vulkan，約 30 MB），或先按下方按鈕下載。')
     : '未偵測到 GPU，將用 CPU 執行（較慢）。若有顯卡，請確認驅動已安裝後按「重新整理狀態」。';
+  const dc = panel && $('#mm-device-current', panel);
+  if (dc) dc.textContent = '目前選擇：' + deviceLabel();
   const vb = panel && $('#mm-runtime-vulkan', panel);
   if (vb) vb.textContent = hasGpuRuntime
     ? 'GPU 版 llama-server 已下載（Vulkan）'
@@ -134,12 +220,32 @@ function buildPanel() {
     '<p class="hint">從 HuggingFace 下載 GGUF 模型到本機，以 llama-server（llama.cpp）' +
     '或 Ollama 啟動推論；文件內容只在本機處理。搜尋/下載只在你按下按鈕時連網。</p>' +
 
-    '<h4>目前狀態</h4>' +
-    '<div id="mm-status" class="mm-box">尚未查詢…</div>' +
+    '<h4 class="mm-step"><span class="mm-step-no">1</span>目前狀態</h4>' +
+    '<div id="mm-status" class="mm-box mm-status-card">尚未查詢…</div>' +
+    vcHelpHtml() +
+    '<div id="mm-error-box" class="mm-error-box" hidden>' +
+    '<div class="mm-progress-head"><b>啟動失敗詳情</b>' +
+    '<button id="mm-copy-error">複製錯誤詳情</button></div>' +
+    '<pre id="mm-error-detail"></pre>' +
+    '<p class="hint">把這段貼給支援人員或回報 Issue，能直接看出真因' +
+    '（不含 HF token / API 金鑰）。</p></div>' +
     '<div class="row"><button id="mm-refresh">重新整理狀態</button>' +
     '<button id="mm-stop" disabled>停止推論</button></div>' +
+    /* 下載進度放在狀態卡下方常駐顯示，不藏在摺疊區裡 */
+    '<div id="mm-progress-wrap" class="mm-progress-card" hidden>' +
+    '<div class="mm-progress-head"><b id="mm-progress-title">下載進度</b>' +
+    '<span id="mm-progress-percent" class="mm-chip"></span></div>' +
+    '<div class="mm-progress"><div id="mm-progress-fill"></div></div>' +
+    '<div class="mm-progress-grid">' +
+    '<span>檔案：<b id="mm-progress-file">—</b></span>' +
+    '<span>大小：<b id="mm-progress-size">—</b></span>' +
+    '<span>速度：<b id="mm-progress-speed">—</b></span>' +
+    '<span>續傳：<b id="mm-progress-resume">中斷後可續傳（保留 .part 檔）</b></span>' +
+    '</div>' +
+    '<div class="row"><span id="mm-progress-text" class="hint"></span>' +
+    '<button id="mm-cancel">取消</button></div></div>' +
 
-    '<h4>AI 執行裝置（CPU / GPU）</h4>' +
+    '<h4 class="mm-step"><span class="mm-step-no">2</span>AI 執行裝置（CPU / GPU）</h4>' +
     '<div class="row"><label>執行裝置</label>' +
     '<select id="mm-device-mode">' +
     '<option value="auto">自動（有 GPU 用 GPU）</option>' +
@@ -150,12 +256,16 @@ function buildPanel() {
     '<input id="mm-gpu-layers" type="number" min="0" max="999" style="width:80px" ' +
     'title="999=全部層放 GPU（最快）；VRAM 不足時調小"></div>' +
     '<p class="hint" id="mm-gpu-hint">偵測 GPU 中…</p>' +
+    '<p class="hint"><span id="mm-device-current" class="mm-chip"></span> ' +
+    '裝置選擇隨選即時儲存，下次啟動模型生效（執行中的模型不會被中斷）。</p>' +
     '<div class="row"><button id="mm-runtime-vulkan">' +
     '下載 GPU 版 llama-server（Vulkan，約 30 MB）</button></div>' +
 
-    '<h4>已下載模型（啟動/停止）</h4>' +
+    '<h4 class="mm-step"><span class="mm-step-no">3</span>已下載模型（啟動/停止）</h4>' +
+    '<p class="hint mm-relation">「已下載」只是檔案在這台電腦裡；按「啟動」後才會成為' +
+    '目前模型（<b>使用中</b>），總結/翻譯/對話才會用它。切換模型時會先停舊的再啟動新的。</p>' +
     '<div id="mm-local" class="mm-box">載入中…</div>' +
-    '<details><summary><b>搜尋下載新模型</b>（推薦 / HuggingFace）</summary>' +
+    '<details><summary><b>4　搜尋下載新模型</b>（推薦 / HuggingFace）</summary>' +
     '<h4>推薦模型（一鍵下載）</h4>' +
     '<div id="mm-recommended" class="mm-box">載入中…</div>' +
 
@@ -169,14 +279,8 @@ function buildPanel() {
     '<div id="mm-results" class="mm-box mm-scroll">尚未搜尋。</div>' +
     '<div id="mm-files"></div>' +
 
-    '<div id="mm-progress-wrap" hidden>' +
-    '<h4>下載進度</h4>' +
-    '<div class="mm-progress"><div id="mm-progress-fill"></div></div>' +
-    '<div class="row"><span id="mm-progress-text" class="hint"></span>' +
-    '<button id="mm-cancel">取消</button></div></div>' +
-
     '</details>' +
-    '<details><summary><b>進階設定</b>（Ollama / 路徑 / token / port）</summary>' +
+    '<details><summary><b>5　進階設定</b>（Ollama / 路徑 / token / port）</summary>' +
     '<h4>Ollama 模型</h4>' +
     '<div class="row"><label>Ollama 模型名</label>' +
     '<input id="mm-ollama-model" type="text" placeholder="例如 qwen2.5:7b">' +
@@ -206,13 +310,15 @@ function buildPanel() {
     'Windows CPU x64 包、驗證 SHA-256 後自動設定路徑，下載完就能按模型的「啟動」。' +
     '也可以手動指定路徑，或改用 Ollama（https://ollama.com）。</p>' +
     '</details>' +
-    '<p class="hint" id="mm-msg"></p>' +
+    '<p class="hint mm-msg" id="mm-msg" role="status"></p>' +
     '</div>';
   document.body.appendChild(back);
   panel = back;
 
   $('#mm-close', back).addEventListener('click', () => { back.hidden = true; });
   back.addEventListener('click', (e) => { if (e.target === back) back.hidden = true; });
+  $('#mm-vc-link', back).addEventListener('click', openVcDownload);
+  $('#mm-copy-error', back).addEventListener('click', copyErrorDetail);
   $('#mm-refresh', back).addEventListener('click', refreshAll);
   $('#mm-stop', back).addEventListener('click', stopInference);
   $('#mm-search-btn', back).addEventListener('click', doSearch);
@@ -233,7 +339,9 @@ function buildPanel() {
     const layers = parseInt($('#mm-gpu-layers', back).value, 10);
     prefs().aiGpuLayers = (layers >= 0 && layers <= 999) ? layers : 999;
     await savePrefs();
-    msg('執行裝置已設定（下次啟動模型生效）：' + deviceLabel());
+    const dc = $('#mm-device-current', back);
+    if (dc) dc.textContent = '目前選擇：' + deviceLabel();
+    msg('執行裝置已設定（隨選即時儲存，下次啟動模型生效）：' + deviceLabel());
   };
   ['#mm-device-mode', '#mm-gpu-select', '#mm-gpu-layers'].forEach(sel =>
     $(sel, back).addEventListener('change', saveDevice));
@@ -311,6 +419,82 @@ async function refreshAll() {
   await Promise.all([refreshStatus(), refreshLocal()]);
 }
 
+
+/* 狀態卡（#46）：目前模型一眼看懂——使用中/啟動中/未啟動、引擎、裝置、
+   端點、已下載數、下載進度；已下載與使用中的關係寫清楚。 */
+function renderStatusCard(s) {
+  const box = panel && $('#mm-status', panel);
+  if (!box || !s) return;
+  const inf = s.inference || {};
+  const llama = s.llamaServer || {};
+  const ollama = s.ollama || {};
+  const ollamaModels = ollama.models || [];
+  const downloaded = localModels.filter(m => !m.partial && !/mmproj/i.test(m.name));
+  const partials = localModels.filter(m => m.partial && !/mmproj/i.test(m.name));
+  const state = startingModel ? 'starting' : (inf.running ? 'running' : 'idle');
+  const badge = state === 'starting' ? '啟動中'
+    : state === 'running' ? '使用中' : '未啟動';
+  const currentName = startingModel || (inf.running ? inf.model : '') ||
+    '尚未啟動任何模型';
+  const engine = inf.running
+    ? (inf.kind === 'llama' ? 'llama-server（llama.cpp）' : 'Ollama')
+    : (startingModel ? '啟動中…' : '—');
+  const device = inf.running && inf.kind === 'llama'
+    ? (inf.deviceNote || (inf.device === 'gpu' ? 'GPU 執行' : 'CPU 執行'))
+    : deviceLabel();
+  const endpoint = inf.running
+    ? (inf.kind === 'llama' ? 'http://localhost:' + inf.port + '/v1' : inf.baseUrl)
+    : '—';
+  const dl = lastDownload;
+  let html =
+    '<div class="mm-status-head">' +
+    '<span class="mm-dot mm-dot-' + state + '" aria-hidden="true"></span>' +
+    '<div class="mm-status-current"><span class="hint">目前模型</span>' +
+    '<b id="mm-current-model">' + esc(currentName) + '</b></div>' +
+    '<span class="mm-badge mm-badge-' + state + '" id="mm-current-badge">' +
+    badge + '</span></div>' +
+    '<div class="mm-status-grid">' +
+    '<span>引擎：<b>' + esc(engine) + '</b></span>' +
+    '<span>執行裝置：<b>' + esc(device) + '</b></span>' +
+    '<span>端點：<b>' + esc(endpoint || '—') + '</b></span>' +
+    '<span>已下載模型：<b>' + downloaded.length + ' 個</b>' +
+    (partials.length ? '（另有 ' + partials.length + ' 個未完成，可續傳）' : '') +
+    '</span>' +
+    '<span>llama-server：<b>' + (llama.found
+      ? '已就緒' + (llama.path ? '（' + esc(llama.path) + '）' : '')
+      : '尚未安裝') + '</b></span>' +
+    '<span>Ollama：<b>' + (ollama.running
+      ? '執行中（' + esc(ollama.url || '') + '），已有模型：' +
+        (ollamaModels.length ? esc(ollamaModels.join('、')) : '（尚無）')
+      : '未偵測到（' + esc(ollama.url || 'http://localhost:11434') + '）') +
+    '</b></span></div>';
+  if (llama.missingFiles && llama.missingFiles.length)
+    html += '<div class="hint mm-files-warn">⚠ llama-server 檔案不齊全，缺少：' +
+      esc(llama.missingFiles.join('、')) +
+      '。請按「一鍵下載 llama-server」重新取得，或重新安裝本程式' +
+      '（也可能是防毒軟體隔離了 DLL）。</div>';
+  html += '<div class="hint mm-status-note">' + (state === 'running'
+    ? '推論執行中，總結/翻譯/對話已切到此本機端點。要換模型，在下方已下載清單按另一個模型的「切換啟動」。'
+    : state === 'starting'
+      ? '模型載入中（大模型可能需數十秒），就緒後會自動切到此本機端點。'
+      : '目前沒有本機推論在執行。「已下載」不等於使用中——在下方清單按模型的「啟動」，或啟動 Ollama 模型。') +
+    '</div>';
+  html += '<div class="hint" id="mm-status-download">' + (dl
+    ? '下載進度：' + esc(dl.file || '') + '　' + esc(dl.sizeText || '') +
+      (dl.percentText ? '（' + esc(dl.percentText) + '）' : '') +
+      (dl.speedText ? '・' + esc(dl.speedText) : '') +
+      (dl.resumeText ? '・' + esc(dl.resumeText) : '')
+    : '下載進度：目前沒有下載進行中。') + '</div>';
+  if (!llama.found)
+    html += '<div class="row"><button id="mm-runtime-install-status">' +
+      '一鍵下載 llama-server（約 27 MB）</button>' +
+      '<span class="hint">官方 llama.cpp，自動取得後就能按模型的「啟動」；' +
+      '或在進階設定手動指定路徑 / 改用 Ollama。</span></div>';
+  box.innerHTML = html;
+  const rtBtn = $('#mm-runtime-install-status', panel);
+  if (rtBtn) rtBtn.addEventListener('click', () => installRuntime(true));
+}
+
 async function refreshStatus() {
   const box = $('#mm-status', panel);
   try {
@@ -324,36 +508,10 @@ async function refreshStatus() {
     renderDir();
     const inf = s.inference || {};
     runningInf = inf.running ? inf : null;
-    if (localModels.length) renderLocal();
-    const llama = s.llamaServer || {};
+    lastStatus = s;
     const ollama = s.ollama || {};
-    let html = '';
-    if (inf.running) {
-      html += '<div><b>推論執行中</b>：' +
-        (inf.kind === 'llama'
-          ? 'llama-server（' + esc(inf.model) + '，' +
-            esc(inf.deviceNote || (inf.device === 'gpu' ? 'GPU 執行' : 'CPU 執行')) +
-            '，http://localhost:' + inf.port + '/v1）'
-          : 'Ollama（' + esc(inf.model) + '，' + esc(inf.baseUrl) + '）') +
-        '。總結/翻譯已切到此本機端點。</div>';
-    } else {
-      html += '<div>目前沒有本機推論在執行。下載模型後按「啟動」，或啟動 Ollama 模型。</div>';
-    }
-    html += '<div class="hint">llama-server：' +
-      (llama.found ? '已找到（' + esc(llama.path) + '）'
-        : '尚未安裝。按「一鍵下載 llama-server」即可自動取得（官方 llama.cpp，約 27 MB），' +
-          '或在下方手動指定路徑 / 改用 Ollama。') + '</div>';
-    if (!llama.found)
-      html += '<div class="row"><button id="mm-runtime-install-status">' +
-        '一鍵下載 llama-server（約 27 MB）</button></div>';
-    html += '<div class="hint">Ollama：' +
-      (ollama.running
-        ? '執行中（' + esc(ollama.url) + '），已有模型：' +
-          (ollama.models.length ? esc(ollama.models.join('、')) : '（尚無）')
-        : '未偵測到（' + esc(ollama.url || 'http://localhost:11434') + '）') + '</div>';
-    box.innerHTML = html;
-    const rtBtn = $('#mm-runtime-install-status', panel);
-    if (rtBtn) rtBtn.addEventListener('click', () => installRuntime(true));
+    if (localModels.length) renderLocal();
+    renderStatusCard(s);
     const rt = s.llamaRuntime || {};
     const rh = $('#mm-runtime-hint', panel);
     if (rh && rt.version) rh.textContent = rt.installed
@@ -375,10 +533,10 @@ async function refreshStatus() {
       : '';
     const oh = $('#mm-ollama-hint', panel);
     if (oh) oh.textContent = ollama.running
-      ? 'Ollama 已有模型：' + (ollama.models.join('、') || '（尚無，pull 後自動下載）')
+      ? 'Ollama 已有模型：' + ((ollama.models || []).join('、') || '（尚無，pull 後自動下載）')
       : '未偵測到 Ollama：請先安裝並執行 Ollama（https://ollama.com），或改用 llama-server。';
   } catch (e) {
-    box.textContent = '查詢狀態失敗：' + e.message;
+    box.textContent = '查詢狀態失敗：' + errText(e);
   }
 }
 
@@ -398,8 +556,9 @@ async function refreshLocal() {
     renderDir();
     renderRecommended();
     renderLocal();
+    if (lastStatus) renderStatusCard(lastStatus);
   } catch (e) {
-    msg('讀取模型清單失敗：' + e.message);
+    msg('讀取模型清單失敗：' + errText(e));
   }
 }
 
@@ -425,7 +584,7 @@ function renderRecommended() {
     'GB・授權 ' + esc(r.license) + '・Ollama 名稱 ' + esc(r.ollamaModel) + '</span><br>' +
     '<span class="hint">' + esc(r.note) + '</span></div>' +
     (isDownloaded(r.fileName)
-      ? '<span class="hint">已下載</span>'
+      ? '<span class="mm-badge mm-badge-downloaded">已下載</span>'
       : '<button data-rec="' + i + '">一鍵下載</button>') +
     '</div>').join('');
   box.querySelectorAll('[data-rec]').forEach(btn => {
@@ -467,7 +626,7 @@ async function supplementMmproj(model) {
     const cands = detail.files.filter(x => /mmproj/i.test(x.name));
     mmproj = cands.find(x => /f16|bf16/i.test(x.name)) || cands[0] || null;
   } catch (e) {
-    msg('查詢 mmproj 失敗：' + e.message);
+    msg('查詢 mmproj 失敗：' + errText(e));
     return false;
   }
   if (!mmproj) {
@@ -494,7 +653,7 @@ async function supplementMmproj(model) {
     msg('視覺 mmproj 補下載完成（與主模型同一資料夾）：' + mmproj.name + '，視覺功能可用。');
     return true;
   } catch (e) {
-    msg('mmproj 補下載失敗：' + e.message + '。視覺功能仍不可用。');
+    msg('mmproj 補下載失敗：' + errText(e) + '。視覺功能仍不可用。');
     return false;
   }
 }
@@ -505,8 +664,21 @@ function renderLocal() {
     return;
   }
   const visible = localModels.map((m, i) => ({ m, i })).filter(x => !/mmproj/i.test(x.m.name));
+  const stateOf = (m) => m.partial
+    ? (downloadingFile === m.name ? 'downloading' : 'partial')
+    : (runningInf && runningInf.kind === 'llama' && runningInf.model === m.name)
+      ? 'running'
+      : (startingModel === m.name ? 'starting' : 'downloaded');
+  const badgeOf = (m) => ({
+    downloading: '<span class="mm-badge mm-badge-starting">下載中</span>',
+    partial: '<span class="mm-badge mm-badge-partial">未完成・可續傳</span>',
+    running: '<span class="mm-badge mm-badge-running">使用中</span>',
+    starting: '<span class="mm-badge mm-badge-starting">啟動中</span>',
+    downloaded: '<span class="mm-badge mm-badge-downloaded">已下載</span>'
+  })[stateOf(m)];
   box.innerHTML = visible.map(({ m, i }) =>
-    '<div class="mm-item"><div class="mm-item-main"><b>' + esc(m.name) + '</b>' +
+    '<div class="mm-item mm-item-' + stateOf(m) + '"><div class="mm-item-main">' +
+    badgeOf(m) + ' <b>' + esc(m.name) + '</b>' +
     ((m.repoId || m.repoFolder) ? ' <span class="hint">' + esc(m.repoId || decodeRepoFolder(m.repoFolder)) + '</span>' : '') +
     (mmprojState(m).vision
       ? (mmprojState(m).paired
@@ -541,7 +713,7 @@ function renderLocal() {
         await window.api.modelDelete({ path: m.path, dir: prefs().modelDir || '' });
         msg('已刪除模型：' + m.name);
         await refreshLocal();
-      } catch (e) { msg('刪除失敗：' + e.message); }
+      } catch (e) { msg('刪除失敗：' + errText(e)); }
     });
   });
   box.querySelectorAll('[data-start]').forEach(btn => {
@@ -587,7 +759,7 @@ async function doSearch() {
       el.addEventListener('click', () => showFiles(results[Number(el.dataset.result)]));
     });
   } catch (e) {
-    box.textContent = '搜尋失敗：' + e.message;
+    box.textContent = '搜尋失敗：' + errText(e);
   }
 }
 
@@ -618,7 +790,7 @@ async function showFiles(result) {
         { sizeBytesApprox: f.size, license: detail.license || result.license, gated: detail.gated });
     });
   } catch (e) {
-    box.innerHTML = '<p class="hint">讀取檔案列表失敗：' + esc(e.message) + '</p>';
+    box.innerHTML = '<p class="hint">讀取檔案列表失敗：' + esc(errText(e)) + '</p>';
   }
 }
 
@@ -662,7 +834,7 @@ async function downloadWithConfirm(repoId, fileName, known) {
       await runDownload(repoId, mmproj.name, dirOfPath(mainDl && mainDl.path));
       msg('視覺 mmproj 配對完成：啟動主模型時會自動帶 --mmproj，視覺功能可用。');
     } catch (e) {
-      msg('視覺 mmproj 配對下載失敗：' + e.message +
+      msg('視覺 mmproj 配對下載失敗：' + errText(e) +
         '。主模型可作純文字使用，但視覺功能不可用，請重新下載配對。');
     }
   }
@@ -672,7 +844,7 @@ async function runDownload(repoId, fileName, destDir) {
   busy = true;
   downloadingFile = fileName;
   activeId = 'dl-' + Date.now();
-  showProgress('準備下載 ' + fileName + '…', null);
+  showProgress('準備下載 ' + fileName + '…', null, { file: fileName });
   try {
     const r = await window.api.modelDownload({
       id: activeId, repoId, fileName, destDir: destDir || '',
@@ -685,7 +857,7 @@ async function runDownload(repoId, fileName, destDir) {
         '）。按已下載列表的「啟動」即可使用。');
     return r;
   } catch (e) {
-    msg(/取消/.test(e.message) ? e.message : '下載失敗：' + e.message);
+    msg(/取消/.test(errText(e)) ? errText(e) : '下載失敗：' + errText(e));
     throw e;
   } finally {
     busy = false;
@@ -696,30 +868,82 @@ async function runDownload(repoId, fileName, destDir) {
   }
 }
 
-function showProgress(text, percent) {
+function fmtEta(sec) {
+  if (!isFinite(sec) || sec <= 0) return '';
+  if (sec < 60) return '剩約 ' + Math.ceil(sec) + ' 秒';
+  if (sec < 3600) return '剩約 ' + Math.ceil(sec / 60) + ' 分鐘';
+  return '剩約 ' + (sec / 3600).toFixed(1) + ' 小時';
+}
+/* detail: {title, file, sizeText, speedText, resumeText} 進度欄位；
+   同步寫入 lastDownload 供狀態卡顯示。 */
+function showProgress(text, percent, detail) {
   const wrap = $('#mm-progress-wrap', panel);
+  if (!wrap) return;
   wrap.hidden = false;
   $('#mm-progress-text', panel).textContent = text;
-  $('#mm-progress-fill', panel).style.width =
-    (percent === null || percent === undefined ? 0 : percent) + '%';
+  const pct = (percent === null || percent === undefined || !isFinite(percent))
+    ? null : Math.max(0, Math.min(100, percent));
+  $('#mm-progress-fill', panel).style.width = (pct === null ? 0 : pct) + '%';
+  const d = detail || {};
+  const set = (sel, v) => { const el = $(sel, panel); if (el && v) el.textContent = v; };
+  set('#mm-progress-title', d.title || '下載進度');
+  set('#mm-progress-percent', pct === null ? '進行中…' : pct.toFixed(1) + '%');
+  set('#mm-progress-file', d.file);
+  set('#mm-progress-size', d.sizeText);
+  set('#mm-progress-speed', d.speedText);
+  set('#mm-progress-resume', d.resumeText);
+  lastDownload = {
+    file: d.file || (lastDownload && lastDownload.file) || '',
+    sizeText: d.sizeText || '', speedText: d.speedText || '',
+    resumeText: d.resumeText || '',
+    percentText: pct === null ? '' : pct.toFixed(1) + '%'
+  };
+  const sd = $('#mm-status-download', panel);
+  if (sd) sd.textContent = '下載進度：' + lastDownload.file + '　' +
+    lastDownload.sizeText +
+    (lastDownload.percentText ? '（' + lastDownload.percentText + '）' : '') +
+    (lastDownload.speedText ? '・' + lastDownload.speedText : '') +
+    (lastDownload.resumeText ? '・' + lastDownload.resumeText : '');
 }
 function hideProgress() {
   const wrap = panel && $('#mm-progress-wrap', panel);
   if (wrap) wrap.hidden = true;
+  lastDownload = null;
+  if (lastStatus) renderStatusCard(lastStatus);
+}
+function progressDetail(p, fileLabel) {
+  const received = p.received !== undefined ? p.received : p.completed;
+  const sizeText = fmtBytes(received) +
+    (p.total ? ' / ' + fmtBytes(p.total) : '（總大小未知）');
+  const eta = (p.total && p.speedBps && p.total > received)
+    ? fmtEta((p.total - received) / p.speedBps) : '';
+  return {
+    file: fileLabel || downloadingFile || '',
+    sizeText,
+    speedText: p.speedBps
+      ? fmtBytes(p.speedBps) + '/s' + (eta ? '・' + eta : '')
+      : '速度計算中…',
+    resumeText: p.resumedFrom
+      ? '續傳自 ' + fmtBytes(p.resumedFrom) + '（斷點續傳）'
+      : '中斷後可續傳（保留 .part 檔）'
+  };
 }
 function onProgress(p) {
   if (!panel || !activeId || p.id !== activeId) return;
   if (p.kind === 'llama-runtime') {
-    showProgress('下載 llama-server：' + fmtBytes(p.received) +
-      (p.total ? ' / ' + fmtBytes(p.total) : '') +
+    const d = progressDetail(p, 'llama-server（llama.cpp）');
+    d.title = '下載 llama-server';
+    showProgress('下載 llama-server：' + d.sizeText +
       (p.percent !== null && p.percent !== undefined ? '（' + p.percent.toFixed(1) + '%）' : '') +
-      (p.speedBps ? '・' + fmtBytes(p.speedBps) + '/s' : ''), p.percent);
+      (p.speedBps ? '・' + fmtBytes(p.speedBps) + '/s' : ''), p.percent, d);
     return;
   }
   if (p.kind === 'ollama-pull') {
+    const d = progressDetail(p, downloadingFile || 'Ollama 模型');
+    d.title = 'Ollama pull';
     showProgress('Ollama pull：' + (p.status || '') +
       (p.total ? '（' + fmtBytes(p.completed) + ' / ' + fmtBytes(p.total) + '）' : ''),
-      p.percent);
+      p.percent, d);
     return;
   }
   // 清單已下載大小與進度同步（舊版清單停在開啟當下數字，與進度不一致）
@@ -732,12 +956,13 @@ function onProgress(p) {
       renderLocal();
     }
   }
+  const d = progressDetail(p, downloadingFile);
   showProgress(
-    fmtBytes(p.received) + (p.total ? ' / ' + fmtBytes(p.total) : '') +
+    d.sizeText +
     (p.percent !== null && p.percent !== undefined ? '（' + p.percent.toFixed(1) + '%）' : '') +
     (p.speedBps ? '・' + fmtBytes(p.speedBps) + '/s' : '') +
     (p.resumedFrom ? '・續傳' : ''),
-    p.percent);
+    p.percent, d);
 }
 
 /* ---------- 啟動 / 停止 ---------- */
@@ -772,7 +997,8 @@ async function installRuntime(confirmFirst, variant) {
   busy = true;
   activeId = 'runtime-' + Date.now();
   showProgress('準備下載 llama-server（官方 llama.cpp ' +
-    (variant === 'vulkan' ? 'Vulkan GPU 版，約 30 MB' : 'CPU 版，約 27 MB') + '）…', null);
+    (variant === 'vulkan' ? 'Vulkan GPU 版，約 30 MB' : 'CPU 版，約 27 MB') + '）…', null,
+    { title: '下載 llama-server', file: 'llama-server（llama.cpp）' });
   try {
     const r = await window.api.modelRuntimeInstall({
       id: activeId, dir: prefs().modelDir || '', variant: variant || 'cpu'
@@ -788,7 +1014,7 @@ async function installRuntime(confirmFirst, variant) {
     await refreshStatus();
     return r.path;
   } catch (e) {
-    msg(/取消/.test(e.message) ? e.message : '下載 llama-server 失敗：' + e.message);
+    msg(/取消/.test(errText(e)) ? errText(e) : '下載 llama-server 失敗：' + errText(e));
     await refreshStatus();
     return null;
   } finally {
@@ -843,6 +1069,9 @@ async function startLlama(model) {
     }
   } catch (e) { /* 狀態查詢失敗就照原流程啟動，由後端回明確錯誤 */ }
   busy = true;
+  startingModel = model.name;
+  renderLocal();
+  if (lastStatus) renderStatusCard(lastStatus);
   msg('啟動 llama-server 載入 ' + model.name + ' 中（大模型可能需數十秒）…');
   try {
     const r = await window.api.modelStart({
@@ -853,14 +1082,22 @@ async function startLlama(model) {
       gpuIndex: prefs().aiGpuIndex || 0,
       gpuLayers: prefs().aiGpuLayers === undefined ? 999 : prefs().aiGpuLayers
     });
+    showVcHelp(false);
+    hideErrorDetail();
     await applyLlmPrefs(r, 'llama-server 已啟動（' + model.name + '，' +
       (r.deviceNote || (r.device === 'gpu' ? 'GPU 執行' : 'CPU 執行')) +
       '，http://localhost:' + (r.port || prefs().llamaPort || 8080) + '/v1）');
   } catch (e) {
-    msg('啟動失敗：' + e.message);
+    showVcHelp(needsVcHelp(e));
+    showErrorDetail('llama-server 啟動失敗', e,
+      '模型：' + model.name + '；裝置選擇：' + deviceLabel());
+    msg('啟動失敗：' + llamaErrText(e));
     await refreshStatus();
   } finally {
     busy = false;
+    startingModel = null;
+    renderLocal();
+    if (lastStatus) renderStatusCard(lastStatus);
   }
 }
 
@@ -869,8 +1106,12 @@ async function startOllama() {
   const model = $('#mm-ollama-model', panel).value.trim();
   if (!model) { msg('請先填 Ollama 模型名（例如 qwen2.5:7b）。'); return; }
   busy = true;
+  startingModel = model;
+  downloadingFile = model;
+  if (lastStatus) renderStatusCard(lastStatus);
   activeId = 'pull-' + Date.now();
-  showProgress('Ollama pull / 載入 ' + model + ' 中…', null);
+  showProgress('Ollama pull / 載入 ' + model + ' 中…', null,
+    { title: 'Ollama pull', file: model });
   try {
     const r = await window.api.modelStart({
       kind: 'ollama', ollamaModel: model, id: activeId,
@@ -878,23 +1119,31 @@ async function startOllama() {
     });
     await applyLlmPrefs(r, 'Ollama 模型已啟動（' + model + '）');
   } catch (e) {
-    msg(/取消/.test(e.message) ? e.message : 'Ollama 啟動失敗：' + e.message);
+    if (!/取消/.test(errText(e)))
+      showErrorDetail('Ollama 啟動失敗', e, '模型：' + model);
+    msg(/取消/.test(errText(e)) ? errText(e) : 'Ollama 啟動失敗：' + errText(e));
     await refreshStatus();
   } finally {
     busy = false;
+    startingModel = null;
+    downloadingFile = null;
     activeId = null;
     hideProgress();
+    if (lastStatus) renderStatusCard(lastStatus);
   }
 }
 
 async function stopInference() {
   try {
     await window.api.modelStop();
+    showVcHelp(false);
     msg('本機推論已停止。LLM 設定仍指向本機端點；要改回雲端 API 請到偏好設定 → AI / LLM。');
   } catch (e) {
-    msg('停止失敗：' + e.message);
+    msg('停止失敗：' + errText(e));
   }
   await refreshStatus();
 }
 
-window.ModelManagerUI = { openPanel, refreshAll, _test: { isVisionModel, pairedMmproj, mmprojState } };
+window.ModelManagerUI = { openPanel, refreshAll,
+  _test: { isVisionModel, pairedMmproj, mmprojState, errText, needsVcHelp,
+    VC_REDIST_URL, showVcHelp, showErrorDetail } };

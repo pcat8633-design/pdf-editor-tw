@@ -26,18 +26,52 @@ const check = (n, ok, d) => { ok ? pass++ : fail++; console.log((ok ? 'PASS ' : 
   check('bookmarkZoom fit', V8.bookmarkZoomValue('fit', 1.5) === null);
   check('readRate clamp', V8.clampNum(9, 0.5, 2, 1) === 2 && V8.clampNum('x', 0.5, 2, 1) === 1);
 
-  // renderer 消費點存在（每項偏好在程式中有讀取處）
-  const srcAll = ['src/renderer/app.js','src/renderer/ux.js','src/renderer/shell.js',
-    'src/renderer/v8.js','src/renderer/app3.js','src/renderer/v6.js','src/renderer/bridge.js']
-    .map(f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8')).join('\n');
-  const wired = ['smoothZoom','notePopup','highlightFields','ocrLang','ocrDpi','ocrPreprocess',
-    'optimizeOnSave','printFit','encryptMethod','warnCoverText','organization','docLanguage',
-    'altAccessKeys','thumbBatch','renderScaleCap','textCachePages','a11yLang','a11yTitleFromFile',
-    'readRate','readPitch','embedFonts','measureUnit','measureDecimals','stampDefault',
-    'stampDateFormat','bookmarkZoom','newPageSize','attachWarnSize','layerDefaultVisible',
-    'jsEnabled','jsConsoleLimit','updateAutoCheck','recoveryEnabled'];
-  wired.forEach(k => check('消費點 ' + k, srcAll.includes(k)));
-  check('UNWIRED 為空', /UNWIRED_PREFS = new Set\(\[\]\)/.test(srcAll));
+/* 嚴格消費點檢查（併入 scripts/property-audit.js 的嚴格版，修盲點）：
+   消費來源 = renderer 全部 JS + src/*.js，排除定義檔 src/v8-core.js
+   （含定義檔時每個 key 都命中自己的定義，永遠通過）；
+   且只認 prefs 物件讀取 / key 字串字面參照，同名函式與其他物件欄位
+   （restoreSession()、v3store.layout、entry.signerName）不算接線。
+   掃描前剝除註解，避免註解裡寫 key 名就假通過。 */
+function stripComments(src) {
+  let out = '', i = 0, q = null;
+  while (i < src.length) {
+    const c = src[i], n = src[i + 1];
+    if (q) { out += c; if (c === '\\') { out += n || ''; i += 2; continue; }
+      if (c === q) q = null; i++; continue; }
+    if (c === "'" || c === '"' || c === '`') { q = c; out += c; i++; continue; }
+    if (c === '/' && n === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
+    if (c === '/' && n === '*') { i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++; i += 2; continue; }
+    out += c; i++;
+  }
+  return out;
+}
+function strictUnwiredPrefs(ROOT, prefKeys) {
+  const files = fs.readdirSync(path.join(ROOT, 'src/renderer'))
+    .filter(f => f.endsWith('.js') && f !== 'acad-ts.min.js').map(f => 'src/renderer/' + f)
+    .concat(fs.readdirSync(path.join(ROOT, 'src'))
+      .filter(f => f.endsWith('.js') && f !== 'v8-core.js').map(f => 'src/' + f));
+  const texts = files.map(f => stripComments(fs.readFileSync(path.join(ROOT, f), 'utf8')));
+  return prefKeys.filter(k => {
+    const read = new RegExp(
+      '(prefs\\(\\)|prefs3?|store\\.prefs|s0?\\.prefs|\\bp)\\s*\\.\\s*' + k + '\\b' +
+      '|\\.prefs[^)\\n]*\\)\\s*\\.\\s*' + k + '\\b' +
+      '|[\'"]' + k + '[\'"]');
+    return !texts.some(t => read.test(t));
+  });
+}
+  const ROOT = path.join(__dirname, '..');
+  const unwired = strictUnwiredPrefs(ROOT, keys);
+  check('全部 ' + keys.length + ' 項偏好嚴格消費點檢查（排除定義檔）',
+    unwired.length === 0, unwired.join(','));
+  keys.forEach(k => check('消費點 ' + k, !unwired.includes(k)));
+  const v8js = fs.readFileSync(path.join(ROOT, 'src/renderer/v8.js'), 'utf8');
+  check('UNWIRED 為空', /UNWIRED_PREFS = new Set\(\[\]\)/.test(v8js));
+  check('舊 layout 值遷移 compact→minimal / wide→standard',
+    V8.mergePrefs({ layout: 'compact' }).layout === 'minimal' &&
+    V8.mergePrefs({ layout: 'wide' }).layout === 'standard' &&
+    V8.mergePrefs({ layout: 'reading' }).layout === 'reading');
+  check('舊設定值相容不報錯', V8.mergePrefs({ notePopup: false, email: 'a@b.c' }).email === 'a@b.c');
 
   // 加密演算法真的不同（/V 版本）
   const doc = await PDFLib.PDFDocument.create(); doc.addPage([595, 842]);

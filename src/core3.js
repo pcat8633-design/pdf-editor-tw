@@ -957,12 +957,21 @@
      items: pdfjs text items {str, transform:[a,b,c,d,x,y], width, height}
      先依 y 分行、行內依大間隔切段（表格欄位），再依行距/對齊/字級合併成段落區塊 */
   function groupTextBlocks(items) {
-    var norm = (items || []).filter(function (it) { return it && it.str && it.str.trim(); })
-      .map(function (it) {
-        var size = Math.abs(it.transform[3]) || it.height || 12;
-        return { str: it.str, x: it.transform[4], y: it.transform[5],
-          w: it.width || it.str.length * size * 0.6, size: size };
-      });
+    /* 目錄頁掉字根因（wang 實機）：子節編號與標題間隔大於切段門檻、章頁碼被
+       定位空白隔開，先被切成不同段，再跨行合併成整頁巨型區塊；編輯時覆蓋框
+       涵蓋不屬於該區塊的標題/點線/頁碼，一併擦掉且以單一字級重畫。
+       修法：同行定位空白/點線連接、點線行不跨行合併、字級/粗體不同不合併，
+       且區塊覆蓋框若涵蓋他人文字就拆回逐行——編輯一處不得擦掉別處。 */
+    var spaces = [];
+    var norm = [];
+    (items || []).forEach(function (it) {
+      if (!it || !it.str || !it.transform) return;
+      var size = Math.abs(it.transform[3]) || it.height || 12;
+      var rec = { str: it.str, x: it.transform[4], y: it.transform[5],
+        w: it.width || it.str.length * size * 0.6, size: size,
+        fontName: it.fontName || '' };
+      if (it.str.trim()) norm.push(rec); else spaces.push(rec);
+    });
     if (!norm.length) return [];
     norm.sort(function (a, b) { return b.y - a.y || a.x - b.x; });
     var lines = [];
@@ -971,12 +980,26 @@
       if (!line) { line = { y: it.y, items: [] }; lines.push(line); }
       line.items.push(it);
     });
+    var leaderRe = /\.{3,}|…{2,}|·{3,}/;
     var segments = [];
     lines.forEach(function (line) {
       line.items.sort(function (a, b) { return a.x - b.x; });
       var seg = null;
       line.items.forEach(function (it) {
-        if (!seg || it.x - (seg.x + seg.w) > Math.max(24, it.size * 2.6)) {
+        var join = false;
+        if (seg) {
+          var gap = it.x - (seg.x + seg.w);
+          var segText = seg.parts.map(function (p) { return p.str; }).join(' ');
+          // 定位空白（tab）橫跨間隔 = 同一行排版（章標題→頁碼），不是欄位
+          var bridged = spaces.some(function (sp) {
+            return Math.abs(sp.y - it.y) <= Math.max(2, it.size * 0.45) &&
+              sp.x <= seg.x + seg.w + 2 && sp.x + sp.w >= it.x - 2;
+          });
+          join = gap <= Math.max(24, it.size * 2.6) || bridged ||
+            // 點線引導（目錄）：編號與標題/頁碼是同一行，即使間隔較大
+            (gap <= 72 && (leaderRe.test(segText) || leaderRe.test(it.str)));
+        }
+        if (!join) {
           seg = { x: it.x, y: it.y, w: it.w, size: it.size, parts: [it] };
           segments.push(seg);
         } else {
@@ -990,19 +1013,30 @@
       seg.text = seg.parts.map(function (p) { return p.str; }).join(' ')
         .replace(/\s+/g, ' ').trim();
       seg.h = seg.size * 1.25;
+      seg.leader = leaderRe.test(seg.text);
+      var boldChars = 0, italicChars = 0, totalChars = 0;
+      seg.parts.forEach(function (p) {
+        var n = p.str.trim().length;
+        totalChars += n;
+        if (/bold|black|heavy|semibold|demibold/i.test(p.fontName)) boldChars += n;
+        if (/italic|oblique/i.test(p.fontName)) italicChars += n;
+      });
+      seg.bold = totalChars > 0 && boldChars > totalChars / 2;
+      seg.italic = totalChars > 0 && italicChars > totalChars / 2;
     });
     segments.sort(function (a, b) { return b.y - a.y || a.x - b.x; });
     var blocks = [];
     segments.forEach(function (seg) {
       var best = null;
-      blocks.forEach(function (b) {
+      if (!seg.leader) blocks.forEach(function (b) {
         var last = b.lines[b.lines.length - 1];
+        if (last.leader) return; // 目錄/點線行逐行獨立，不與上下行合併
         var gap = last.y - seg.y;
         var sizeRatio = Math.max(b.fontSize, seg.size) / Math.min(b.fontSize, seg.size);
         var overlap = Math.min(b.x + b.w, seg.x + seg.w) - Math.max(b.x, seg.x);
         var leftClose = Math.abs(b.x - seg.x) < 36;
-        if (gap > seg.size * 0.4 && gap < Math.max(b.fontSize, seg.size) * 2.0 &&
-            sizeRatio < 1.4 && (overlap > 0 || leftClose)) {
+        if (gap > seg.size * 0.4 && gap < Math.max(b.fontSize, seg.size) * 1.7 &&
+            sizeRatio < 1.15 && !!last.bold === !!seg.bold && (overlap > 0 || leftClose)) {
           if (!best || gap < best._gap) { best = b; best._gap = gap; }
         }
       });
@@ -1020,12 +1054,30 @@
       blk.top = Math.max.apply(null, blk.lines.map(function (l) { return l.y + l.size; }));
       blk.h = blk.top - blk.y;
     });
+    /* 不變量：區塊覆蓋框不得涵蓋不屬於它的文字，否則編輯/覆蓋/翻譯取代時
+       會把別人的字一起擦掉。涵蓋到就拆回逐行區塊。 */
+    var safe = [];
+    blocks.forEach(function (b) {
+      var coversForeign = b.lines.length > 1 && segments.some(function (seg) {
+        if (b.lines.indexOf(seg) >= 0) return false;
+        var cx = seg.x + seg.w / 2, cy = seg.y + seg.size / 2;
+        return cx > b.x && cx < b.x + b.w && cy > b.y && cy < b.y + b.h;
+      });
+      if (!coversForeign) { safe.push(b); return; }
+      b.lines.forEach(function (seg) {
+        safe.push({ x: seg.x, y: seg.y - seg.size * 0.25, w: seg.w,
+          top: seg.y + seg.size, h: seg.size * 1.25, fontSize: seg.size, lines: [seg] });
+      });
+    });
+    blocks = safe;
     blocks.forEach(function (b) {
       delete b._gap;
       b.lines.sort(function (a, c) { return c.y - a.y || a.x - c.x; });
       b.text = b.lines.map(function (l) { return l.text; }).join('\n');
       var sizes = b.lines.map(function (l) { return l.size; }).sort(function (a, c) { return a - c; });
       b.fontSize = Math.round(sizes[Math.floor(sizes.length / 2)] * 10) / 10;
+      b.bold = b.lines.every(function (l) { return l.bold; });
+      b.italic = b.lines.every(function (l) { return l.italic; });
       b.lineHeight = b.lines.length > 1
         ? Math.round(((b.lines[0].y - b.lines[b.lines.length - 1].y) / (b.lines.length - 1)) / b.fontSize * 100) / 100
         : 1.3;

@@ -476,8 +476,20 @@ async function restoreSession(session) {
   return opened;
 }
 let recoveryTimer = null;
+function autosaveSecs() {
+  const v = B.store && B.store.prefs ? B.store.prefs.autosaveRecovery : undefined;
+  return v == null ? 20 : Math.max(0, Math.min(3600, Number(v) || 0));
+}
+function scheduleRecovery() { // 依偏好 autosaveRecovery 秒數排程，0=關閉；改偏好即重排
+  clearTimeout(recoveryTimer);
+  const secs = autosaveSecs();
+  if (!secs) return;
+  recoveryTimer = setTimeout(async () => { await autosaveRecovery(); scheduleRecovery(); },
+    secs * 1000);
+}
 async function autosaveRecovery() {
   if (B.store && B.store.prefs && B.store.prefs.recoveryEnabled === false) return;
+  if (!autosaveSecs()) return;
   B.saveDocState();
   const docs = collectSessionDocs();
   if (!docs.length) return;
@@ -492,6 +504,11 @@ async function checkRecovery() {
   try {
     const s0 = await window.api.storeGet();
     if (s0 && s0.prefs && s0.prefs.recoveryEnabled === false) return;
+    if (s0 && s0.prefs && s0.prefs.restoreSession === false) {
+      // 偏好關閉還原提示：不跳窗，清掉復原指標避免日後開回來跳舊提示
+      try { await window.api.storeSet({ v6recovery: null }); } catch (e) { /* ignore */ }
+      return;
+    }
   } catch (e) { /* ignore */ }
   try {
     const s = await window.api.storeGet();
@@ -756,12 +773,13 @@ document.querySelectorAll('#side-tabs button[data-side]').forEach(btn => {
 });
 
 Object.assign(B.actions, v6actions);
-window.V6Layer = { actions: v6actions, restoreSession, autosaveRecovery, checkRecovery, navHistory };
+window.V6Layer = { actions: v6actions, restoreSession, autosaveRecovery, checkRecovery, navHistory, rescheduleRecovery: scheduleRecovery };
 
 /* 啟動：復原提示 + 定期自動保存工作狀態 */
 setTimeout(() => { checkRecovery(); }, 600);
-recoveryTimer = setInterval(autosaveRecovery, 20000);
+scheduleRecovery();
 window.addEventListener('pdf-nav', () => {
+  if (!autosaveSecs()) return;
   clearTimeout(recoveryTimer);
-  recoveryTimer = setTimeout(autosaveRecovery, 3000);
+  recoveryTimer = setTimeout(async () => { await autosaveRecovery(); scheduleRecovery(); }, 3000);
 });

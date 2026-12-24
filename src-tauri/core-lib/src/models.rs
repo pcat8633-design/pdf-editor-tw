@@ -48,6 +48,54 @@ pub const LLAMA_VULKAN_URL: &str = "https://github.com/ggml-org/llama.cpp/releas
 pub const LLAMA_VULKAN_SHA256: &str =
     "bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8";
 pub const LLAMA_VULKAN_SIZE: u64 = 31_158_122;
+pub const VC_REDIST_URL: &str = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
+/// llama-server 相依 DLL（b13642 官方包 import 表核對，與 JS 同清單）。
+pub const LLAMA_CORE_FILES: &[&str] = &[
+    "llama-server-impl.dll", "llama-common.dll", "llama.dll", "mtmd.dll",
+    "ggml.dll", "ggml-base.dll", "libomp.dll",
+];
+/// 啟動前檔案齊全性檢查：回缺失/損壞檔案清單（空=齊全）。
+/// 缺檔明確報哪個檔，不等載入器丟 0xC0000135 才猜。
+pub fn llama_missing_files(server_path: &Path, require_vulkan: bool) -> Vec<String> {
+    let dir = server_path.parent().unwrap_or_else(|| Path::new(""));
+    let mut missing: Vec<String> = Vec::new();
+    let mut required: Vec<&str> = LLAMA_CORE_FILES.to_vec();
+    if require_vulkan {
+        required.push("ggml-vulkan.dll");
+    }
+    for name in required {
+        match std::fs::metadata(dir.join(name)) {
+            Ok(m) if m.len() > 0 => {}
+            Ok(_) => missing.push(format!("{}（大小為 0，檔案損壞）", name)),
+            Err(_) => missing.push(name.to_string()),
+        }
+    }
+    let has_cpu_backend = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten().any(|e| {
+                let n = e.file_name().to_string_lossy().to_lowercase();
+                n.starts_with("ggml-cpu-") && n.ends_with(".dll")
+            })
+        })
+        .unwrap_or(false);
+    if !has_cpu_backend {
+        missing.push("ggml-cpu-*.dll（CPU backend，至少需一個）".to_string());
+    }
+    missing
+}
+pub fn format_exit_code(code: i32) -> String {
+    format!("{}（0x{:08X}）", code, code as u32)
+}
+pub fn exit_code_meaning(code: i32) -> &'static str {
+    match code {
+        -1073741515 => "找不到 DLL（STATUS_DLL_NOT_FOUND）：常見是缺 Microsoft VC++ runtime（x64 版），也可能是程式內建 DLL 遺失或被防毒軟體隔離",
+        -1073741701 => "DLL/執行檔架構不符或檔案損壞（STATUS_INVALID_IMAGE_FORMAT，例如 x86/x64 混用）",
+        -1073741795 => "CPU 不支援該程式使用的指令（STATUS_ILLEGAL_INSTRUCTION，可能是 ggml-cpu variant 與 CPU 不符）",
+        -1073741819 => "程式存取違規崩潰（STATUS_ACCESS_VIOLATION，常見於 GPU/Vulkan 驅動或模型檔損壞）",
+        -1073741502 => "DLL 初始化失敗（STATUS_DLL_INIT_FAILED，常見於驅動/runtime 版本不符）",
+        _ => "",
+    }
+}
 
 pub fn llama_runtime_dir_variant(model_dir: &Path, variant: &str) -> PathBuf {
     model_dir.join("runtime").join(format!(
@@ -1028,6 +1076,25 @@ pub fn detect_llama_server(
     model_dir: &str,
     bundled_dir: Option<&str>,
 ) -> Value {
+    let mut r = detect_llama_server_inner(explicit_path, model_dir, bundled_dir);
+    // 狀態查詢就先告訴 UI 缺哪些 DLL
+    if r["found"] == json!(true) {
+        if let Some(path) = r["path"].as_str().map(|p| p.to_string()) {
+            if cfg!(windows) && path.to_lowercase().ends_with(".exe") {
+                let missing = llama_missing_files(Path::new(&path), false);
+                r["filesOk"] = json!(missing.is_empty());
+                r["missingFiles"] = json!(missing);
+            }
+        }
+    }
+    r
+}
+
+fn detect_llama_server_inner(
+    explicit_path: &str,
+    model_dir: &str,
+    bundled_dir: Option<&str>,
+) -> Value {
     if !explicit_path.is_empty() {
         let found = Path::new(explicit_path).exists();
         return json!({
@@ -1691,7 +1758,68 @@ pub fn start_inference(
     }
 }
 
+/// 自動修復退回：mmproj 載入失敗 -> 純文字模式重試；
+/// 自動裝置模式下 GPU/Vulkan 啟動失敗 -> CPU 重試。
+/// 使用者明確選 GPU 時不擅自退回，誠實報錯。
 fn start_llama(opts: &Value) -> Result<Value, String> {
+    let mut cur = opts.clone();
+    let mut notes: Vec<String> = Vec::new();
+    let mut force_cpu = false;
+    let mut no_mmproj = false;
+    for _ in 0..3 {
+        match start_llama_once(&cur) {
+            Ok(mut r) => {
+                if !notes.is_empty() {
+                    let note = notes.join("；");
+                    let prev = r["deviceNote"].as_str().unwrap_or("").to_string();
+                    r["deviceNote"] = json!(if prev.is_empty() {
+                        note.clone()
+                    } else {
+                        format!("{}；{}", prev, note)
+                    });
+                    r["fallbackNotes"] = json!(notes);
+                    if let Some(inf) = inference_slot().lock().unwrap().as_mut() {
+                        inf.device_note = r["deviceNote"].as_str().unwrap_or("").to_string();
+                    }
+                }
+                return Ok(r);
+            }
+            Err(e) => {
+                let head = e.split("【錯誤詳情】").next().unwrap_or("");
+                if !no_mmproj
+                    && e.contains("--mmproj")
+                    && head.to_lowercase().contains("mmproj")
+                {
+                    notes.push("視覺 mmproj 載入失敗，已自動改以純文字模式啟動（視覺功能不可用，請補下載相容的 mmproj）".to_string());
+                    no_mmproj = true;
+                    cur["noMmproj"] = json!(true);
+                    continue;
+                }
+                let mode = get_str(&cur, "deviceMode");
+                if (mode.is_empty() || mode == "auto")
+                    && !force_cpu
+                    && e.contains("執行裝置：GPU")
+                {
+                    let first = e.split('。').next().unwrap_or("").to_string();
+                    notes.push(format!(
+                        "GPU（Vulkan）啟動失敗，已自動改用 CPU 啟動（原錯誤：{}）",
+                        first
+                    ));
+                    force_cpu = true;
+                    cur["deviceMode"] = json!("cpu");
+                    continue;
+                }
+                if !notes.is_empty() {
+                    return Err(format!("{}（已嘗試自動退回：{}）", e, notes.join("；")));
+                }
+                return Err(e);
+            }
+        }
+    }
+    Err("llama-server 啟動失敗（自動退回重試後仍失敗）。".to_string())
+}
+
+fn start_llama_once(opts: &Value) -> Result<Value, String> {
     // port 省略/0/"auto" = 自動選空閒埠；給定 port 被佔用自動改埠
     // （strictPort=true 才報錯）。實際埠回在 status.port / llmPrefs。
     let requested_port: Option<u64> = match opts.get("port") {
@@ -1755,7 +1883,31 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
             bundled = false;
         } else {
             return Err(format!(
-                "已選 GPU 執行（{}），但目前的 llama-server 是 CPU 版（無 Vulkan/CUDA 後端）。                 請在模型管理按「下載 GPU 版 llama-server（Vulkan）」下載一次後再啟動，                 或把執行裝置改為 CPU。", gpu_name));
+                "已選 GPU 執行（{}），但目前的 llama-server 是 CPU 版（無 Vulkan/CUDA 後端）。請在模型管理按「下載 GPU 版 llama-server（Vulkan）」下載一次後再啟動，或把執行裝置改為 CPU。【錯誤詳情】執行裝置：GPU（{}）。",
+                gpu_name, gpu_name));
+        }
+    }
+    // 啟動前檔案齊全性自我檢查（Windows exe 才檢查 DLL 清單；
+    // 缺檔明確報哪個檔）。檢查不過不停止目前執行中的推論。
+    if server_path.to_lowercase().ends_with(".exe") {
+        let dir = Path::new(&server_path).parent().unwrap_or_else(|| Path::new(""));
+        // DLL 清單是 Windows 專屬：只在 Windows 強制（Linux mock exe 不擋）
+        if cfg!(windows) {
+            let missing =
+                llama_missing_files(Path::new(&server_path), device == "gpu");
+            if !missing.is_empty() {
+                return Err(format!(
+                    "llama-server 檔案不齊全，無法啟動（缺少/損壞檔案：{}）。目錄：{}。這通常是安裝/解壓不完整，或防毒軟體隔離了 DLL。請在模型管理按「一鍵下載 llama-server」重新取得完整檔案，或重新安裝本程式後再試。【錯誤詳情】llama-server：{}；執行裝置：{}。",
+                    missing.join("、"),
+                    dir.display(),
+                    server_path,
+                    if device == "gpu" {
+                        format!("GPU（{}）", gpu_name)
+                    } else {
+                        "CPU".to_string()
+                    }
+                ));
+            }
         }
     }
     stop_inference();
@@ -1787,7 +1939,8 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
         let mut cmd = Command::new(&server_path);
         let mut extra2 = extra.clone();
         extra2.extend(device_args(&device, gpu_index, gpu_layers));
-        if !model_path.to_lowercase().contains("mmproj") {
+        let no_mmproj = opts.get("noMmproj").and_then(|v| v.as_bool()).unwrap_or(false);
+        if !no_mmproj && !model_path.to_lowercase().contains("mmproj") {
             if let Some(dir) = Path::new(&model_path).parent() {
                 if let Ok(rd) = std::fs::read_dir(dir) {
                     for e in rd.flatten() {
@@ -1801,7 +1954,23 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
                 }
             }
         }
-        cmd.args(build_llama_args(&model_path, port, &extra2));
+        let args = build_llama_args(&model_path, port, &extra2);
+        let err_context = format!(
+            "llama-server：{}；模型：{}；啟動參數：{}；工作目錄：{}；執行裝置：{}",
+            server_path,
+            model_path,
+            args.join(" "),
+            Path::new(&server_path)
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            if device == "gpu" {
+                format!("GPU（{}，Vulkan{}，gpu-layers {}）", gpu_name, gpu_index, gpu_layers)
+            } else {
+                "CPU".to_string()
+            }
+        );
+        cmd.args(&args);
         // cwd 設在 server 目錄：同目錄 DLL 與 ggml-cpu-* backend 載入最穩
         if let Some(parent) = Path::new(&server_path).parent() {
             if !parent.as_os_str().is_empty() {
@@ -1814,9 +1983,24 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("啟動 llama-server 失敗：{}", e))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            format!(
+                "啟動 llama-server 失敗：{}（錯誤種類 {:?}，OS 錯誤碼 {}）。{}【錯誤詳情】{}。",
+                e,
+                e.kind(),
+                e.raw_os_error()
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "無".to_string()),
+                match e.kind() {
+                    std::io::ErrorKind::NotFound =>
+                        "找不到 llama-server 執行檔（檔案可能遺失或被防毒隔離），請在模型管理按「一鍵下載 llama-server」重新取得後再啟動。",
+                    std::io::ErrorKind::PermissionDenied =>
+                        "沒有執行權限：檔案可能被防毒軟體封鎖，或位於唯讀/受保護目錄。請把程式移到一般資料夾、將 llama-server.exe 加入防毒允許清單後再試。",
+                    _ => "",
+                },
+                err_context
+            )
+        })?;
         let pid = child.id();
         let log_tail = Arc::new(Mutex::new(String::new()));
         for stream in [
@@ -1892,6 +2076,10 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
             *inference_slot().lock().unwrap() = Some(inf);
             return Ok(s);
         }
+        if exit_status.is_some() {
+            // exit 可能比 stderr 最後一塊早到，稍等讓輸出收齊再報真因
+            std::thread::sleep(Duration::from_millis(200));
+        }
         let tail = log_tail.lock().unwrap().clone();
         let tail_disp = if tail.trim().is_empty() {
             "（無）".to_string()
@@ -1907,13 +2095,30 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
         };
         match exit_status {
             Some(status) => {
+                let code = status.code();
+                let meaning = code.map(exit_code_meaning).unwrap_or("");
                 last_error = format!(
-                    "llama-server 已結束（exit {}）。llama-server 輸出（末段）：{}。\
-                     若提示缺 MSVCP140.dll / VCRUNTIME140.dll，請安裝 Microsoft \
-                     Visual C++ 2015-2022 x64 Redistributable 後再試。",
-                    status.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
-                    tail_disp
+                    "llama-server 已結束（exit code {}）。{}{}。【錯誤詳情】{}。",
+                    code.map(format_exit_code)
+                        .unwrap_or_else(|| "未知（被訊號終止）".to_string()),
+                    if tail.trim().is_empty() {
+                        "llama-server 沒有輸出任何訊息（stderr 為空）".to_string()
+                    } else {
+                        format!("llama-server 輸出（末段）：{}", tail_disp)
+                    },
+                    if meaning.is_empty() {
+                        String::new()
+                    } else {
+                        format!("。exit code 解讀：{}", meaning)
+                    },
+                    err_context
                 );
+                if code == Some(-1073741515) {
+                    last_error.push_str(&format!(
+                        "若尚未安裝 Microsoft VC++ runtime，請下載安裝官方 Microsoft Visual C++ 2015-2022 x64 Redistributable（{}），安裝完成後重啟本程式再試；若已安裝 x64 版仍失敗，缺的可能是程式內建 DLL（見上方缺檔檢查）或 GPU 驅動的 vulkan-1.dll，請按「複製錯誤詳情」回報。",
+                        VC_REDIST_URL
+                    ));
+                }
                 // 埠被搶走（競態）才換埠重試；模型/記憶體等錯誤直接回報
                 if attempt < max_attempts && is_port_in_use_log(&tail) {
                     port = find_free_port(None, false)?;
@@ -1925,8 +2130,8 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!(
-                    "llama-server 啟動逾時（模型載入太久或記憶體不足）。輸出（末段）：{}",
-                    tail_disp
+                    "llama-server 啟動逾時（模型載入太久或記憶體不足）。輸出（末段）：{}。【錯誤詳情】{}。",
+                    tail_disp, err_context
                 ));
             }
         }
@@ -2589,6 +2794,33 @@ HTTPServer(('127.0.0.1', port), H).serve_forever()
         // 停止後埠釋放
         assert!(TcpListener::bind(("127.0.0.1", port as u16)).is_ok());
         drop(blocker);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn llama_files_check_and_exit_meaning() {
+        // 缺檔檢查：只有 exe 時核心 DLL 與 cpu backend 都要報出
+        let dir = std::env::temp_dir().join(format!("llama-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("llama-server.exe");
+        std::fs::write(&exe, b"MZ-fake").unwrap();
+        let missing = llama_missing_files(&exe, false);
+        assert!(missing.iter().any(|m| m == "llama-server-impl.dll"), "{:?}", missing);
+        assert!(missing.iter().any(|m| m.contains("ggml-cpu-")), "{:?}", missing);
+        // 補齊後通過；require_vulkan 時缺 ggml-vulkan.dll 要報
+        for f in LLAMA_CORE_FILES {
+            std::fs::write(dir.join(f), b"dll").unwrap();
+        }
+        std::fs::write(dir.join("ggml-cpu-x64.dll"), b"dll").unwrap();
+        assert!(llama_missing_files(&exe, false).is_empty());
+        assert!(llama_missing_files(&exe, true)
+            .iter()
+            .any(|m| m == "ggml-vulkan.dll"));
+        // exit code 格式與解讀
+        assert_eq!(format_exit_code(-1073741515), "-1073741515（0xC0000135）");
+        assert!(exit_code_meaning(-1073741515).contains("找不到 DLL"));
+        assert_eq!(exit_code_meaning(1), "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -18,6 +18,7 @@ const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const net = require('net');
+const LlmCore = require('./llm-core.js');
 
 const HF_DEFAULT_BASE = 'https://huggingface.co';
 const LLAMA_DEFAULT_PORT = 8080;
@@ -67,6 +68,47 @@ function llamaRuntimeDir(modelDir, variant) {
 function llamaRuntimeServerPath(modelDir, variant) {
   return path.join(llamaRuntimeDir(modelDir, variant), 'llama-server.exe');
 }
+/* llama-server 相依檔案齊全性（b13642 官方包 import 表核對：
+   exe -> llama-server-impl -> llama-common/mtmd/llama/ggml/ggml-base，
+   ggml-cpu-* backend 執行期載入，libomp 為 OpenMP runtime）。
+   啟動前自我檢查，缺檔明確報哪個檔，不要等載入器丟 0xC0000135。 */
+const LLAMA_CORE_FILES = ['llama-server-impl.dll', 'llama-common.dll',
+  'llama.dll', 'mtmd.dll', 'ggml.dll', 'ggml-base.dll', 'libomp.dll'];
+function checkLlamaServerFiles(serverPath, opts) {
+  opts = opts || {};
+  const dir = path.dirname(String(serverPath || ''));
+  const missing = [], empty = [];
+  const required = LLAMA_CORE_FILES.concat(
+    opts.requireVulkan ? ['ggml-vulkan.dll'] : []);
+  for (const name of required) {
+    const fp = path.join(dir, name);
+    try {
+      const st = fs.statSync(fp);
+      if (!st.size) empty.push(name);
+    } catch (e) { missing.push(name); }
+  }
+  let cpuBackends = [];
+  try {
+    cpuBackends = fs.readdirSync(dir)
+      .filter(n => /^ggml-cpu-.*\.dll$/i.test(n));
+  } catch (e) { /* 目錄不存在，上面已報缺檔 */ }
+  if (!cpuBackends.length)
+    missing.push('ggml-cpu-*.dll（CPU backend，至少需一個）');
+  return { ok: !missing.length && !empty.length, dir, missing, empty, cpuBackends };
+}
+function llamaFilesError(check, serverPath) {
+  const parts = [];
+  if (check.missing.length) parts.push('缺少檔案：' + check.missing.join('、'));
+  if (check.empty.length) parts.push('檔案大小為 0（損壞）：' + check.empty.join('、'));
+  const err = new Error('llama-server 檔案不齊全，無法啟動（' + parts.join('；') +
+    '）。目錄：' + check.dir + '。這通常是安裝/解壓不完整，或防毒軟體隔離了 DLL。' +
+    '請在模型管理按「一鍵下載 llama-server」重新取得完整檔案，或重新安裝本程式後再試。');
+  err.code = 'llama-files-missing';
+  err.missingFiles = check.missing.concat(check.empty);
+  err.serverPath = serverPath;
+  return err;
+}
+
 /* server 目錄是否有 GPU backend DLL（Vulkan 或 CUDA） */
 function serverHasGpuBackend(serverPath) {
   try {
@@ -364,7 +406,7 @@ async function hfGetJson(url, opts) {
   } catch (e) {
     throw new Error(redactToken(
       '連不上 HuggingFace（' + url.split('?')[0] + '）：請確認網路連線。原始錯誤：' +
-      (e && e.message ? e.message : e), opts.token));
+      LlmCore.normalizeError(e), opts.token));
   }
   if (!res.ok) {
     let body = '';
@@ -464,7 +506,7 @@ async function downloadModel(opts) {
         { headers, signal: controller.signal, redirect: 'follow' });
     } catch (e) {
       if (controller.signal.aborted) throw cancelledError(id);
-      throw new Error(redactToken('下載連線失敗：' + (e && e.message ? e.message : e), opts.token));
+      throw new Error(redactToken('下載連線失敗：' + LlmCore.normalizeError(e), opts.token));
     }
 
     if (res.status === 416 && resumedFrom > 0) {
@@ -503,7 +545,7 @@ async function downloadModel(opts) {
       if (controller.signal.aborted || (e && e.code === 'cancelled'))
         throw cancelledError(id);
       throw new Error(redactToken('下載中斷（已保留 .part 檔，可續傳）：' +
-        (e && e.message ? e.message : e), opts.token));
+        LlmCore.normalizeError(e), opts.token));
     }
     await new Promise((resolve, reject) => {
       out.end(err => err ? reject(err) : resolve());
@@ -545,7 +587,8 @@ function siblingMmproj(modelPath) {
 function buildLlamaArgs(modelPath, port, mmprojPath, deviceOpts) {
   const args = ['--model', String(modelPath), '--host', '127.0.0.1',
     '--port', String(parseInt(port, 10) || LLAMA_DEFAULT_PORT)];
-  const mm = (typeof mmprojPath === 'string' && mmprojPath) ? mmprojPath : siblingMmproj(modelPath);
+  const mm = mmprojPath === false ? ''
+    : (typeof mmprojPath === 'string' && mmprojPath) ? mmprojPath : siblingMmproj(modelPath);
   if (mm && !isMmproj(modelPath)) args.push('--mmproj', String(mm));
   const d = deviceOpts || {};
   if (d.device === 'gpu') {
@@ -650,7 +693,7 @@ function listLocalModels(dir) {
 
 /* ---------- llama-server 偵測 ---------- */
 
-function detectLlamaServer(opts) {
+function detectLlamaServerInner(opts) {
   opts = opts || {};
   const exists = opts.existsSync || fs.existsSync;
   if (opts.explicitPath) {
@@ -690,6 +733,20 @@ function detectLlamaServer(opts) {
   return { found: false, path: '', source: '' };
 }
 
+
+function detectLlamaServer(opts) {
+  const r = detectLlamaServerInner(opts);
+  /* 狀態查詢就先告訴 UI 缺哪些 DLL（真實檔案系統才檢查，mock existsSync 跳過） */
+  if (r.found && process.platform === 'win32' &&
+      /\.exe$/i.test(String(r.path || '')) && !(opts && opts.existsSync)) {
+    try {
+      const check = checkLlamaServerFiles(r.path);
+      r.filesOk = check.ok;
+      r.missingFiles = check.missing.concat(check.empty);
+    } catch (e) { /* 檢查失敗不影響偵測結果 */ }
+  }
+  return r;
+}
 
 /* ---------- v11.1 llama-server 一鍵下載/解壓 ---------- */
 
@@ -822,7 +879,7 @@ async function installLlamaRuntime(opts) {
       if (controller.signal.aborted)
         throw new Error('llama-server 下載已取消。');
       throw new Error('下載 llama-server 連線失敗（官方來源 ' + LLAMA_RUNTIME.source +
-        '）：請確認網路連線後再按一次。原始錯誤：' + (e && e.message ? e.message : e));
+        '）：請確認網路連線後再按一次。原始錯誤：' + LlmCore.normalizeError(e));
     }
     if (!res.ok) {
       throw new Error('下載 llama-server 失敗（HTTP ' + res.status + '）：官方檔案可能暫時無法取得，' +
@@ -846,7 +903,7 @@ async function installLlamaRuntime(opts) {
       out.destroy();
       try { fs.unlinkSync(zipPart); } catch (err) { /* ignore */ }
       if (controller.signal.aborted) throw new Error('llama-server 下載已取消。');
-      throw new Error('下載 llama-server 中斷：' + (e && e.message ? e.message : e) +
+      throw new Error('下載 llama-server 中斷：' + LlmCore.normalizeError(e) +
         '。請確認網路後再按一次下載。');
     }
     await new Promise((resolve, reject) => out.end(err => err ? reject(err) : resolve()));
@@ -866,7 +923,7 @@ async function installLlamaRuntime(opts) {
       fs.writeFileSync(path.join(staging, 'llama.cpp-NOTICE.txt'), runtimeNoticeText(spec));
     } catch (e) {
       fs.rmSync(staging, { recursive: true, force: true });
-      throw new Error('解壓 llama-server 失敗：' + (e && e.message ? e.message : e));
+      throw new Error('解壓 llama-server 失敗：' + LlmCore.normalizeError(e));
     } finally {
       try { fs.unlinkSync(zipPart); } catch (e) { /* ignore */ }
     }
@@ -997,6 +1054,70 @@ function isPortInUseLog(text) {
     .test(String(text || ''));
 }
 
+
+/* llama-server 子程序結束/啟動錯誤 -> 看得懂的真因（exit code 含十六進位、
+   signal、stderr 末段）。缺 VC++ runtime（0xC0000135 / 缺 MSVCP140 等 DLL）
+   時明確標示並附官方下載連結；介面端據此顯示可點連結。
+   exited: {kind:'exit', code, signal} 或 {kind:'error', error} */
+function describeLlamaExit(exited, logTail, context) {
+  const tail = String(logTail || '').trim().slice(-800);
+  let text, exitCode = null, vcMissing = false;
+  if (exited && exited.kind === 'error') {
+    const e = exited.error;
+    text = 'llama-server 程序啟動失敗：' + LlmCore.normalizeError(e);
+    if (e && e.code === 'ENOENT')
+      text += '。找不到 llama-server 執行檔（檔案可能遺失或被防毒隔離），' +
+        '請在模型管理按「一鍵下載 llama-server」重新取得後再啟動。';
+    if (e && (e.code === 'EACCES' || e.code === 'EPERM'))
+      text += '。沒有執行權限（' + e.code + '）：檔案可能被防毒軟體封鎖，' +
+        '或位於唯讀/受保護目錄。請把程式移到一般資料夾、將 llama-server.exe ' +
+        '加入防毒允許清單後再試。';
+    vcMissing = LlmCore.isMissingVcRuntime(e);
+  } else {
+    exitCode = exited ? exited.code : null;
+    const signal = exited && exited.signal;
+    text = 'llama-server 已結束（' +
+      (exitCode !== null && exitCode !== undefined
+        ? 'exit code ' + LlmCore.formatExitCode(exitCode)
+        : 'exit code 未知') +
+      (signal ? '，signal ' + signal : '') + '）。';
+    text += tail
+      ? 'llama-server 輸出（末段）：' + tail + '。'
+      : 'llama-server 沒有輸出任何訊息（stderr 為空）。';
+    vcMissing = LlmCore.isMissingVcRuntime({ exitCode }) ||
+      LlmCore.isMissingVcRuntime(tail);
+    if (!vcMissing && !tail)
+      text += '程序在載入階段就結束、且沒有輸出，常見原因是缺少系統 DLL' +
+        '（例如 Microsoft VC++ runtime）；可先下載安裝官方 VC++ ' +
+        '2015-2022 x64 Redistributable（' + LlmCore.VC_REDIST_URL +
+        '），安裝後重啟本程式再試。若仍失敗，請確認模型檔完整、記憶體足夠。';
+  }
+  const meaning = LlmCore.exitCodeMeaning &&
+    LlmCore.exitCodeMeaning(exitCode);
+  if (meaning) text += 'exit code 解讀：' + meaning + '。';
+  if (vcMissing)
+    text += '若尚未安裝 Microsoft VC++ runtime，請下載安裝官方 ' +
+      'Microsoft Visual C++ 2015-2022 x64 Redistributable（' +
+      LlmCore.VC_REDIST_URL + '），安裝完成後重啟本程式再試；' +
+      '若已安裝 x64 版仍失敗，缺的可能是程式內建 DLL（見上方缺檔檢查）' +
+      '或 GPU 驅動的 vulkan-1.dll，請按「複製錯誤詳情」回報。';
+  if (context) {
+    const ctx = [];
+    if (context.serverPath) ctx.push('llama-server：' + context.serverPath);
+    if (context.modelPath) ctx.push('模型：' + context.modelPath);
+    if (context.args) ctx.push('啟動參數：' + context.args.join(' '));
+    if (context.cwd) ctx.push('工作目錄：' + context.cwd);
+    if (context.device) ctx.push('執行裝置：' + context.device);
+    if (ctx.length) text += '【錯誤詳情】' + ctx.join('；') + '。';
+  }
+  const err = new Error(text);
+  err.exitCode = exitCode;
+  err.logTail = tail;
+  if (context) err.context = context;
+  if (vcMissing) err.code = 'vc-runtime-missing';
+  return err;
+}
+
 /* 推論狀態機（單例供主程序用；測試以 factory 建獨立實例）。
    state: {kind:'llama'|'ollama', model, modelPath, port, baseUrl, pid, startedAt} */
 function createInferenceManager(deps) {
@@ -1080,7 +1201,7 @@ function createInferenceManager(deps) {
     return startLlama(opts);
   }
 
-  async function startLlama(opts) {
+  async function startLlamaOnce(opts) {
     const modelPath = String(opts.modelPath || '');
     if (!modelPath || !fs.existsSync(modelPath))
       throw new Error('找不到模型檔：' + (modelPath || '（未指定）') + '，請先下載模型。');
@@ -1119,7 +1240,23 @@ function createInferenceManager(deps) {
           '「下載 GPU 版 llama-server（Vulkan）」下載一次後再啟動，' +
           '或把執行裝置改為 CPU。');
         err.code = 'gpu-runtime-missing';
+        err.device = 'gpu';
         throw err;
+      }
+    }
+    /* 啟動前檔案齊全性自我檢查（Windows exe 才檢查 DLL 清單；
+       缺檔明確報哪個檔，不等載入器丟 0xC0000135 才猜）。
+       檢查不過不停止目前執行中的推論。 */
+    if (/\.exe$/i.test(serverPath)) {
+      /* DLL 清單是 Windows 專屬：只在 win32 強制（Linux mock exe 不擋） */
+      if (process.platform === 'win32' || opts.strictFiles) {
+        const check = checkLlamaServerFiles(serverPath,
+          { requireVulkan: dev.device === 'gpu' });
+        if (!check.ok) {
+          const err = llamaFilesError(check, serverPath);
+          err.device = dev.device;
+          throw err;
+        }
       }
     }
     await stop();
@@ -1139,21 +1276,34 @@ function createInferenceManager(deps) {
         port = await findFreePort(0);
         continue;
       }
-      const args = buildLlamaArgs(modelPath, port, null, dev);
+      const args = buildLlamaArgs(modelPath, port, opts.noMmproj ? false : null, dev);
+      const usedMmproj = args.includes('--mmproj');
+      const errContext = { serverPath, modelPath, args,
+        cwd: path.dirname(serverPath),
+        device: dev.device === 'gpu' ? 'GPU（' + dev.gpuName + '，Vulkan' +
+          dev.gpuIndex + '，gpu-layers ' + dev.gpuLayers + '）' : 'CPU' };
       childLogTail = '';
       let exited = null;
       /* cwd 設在 server 目錄：同目錄 DLL 與 ggml-cpu-* backend 載入最穩 */
-      child = spawnImpl(serverPath, args,
-        { windowsHide: true, cwd: path.dirname(serverPath) });
+      try {
+        child = spawnImpl(serverPath, args,
+          { windowsHide: true, cwd: path.dirname(serverPath) });
+      } catch (e) {
+        const err = describeLlamaExit({ kind: 'error', error: e }, '', errContext);
+        err.device = dev.device; err.usedMmproj = usedMmproj;
+        throw err;
+      }
       const thisChild = child;
       const onData = (d) => {
         childLogTail = (childLogTail + d.toString('utf8')).slice(-4000);
       };
       if (child.stdout) child.stdout.on('data', onData);
       if (child.stderr) child.stderr.on('data', onData);
-      child.on('error', (e) => { exited = exited || ('啟動失敗：' + e.message); });
-      child.on('exit', (code) => {
-        exited = exited || ('llama-server 已結束（exit ' + code + '）');
+      child.on('error', (e) => {
+        exited = exited || { kind: 'error', error: e };
+      });
+      child.on('exit', (code, signal) => {
+        exited = exited || { kind: 'exit', code, signal: signal || null };
         if (child === thisChild) { child = null; state = null; }
       });
       const deadline = Date.now() + (opts.healthTimeoutMs || 180000);
@@ -1183,12 +1333,14 @@ function createInferenceManager(deps) {
         };
         return Object.assign(status(), { llmPrefs: llmPrefsFor(state) });
       }
+      /* exit 事件可能比 stderr 最後一塊早到，稍等讓輸出收齊再報真因 */
+      if (exited) await new Promise(r => setTimeout(r, 200));
       const logTail = childLogTail.trim().slice(-800) || '（無）';
       if (exited) {
         child = null;
-        lastError = new Error(exited + '。llama-server 輸出（末段）：' + logTail +
-          '。若提示缺 MSVCP140.dll / VCRUNTIME140.dll，請安裝 Microsoft ' +
-          'Visual C++ 2015-2022 x64 Redistributable 後再試。');
+        lastError = describeLlamaExit(exited, childLogTail, errContext);
+        lastError.device = dev.device;
+        lastError.usedMmproj = usedMmproj;
         /* 埠被搶走（競態）才換埠重試；模型/記憶體等錯誤直接回報 */
         if (attempt < maxAttempts && isPortInUseLog(childLogTail)) {
           port = await findFreePort(0);
@@ -1197,10 +1349,54 @@ function createInferenceManager(deps) {
         throw lastError;
       }
       await stop();
-      throw new Error('llama-server 啟動逾時（模型載入太久或記憶體不足）。輸出（末段）：' +
-        logTail);
+      const timeoutErr = new Error('llama-server 啟動逾時（模型載入太久或記憶體不足）。輸出（末段）：' +
+        logTail + '【錯誤詳情】llama-server：' + serverPath + '；模型：' + modelPath +
+        '；啟動參數：' + args.join(' ') + '；工作目錄：' + path.dirname(serverPath) + '。');
+      timeoutErr.device = dev.device;
+      timeoutErr.usedMmproj = usedMmproj;
+      timeoutErr.logTail = childLogTail;
+      throw timeoutErr;
     }
     throw lastError || new Error('llama-server 啟動失敗（找不到可用 port）。');
+  }
+
+  /* 自動修復退回：mmproj 載入失敗 -> 純文字模式重試；
+     自動裝置模式下 GPU/Vulkan 啟動失敗 -> CPU 重試。
+     使用者明確選 GPU 時不擅自退回，誠實報錯。退回成功會在
+     deviceNote 明說，不假裝 GPU/視覺可用。 */
+  async function startLlama(opts) {
+    let cur = Object.assign({}, opts);
+    const notes = [];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const r = await startLlamaOnce(cur);
+        if (notes.length) {
+          r.fallbackNotes = notes;
+          r.deviceNote = (r.deviceNote ? r.deviceNote + '；' : '') + notes.join('；');
+          if (state) state.deviceNote = r.deviceNote;
+        }
+        return r;
+      } catch (e) {
+        const text = (e && e.message) || '';
+        if (!cur.noMmproj && e && e.usedMmproj && /mmproj/i.test(text)) {
+          notes.push('視覺 mmproj 載入失敗，已自動改以純文字模式啟動' +
+            '（視覺功能不可用，請補下載相容的 mmproj）');
+          cur = Object.assign({}, cur, { noMmproj: true });
+          continue;
+        }
+        const mode = cur.deviceMode || 'auto';
+        if (mode === 'auto' && e && e.device === 'gpu' && !cur.forceCpu) {
+          notes.push('GPU（Vulkan）啟動失敗，已自動改用 CPU 啟動' +
+            '（原錯誤：' + text.split('。')[0] + '）');
+          cur = Object.assign({}, cur, { deviceMode: 'cpu', forceCpu: true });
+          continue;
+        }
+        if (notes.length && e)
+          e.message = text + '（已嘗試自動退回：' + notes.join('；') + '）';
+        throw e;
+      }
+    }
+    throw new Error('llama-server 啟動失敗（自動退回重試後仍失敗）。');
   }
 
   async function startOllama(opts) {
@@ -1231,7 +1427,7 @@ function createInferenceManager(deps) {
       if (!res.ok) throw httpError(res.status, 'Ollama 載入模型', '');
     } catch (e) {
       if (e && e.status) throw e;
-      throw new Error('Ollama 載入模型失敗：' + (e && e.message ? e.message : e));
+      throw new Error('Ollama 載入模型失敗：' + LlmCore.normalizeError(e));
     }
     state = {
       kind: 'ollama', model, modelPath: '', port: null, baseUrl: url,
@@ -1274,5 +1470,7 @@ module.exports = {
   bundledLlamaDirs, bundledLlamaServerPath, findFreePort, isPortInUseLog,
   installLlamaRuntime, extractRuntimeZip, isRuntimeEntry, buildLlamaArgs,
   isMmproj, findMmprojPair, siblingMmproj,
-  createInferenceManager, defaultInference
+  createInferenceManager, defaultInference, describeLlamaExit,
+  LLAMA_CORE_FILES, checkLlamaServerFiles, llamaFilesError,
+  VC_REDIST_URL: LlmCore.VC_REDIST_URL
 };

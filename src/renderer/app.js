@@ -640,6 +640,28 @@ function inlineNewText(pageIdx, px, py, ctx) {
     toPdf: (vx, vy) => viewToPdfAlt(vx, vy, pg, sv),
     onCommit: ctx.onCommit });
 }
+async function inlineCoverAt(pageIdx, rect, ctx) {
+  ctx = ctx || {};
+  if (!window.TextEdit) { status('文字編輯器尚未載入'); return false; }
+  const pg = pages[pageIdx];
+  const sv = ctx.scaleVal || scale;
+  return window.TextEdit.openInlineCover({ pageIdx, rect, size: opts().size,
+    holder: ctx.holder || $('#page-holder'), scaleVal: sv,
+    toView: (x, y) => pdfToViewAlt(x, y, pg, sv),
+    toPdf: (vx, vy) => viewToPdfAlt(vx, vy, pg, sv),
+    onCommit: ctx.onCommit });
+}
+function inlineEditAnn(pageIdx, ann, ctx) {
+  ctx = ctx || {};
+  if (!window.TextEdit) { status('文字編輯器尚未載入'); return false; }
+  const pg = pages[pageIdx];
+  const sv = ctx.scaleVal || scale;
+  return window.TextEdit.openInlineAnn({ pageIdx, ann,
+    holder: ctx.holder || $('#page-holder'), scaleVal: sv,
+    toView: (x, y) => pdfToViewAlt(x, y, pg, sv),
+    toPdf: (vx, vy) => viewToPdfAlt(vx, vy, pg, sv),
+    clientX: ctx.clientX, clientY: ctx.clientY, onCommit: ctx.onCommit });
+}
 function hitTestPage(pageIdx, px, py) {
   const anns = pages[pageIdx].anns || [];
   for (let i = anns.length - 1; i >= 0; i--) {
@@ -673,9 +695,9 @@ async function altCreateAnn(pageIdx, kind, data) {
   }
   if (kind === 'cover' || kind === 'redact' || kind === 'link') {
     if (kind === 'cover') {
-      const text = await textModal('覆蓋改字', '輸入要改成的新文字');
-      if (!text) return null;
-      return addAnn({ type: 'cover', ...data.rect, text, size: o.size, color: o.color }, pageIdx);
+      // 原地編輯不跳窗；commit 成 textblock 真蓋/真刪舊字
+      await inlineCoverAt(pageIdx, data.rect, data.ctx);
+      return null;
     }
     if (kind === 'link') {
       const url = await textModal('建立連結', '輸入網址 URL');
@@ -705,15 +727,13 @@ async function altClickAnn(pageIdx, px, py, ctx) {
     inlineNewText(pageIdx, px, py, ctx); // #71 原地打字，不跳窗
     return null;
   } else if (tool === 'note') {
-    const text = await textModal('加入便利貼', '輸入備註內容');
-    if (text) {
-      const ann = addAnn({ type: 'note', text, x: px, y: py - 100, w: 175, h: 100,
-        size: 12, color: '#d9b310' }, pageIdx);
-      if (!store.prefs || store.prefs.notePopup !== false) {
-        selectedId = ann.id; drawOverlay(); updateProps(); showSide('annots');
-      }
-      return ann;
-    }
+    const ann = addAnn({ type: 'note', text: '', x: px, y: py - 100, w: 175, h: 100,
+      size: 12, color: '#d9b310', bg: '#fff59d' }, pageIdx);
+    selectedId = ann.id; drawOverlay();
+    if (!store.prefs || store.prefs.notePopup !== false)
+      inlineEditAnn(pageIdx, ann, ctx); // 原地打字，不跳窗（偏好 notePopup 可關）
+    else status('便利貼已新增（偏好設定為不自動開啟內容，雙擊或右鍵編輯）');
+    return ann;
   } else if (tool === 'stamp') {
     const st = stampText();
     return addAnn({ type: 'stamp', text: st.text || '', dataUrl: st.dataUrl,
@@ -858,7 +878,7 @@ function bindAltOverlay() {
     else if (d.tool === 'freehand')
       await altCreateAnn(d.idx, 'freehand', { points: d.points });
     else if (r.w >= 4 && r.h >= 4)
-      await altCreateAnn(d.idx, d.tool, { rect: r });
+      await altCreateAnn(d.idx, d.tool, { rect: r, ctx: { holder: $('#page-holder2'), scaleVal: scale, onCommit: () => drawAltOverlay() } });
     drawAltOverlay();
   });
 }
@@ -890,7 +910,11 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
       a.points.forEach((pt, i) => i ? ctx.lineTo(X(pt[0]), Y(pt[1])) : ctx.moveTo(X(pt[0]), Y(pt[1])));
       if (a.type === 'polygon') ctx.closePath();
       ctx.stroke();
-    } else if (['text', 'typewriter', 'textblock', 'cover'].includes(a.type) && a.text) {
+    } else if (['text', 'typewriter', 'textblock', 'cover'].includes(a.type) && (a.text || a.type === 'cover' || a.type === 'textblock')) {
+      if (a.type === 'cover') {
+        ctx.fillStyle = a.bg || '#ffffff';
+        ctx.fillRect(X(a.x), Y(a.y + a.h), a.w * k, a.h * k);
+      }
       if (a.type === 'textblock' && a.cover !== false) {
         ctx.fillStyle = a.bg || '#ffffff';
         if (a.eraseRect) ctx.fillRect(X(a.eraseRect.x), Y(a.eraseRect.y + a.eraseRect.h),
@@ -898,7 +922,8 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
         ctx.fillRect(X(a.x - 2), Y(a.y + a.h + 3), (a.w + 4) * k, (a.h + 6) * k);
       }
       ctx.fillStyle = a.color || '#000';
-      ctx.font = ((a.size || 14) * k) + 'px "Noto Sans TC", sans-serif';
+      ctx.font = (a.italic ? 'italic ' : '') + (a.bold ? 'bold ' : '') +
+        ((a.size || 14) * k) + 'px "Noto Sans TC", sans-serif';
       String(a.text).split('\n').forEach((line, li) =>
         ctx.fillText(line, X(a.x), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) - (a.size || 14) - li * (a.size || 14) * 1.3)));
     } else if (a.type === 'note') {
@@ -1102,6 +1127,9 @@ function drawAnn(ctx, a) {
     ctx.font = (rich.italic ? 'italic ' : '') + (rich.bold ? 'bold ' : '') + (size * scale) + 'px ' + (rich.fontFamily || '"Microsoft JhengHei","Noto Sans TC",sans-serif');
     const lines = maxW ? wrapCanvas(ctx, text, maxW * scale) : String(text || '').split('\n');
     if (rich.bg && maxW) { ctx.fillStyle = rich.bg; ctx.fillRect(-3, -3, maxW * scale + 6, lines.length * size * (rich.lineSpacing || 1.35) * scale + 6); ctx.fillStyle = color; }
+    if (rich.borderColor && maxW) { ctx.strokeStyle = rich.borderColor;
+      ctx.lineWidth = Math.max(0.5, (rich.borderWidth || 1) * scale);
+      ctx.strokeRect(-3, -3, maxW * scale + 6, lines.length * size * (rich.lineSpacing || 1.35) * scale + 6); }
     lines.forEach((ln, i) => {
       let lx = 0;
       if (maxW && rich.align === 'center') lx = Math.max(0, (maxW * scale - ctx.measureText(ln).width) / 2);
@@ -1140,7 +1168,9 @@ function drawAnn(ctx, a) {
   switch (a.type) {
     case 'text': case 'typewriter':
       textAt(a.text, a.x, a.yTop, a.size || 16, a.color || '#000', a.type === 'typewriter' ? 0 : a.w,
-        { bold: a.bold, align: a.align, lineSpacing: a.lineSpacing, bg: a.bg });
+        { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
+          lineSpacing: a.lineSpacing || a.lineHeight, bg: a.bg,
+          borderColor: a.borderColor, borderWidth: a.lineWidth });
       break;
     case 'textblock': {
       if (a.cover !== false) {
@@ -1152,13 +1182,22 @@ function drawAnn(ctx, a) {
         const [cx, cy] = pdfToView(a.x - 2, a.y + a.h + 3);
         ctx.fillRect(cx, cy, (a.w + 4) * scale, (a.h + 6) * scale);
       }
+      if (a.borderColor) { ctx.strokeStyle = a.borderColor;
+        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale);
+        const [bx, by] = pdfToView(a.x - 2, a.y + a.h + 3);
+        ctx.strokeRect(bx, by, (a.w + 4) * scale, (a.h + 6) * scale); }
       textAt(a.text, a.x, a.y + a.h - (a.size || 14) * 0.25, a.size || 14, a.color || '#000', a.w,
-        { bold: a.bold, align: a.align, lineSpacing: a.lineHeight });
+        { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
+          lineSpacing: a.lineSpacing || a.lineHeight });
       break;
     }
     case 'cover':
       ctx.fillStyle = a.bg || '#fff'; poly(rectPts(), true, 1);
-      textAt(a.text, a.x + 2, a.y + a.h - 2, a.size || 14, a.color || '#000', a.w - 4, { bold: a.bold });
+      if (a.borderColor) { ctx.strokeStyle = a.borderColor;
+        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale); poly(rectPts(), false); }
+      textAt(a.text, a.x + 2, a.y + a.h - 2, a.size || 14, a.color || '#000', a.w - 4,
+        { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
+          lineSpacing: a.lineSpacing || a.lineHeight });
       break;
     case 'highlight':
       (a.rects || [a]).forEach(r => poly(rectPts(r), true, 0.35));
@@ -1633,7 +1672,14 @@ async function pageText(pg) {
   const items = tc.items.map(it => {
     const start = text.length;
     text += it.str + ' ';
-    return { str: it.str, start, end: start + it.str.length, transform: it.transform, width: it.width, height: it.height };
+    let fontName = it.fontName || '';
+    try { // 解析真實字型名（Calibri,Bold）供編輯保留粗斜體；未載入時保留內部名
+      if (page.commonObjs && page.commonObjs.has(fontName)) {
+        const f = page.commonObjs.get(fontName);
+        if (f && f.name) fontName = f.name;
+      }
+    } catch (e) { /* ignore */ }
+    return { str: it.str, start, end: start + it.str.length, transform: it.transform, width: it.width, height: it.height, fontName };
   });
   const data = { text, items };
   src.textCache.set(pg.srcIndex, data);
@@ -1941,10 +1987,20 @@ function updateProps() {
   panel.hidden = false;
   const body = $('#props-body');
   const isField = a.type === 'formfield';
+  // 屬性依類型顯示：不相關的不出現（出現卻沒作用=空包）
+  const TEXT_TYPES = ['text','typewriter','textblock','cover','callout','note','stamp','placeholder','proof'];
+  const isText = TEXT_TYPES.includes(a.type);
+  const hasColor = !['image','signature','imageedit','attachment','redact','link','formfield'].includes(a.type);
+  const hasOpacity = !['redact','link','formfield','attachment'].includes(a.type);
+  const hasLw = isText || ['rect','ellipse','polygon','cloud','line','arrow','freehand','freehighlight','underline','strikethrough','measure'].includes(a.type);
+  const hasSize = isText || isField;
   body.innerHTML =
     '<div class="row"><label>類型</label><span>' + (ANN_LABEL[a.type] || a.type) + '</span></div>' +
     (a.text != null || ['text', 'typewriter', 'note', 'callout', 'cover', 'stamp', 'placeholder'].includes(a.type)
       ? '<div class="row"><label>文字</label><textarea id="prop-text" rows="3">' + esc(a.text || '') + '</textarea></div>' : '') +
+    (a.type === 'link'
+      ? '<div class="row"><label>網址</label><input id="prop-url" type="text" value="' + escapeAttr(a.url || '') + '"></div>'
+      : '') +
     (isField
       ? '<div class="row"><label>欄位名稱</label><input id="prop-fname" type="text" value="' + escapeAttr(a.name) + '"></div>' +
         '<div class="row"><label>預設值</label><input id="prop-fdef" type="text" value="' + escapeAttr(a.defaultValue || '') + '"></div>' +
@@ -1963,12 +2019,12 @@ function updateProps() {
         '<div class="row"><label>梳狀欄位</label><input id="prop-fcomb" type="checkbox" ' + (a.comb ? 'checked' : '') + '></div>' +
         '<div class="row"><label>最大字數</label><input id="prop-fmaxlen" type="number" min="0" value="' + (a.maxLength || 0) + '"></div>' : '')
       : '') +
-    '<div class="row"><label>顏色</label><input id="prop-color" type="color" value="' + (a.color || '#d32f2f') + '"></div>' +
-    '<div class="row"><label>不透明度</label><input id="prop-opacity" type="range" min="10" max="100" value="' + Math.round((a.opacity == null ? 1 : a.opacity) * 100) + '"></div>' +
+    (hasColor ? '<div class="row"><label>顏色</label><input id="prop-color" type="color" value="' + (a.color || '#d32f2f') + '"></div>' : '') +
+    (hasOpacity ? '<div class="row"><label>不透明度</label><input id="prop-opacity" type="range" min="10" max="100" value="' + Math.round((a.opacity == null ? 1 : a.opacity) * 100) + '"></div>' +
     '<div class="row"><label>混色模式</label><select id="prop-blend">' +
-      (window.V9Core ? window.V9Core.BLEND_MODES : [['Normal','正常']]).map(([v,t]) => '<option value="' + v + '"' + ((a.blendMode || 'Normal') === v ? ' selected' : '') + '>' + t + '（' + v + '）</option>').join('') + '</select></div>' +
-    '<div class="row"><label>線寬</label><input id="prop-lw-range" type="range" min="0.5" max="40" step="0.5" value="' + (a.lineWidth || 2) + '">' +
-    '<input id="prop-lw" type="number" min="0.5" max="60" step="0.5" value="' + (a.lineWidth || 2) + '" title="線寬數值（可自訂）"></div>' +
+      (window.V9Core ? window.V9Core.BLEND_MODES : [['Normal','正常']]).map(([v,t]) => '<option value="' + v + '"' + ((a.blendMode || 'Normal') === v ? ' selected' : '') + '>' + t + '（' + v + '）</option>').join('') + '</select></div>' : '') +
+    (hasLw ? '<div class="row"><label>' + (isText ? '邊框線寬' : '線寬') + '</label><input id="prop-lw-range" type="range" min="0.5" max="40" step="0.5" value="' + (a.lineWidth || 2) + '">' +
+    '<input id="prop-lw" type="number" min="0.5" max="60" step="0.5" value="' + (a.lineWidth || 2) + '" title="線寬數值（可自訂）"></div>' : '') +
     (['rect', 'ellipse', 'polygon', 'cloud', 'arrow'].includes(a.type)
       ? '<div class="row"><label>填滿</label><input id="prop-fill-on" type="checkbox" ' + (a.fill ? 'checked' : '') + '>' +
         '<input id="prop-fill-color" type="color" value="' + (a.fill || '#ffee58') + '" title="填滿色"></div>' +
@@ -1999,14 +2055,19 @@ function updateProps() {
             ((a.fontFamily || '') === v ? ' selected' : '') + '>' + t + '</option>').join('') +
         '</select></div>' +
         '<div class="row"><label>斜體</label><input id="prop-italic" type="checkbox" ' + (a.italic ? 'checked' : '') + '></div>'
-      : '') +
-    '<div class="row"><label>字級</label><input id="prop-size" type="number" min="6" max="96" value="' + (a.size || a.fontSize || 14) + '"></div>' +
+      : (isText
+        ? '<div class="row"><label>斜體</label><input id="prop-italic" type="checkbox" ' + (a.italic ? 'checked' : '') + '></div>' +
+          '<div class="row"><label>底線</label><input id="prop-underline" type="checkbox" ' + (a.underline ? 'checked' : '') + '></div>' +
+          '<div class="row"><label>邊框</label><input id="prop-border-on" type="checkbox" ' + (a.borderColor ? 'checked' : '') + '>' +
+          '<input id="prop-border-color" type="color" value="' + (a.borderColor || '#333333') + '" title="邊框色"></div>'
+        : '')) +
+    (hasSize ? '<div class="row"><label>字級</label><input id="prop-size" type="number" min="6" max="96" value="' + (a.size || a.fontSize || 14) + '"></div>' +
     '<div class="row"><label>粗體</label><input id="prop-bold" type="checkbox" ' + (a.bold ? 'checked' : '') + '></div>' +
     '<div class="row"><label>對齊</label><select id="prop-align">' +
       ['left', 'center', 'right'].map(v => '<option value="' + v + '"' + (a.align === v ? ' selected' : '') + '>' + ({ left: '靠左', center: '置中', right: '靠右' })[v] + '</option>').join('') +
     '</select></div>' +
-    '<div class="row"><label>行距</label><input id="prop-ls" type="number" step="0.1" min="1" max="3" value="' + (a.lineSpacing || 1.35) + '"></div>' +
-    '<div class="row"><label>背景色</label><input id="prop-bg" type="color" value="' + (a.bg || '#fff59d') + '"><button id="prop-bg-clear">無背景</button></div>' +
+    '<div class="row"><label>行距</label><input id="prop-ls" type="number" step="0.1" min="1" max="3" value="' + (a.lineSpacing || a.lineHeight || 1.35) + '"></div>' : '') +
+    (isText ? '<div class="row"><label>背景色</label><input id="prop-bg" type="color" value="' + (a.bg || '#fff59d') + '"><button id="prop-bg-clear">無背景</button></div>' : '') +
     '<div class="row"><span class="hint">隨選即時生效</span><button id="prop-delete">刪除</button></div>';
   if ($('#prop-callout-style')) {
     $('#prop-callout-style').addEventListener('change', e => {
@@ -2019,16 +2080,21 @@ function updateProps() {
     });
     $('#prop-font').addEventListener('change', e => { a.fontFamily = e.target.value; drawOverlay(); });
     $('#prop-italic').addEventListener('change', e => { a.italic = e.target.checked; drawOverlay(); });
-    $('#prop-text').addEventListener('input', e => { a.text = e.target.value; drawOverlay(); });
-    $('#prop-color').addEventListener('input', e => { a.color = e.target.value; drawOverlay(); });
+    if ($('#prop-text')) $('#prop-text').addEventListener('input', e => { a.text = e.target.value; drawOverlay(); });
+    if ($('#prop-color')) $('#prop-color').addEventListener('input', e => { a.color = e.target.value; drawOverlay(); });
   }
   let propHistoryPushed = false;
-  const applyPropsNow = () => {
+  const applyPropsNow = (e) => {
     if (!propHistoryPushed) { pushHistory(); propHistoryPushed = true; }
+    if (e && e.target && e.target.id === 'prop-bg') a._bgTouched = true;
     if ($('#prop-text')) a.text = $('#prop-text').value;
-    a.color = $('#prop-color').value;
-    a.opacity = parseInt($('#prop-opacity').value, 10) / 100;
-    a.lineWidth = Math.max(0.5, Math.min(60, parseFloat($('#prop-lw').value) || 2));
+    if ($('#prop-url')) a.url = $('#prop-url').value.trim();
+    if ($('#prop-color')) a.color = $('#prop-color').value;
+    if ($('#prop-opacity')) a.opacity = parseInt($('#prop-opacity').value, 10) / 100;
+    if ($('#prop-lw')) a.lineWidth = Math.max(0.5, Math.min(60, parseFloat($('#prop-lw').value) || 2));
+    if ($('#prop-border-on')) a.borderColor = $('#prop-border-on').checked ? $('#prop-border-color').value : null;
+    if ($('#prop-italic')) a.italic = $('#prop-italic').checked;
+    if ($('#prop-underline')) a.underline = $('#prop-underline').checked;
     if ($('#prop-fill-on')) {
       a.fill = $('#prop-fill-on').checked ? $('#prop-fill-color').value : null;
       a.fillOpacity = Math.max(0, Math.min(100,
@@ -2036,12 +2102,18 @@ function updateProps() {
     }
     if ($('#prop-arrow-style')) a.arrowStyle = $('#prop-arrow-style').value;
     if ($('#prop-blend')) a.blendMode = $('#prop-blend').value;
-    a.size = parseInt($('#prop-size').value, 10) || 14;
-    if (isField) a.fontSize = a.size;
-    a.bold = $('#prop-bold').checked;
-    a.align = $('#prop-align').value;
-    a.lineSpacing = parseFloat($('#prop-ls').value) || 1.35;
-    if (a._bgTouched) { a.bg = $('#prop-bg').value;
+    if ($('#prop-size')) { a.size = parseFloat($('#prop-size').value) || 14;
+      if (isField) a.fontSize = a.size; }
+    if ($('#prop-bold')) a.bold = $('#prop-bold').checked;
+    if ($('#prop-align')) a.align = $('#prop-align').value;
+    if ($('#prop-ls')) { // lineSpacing 與 lineHeight 同步（textblock 用後者，舊版只寫前者=行距空包）
+      a.lineSpacing = parseFloat($('#prop-ls').value) || 1.35;
+      a.lineHeight = a.lineSpacing;
+    }
+    if (a.type === 'note') { a.richText = Object.assign({}, a.richText,
+      { bold: !!a.bold, italic: !!a.italic, size: a.size || 12,
+        color: a.textColor || (a.richText && a.richText.color) || '#333333' }); }
+    if (a._bgTouched && $('#prop-bg')) { a.bg = $('#prop-bg').value;
       if (['rect','ellipse','polygon','cloud','arrow'].includes(a.type)) {
         a.fill = a.bg; if ($('#prop-fill-on')) $('#prop-fill-on').checked = true;
         if ($('#prop-fill-color')) $('#prop-fill-color').value = a.bg;
@@ -2069,7 +2141,7 @@ function updateProps() {
     drawOverlay(); buildAnnotList();
     if (viewMode !== 'single') renderSecondPage();
   };
-  $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
+  if ($('#prop-bg')) $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
   body.querySelectorAll('input,select,textarea').forEach(el => {
     el.addEventListener('input', applyPropsNow);
     el.addEventListener('change', applyPropsNow);
@@ -2082,8 +2154,8 @@ function updateProps() {
   };
   syncPair('#prop-lw-range', '#prop-lw');
   syncPair('#prop-fill-opacity', '#prop-fill-opacity-num');
-  $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
-  $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); delete a.bg; a._bgTouched = false; drawOverlay(); });
+  if ($('#prop-bg')) $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
+  if ($('#prop-bg-clear')) $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); delete a.bg; a._bgTouched = false; drawOverlay(); });
   $('#prop-delete').addEventListener('click', deleteSelected);
 }
 function calcToJs(expr) {
@@ -2595,27 +2667,21 @@ function bindOverlay() {
         drag = { kind: 'rect', start: [px, py], viewStart: [vx, vy] };
         break;
       case 'edittext':
-        await editTextAt(px, py, current, { clientX: e.clientX, clientY: e.clientY });
+        // textedit.js overlay 原地編輯接手；此處再開會重複編輯器
+        if (!window.TextEdit) await editTextAt(px, py, current, { clientX: e.clientX, clientY: e.clientY });
         break;
-      case 'text': case 'typewriter': {
-        const text = await textModal(tool === 'text' ? '加入文字框' : '打字機（直接打字）', '輸入文字（可打中文，可換行）');
-        if (text) addAnn({ type: tool, text, x: px, yTop: py, w: 320, size: o.size, color: o.color, opacity: o.opacity });
+      case 'text': case 'typewriter':
+        // 與連續/雙頁/分割一致：點下直接原地打字，不跳窗（舊拖曳定寬路徑實機不開編輯器）
+        inlineNewText(current, px, py, { clientX: e.clientX, clientY: e.clientY });
         break;
-      }
       case 'note': {
-        const okNote = await showModal('加入便利貼（富文字）',
-          '<textarea id="note-text" placeholder="輸入備註內容"></textarea>' +
-          '<div class="row"><label>粗體</label><input id="note-bold" type="checkbox"></div>' +
-          '<div class="row"><label>斜體</label><input id="note-italic" type="checkbox"></div>' +
-          '<div class="row"><label>文字顏色</label><input id="note-color" type="color" value="#333333"></div>' +
-          '<div class="row"><label>字級</label><input id="note-size" type="number" value="12" min="6" max="72"></div>');
-        if (okNote && $('#note-text').value.trim()) {
-          const rtSize = Math.max(6, Math.min(72, parseInt($('#note-size').value, 10) || 12));
-          addAnn({ type: 'note', text: $('#note-text').value, x: px, y: py - 100, w: 175, h: 100,
-            size: rtSize, color: '#d9b310',
-            richText: { bold: $('#note-bold').checked, italic: $('#note-italic').checked,
-              color: $('#note-color').value, size: rtSize } });
-        }
+        const ann = addAnn({ type: 'note', text: '', x: px, y: py - 100, w: 175, h: 100,
+          size: 12, color: '#d9b310', bg: '#fff59d',
+          richText: { bold: false, italic: false, color: '#333333', size: 12 } });
+        selectedId = ann.id; drawOverlay();
+        if (!store.prefs || store.prefs.notePopup !== false)
+          inlineEditAnn(current, ann, { clientX: e.clientX, clientY: e.clientY });
+        else status('便利貼已新增（偏好設定為不自動開啟內容，雙擊或右鍵編輯）');
         break;
       }
       case 'callout':
@@ -2756,10 +2822,10 @@ function bindOverlay() {
     if (!ann) { drawOverlay(); return; }
     if (d.kind === 'callout-target') {
       if (ann.w < 30 || ann.h < 20) { drawOverlay(); status('註解框太小，請拖大一點'); return; }
-      const text = await textModal('標註文字', '輸入標註文字');
-      if (!text) { drawOverlay(); return; }
-      ann.text = text; ann.size = 12;
-      addAnn(ann);
+      ann.size = 12;
+      const created = addAnn(ann);
+      drawOverlay();
+      inlineEditAnn(current, created, {}); // 原地改標註文字，不跳窗
       return;
     }
     if (d.kind === 'rect' && (ann.w < 4 || ann.h < 4)) { drawOverlay(); return; }
@@ -2777,9 +2843,9 @@ function bindOverlay() {
       return;
     }
     if (ann.type === 'cover') {
-      const text = await textModal('覆蓋改字', '輸入要改成的新文字（舊字會被白底蓋掉）');
-      if (!text) { drawOverlay(); return; }
-      ann.text = text; ann.size = o.size; ann.color = o.color;
+      drawOverlay();
+      await inlineCoverAt(current, { x: ann.x, y: ann.y, w: ann.w, h: ann.h });
+      return;
     }
     if (ann.type === 'link') {
       const ok = await showModal('建立連結',
@@ -3129,6 +3195,9 @@ function refitIfFitMode() {
   clearTimeout(refitTimer);
   refitTimer = setTimeout(() => {
     if (!fitMode || !pages.length) return;
+    // 編輯文字中版面微變（捲軸/屬性窗格）觸發 refit 不得把編輯器 commit 關掉；
+    // 延後到編輯完成再 refit（wang：文字框點了編輯器立刻消失）
+    if (window.TextEdit && window.TextEdit.editor) { refitIfFitMode(); return; }
     if (fitMode === 'width') fitWidth({ preserveScroll: true });
     else fitPage({ preserveScroll: true });
   }, 60);
@@ -4994,11 +5063,14 @@ Object.assign(actions, {
   signDigital: async () => {
     if (!needDoc()) return;
     const ok = await showModal('數位簽章另存（自簽憑證）',
-      '<div class="row"><label>簽署人姓名</label><input id="ds-name" type="text" value="' + escapeAttr(store.prefs.author || '') + '"></div>' +
+      '<div class="row"><label>簽署人姓名</label><input id="ds-name" type="text" value="' + escapeAttr((store.prefs && (store.prefs.signerName || store.prefs.author)) || '') + '"></div>' +
       '<div class="row"><label>簽署原因</label><input id="ds-reason" type="text" value="核准文件"></div>' +
       '<div class="row"><label>地點</label><input id="ds-loc" type="text" value="台灣"></div>' +
       '<p class="hint">使用自簽憑證簽署：可驗證文件未被竄改，但憑證非第三方 CA 核發，閱讀器會顯示「簽署者身分未驗證」。</p>');
     if (!ok) return;
+    store.prefs = store.prefs || {};
+    store.prefs.signerName = $('#ds-name').value.trim(); // 記住簽署人，下次預填（偏好 signerName）
+    try { await window.api.storeSet({ prefs: store.prefs }); } catch (e) { /* ignore */ }
     await saveAs(null, defaultSaveName('-簽署'), null, bytes => window.api.signPdf(bytes, {
       name: $('#ds-name').value || '簽署人', reason: $('#ds-reason').value, location: $('#ds-loc').value
     }));
@@ -5783,7 +5855,7 @@ window.AppBridge = {
   addAnnNoHistory: (ann, i) => addAnn(ann, i, { noHistory: true }),
   snapshotState: () => snapshot(), restoreState: (j) => restore(j),
   altCreateAnn, altClickAnn, drawAnnsToCanvas, viewToPdfAlt, hitTestPage,
-  editTextAt, inlineEditAt, inlineNewText, pdfToViewAlt, createFieldFlow, textModal, stampText, annBBox, translateAnn,
+  editTextAt, inlineEditAt, inlineNewText, inlineCoverAt, inlineEditAnn, pdfToViewAlt, createFieldFlow, textModal, stampText, annBBox, translateAnn,
   get pendingPlace() { return pendingPlace; },
   get splitOrient() { return splitOrient; },
   get coverAlone() { return coverAlone; }

@@ -209,7 +209,8 @@
     if (r.bottom > innerHeight) menu.style.top = (innerHeight - r.height - 8) + 'px';
   }
   document.addEventListener('click', closeMenu);
-  function annMenuItems(a) {
+  const TEXT_ANN = ['text','typewriter','textblock','cover','callout','note','stamp','placeholder','proof'];
+  function annMenuItems(a, editCtx) {
     const page = B.pages && B.pages[B.current];
     const moveZ = dir => () => {
       B.pushHistory();
@@ -222,6 +223,10 @@
       B.drawOverlay();
     };
     const items = [
+      ...(TEXT_ANN.includes(a.type)
+        ? [{ label: '編輯文字', fn: () => B.inlineEditAnn &&
+            B.inlineEditAnn(editCtx && editCtx.pageIdx != null ? editCtx.pageIdx : B.current, a, editCtx || {}) }, '-']
+        : []),
       { label: '複製', fn: () => { B.pushHistory(); const c = duplicate(a, 14, -14); page.anns.push(c); B.selectedId = c.id; B.multiSel.clear(); B.multiSel.add(c.id); B.drawOverlay(); B.buildAnnotList(); } },
       { label: '刪除', fn: () => B.deleteSelected() },
       { label: '屬性（右側面板）', fn: () => B.updateProps() },
@@ -296,14 +301,22 @@
       if (a) showMenu(e.clientX, e.clientY, annMenuItems(a));
       return;
     }
-    if (e.target.id === 'overlay') {
+    const scrollHolder = e.target.closest && e.target.closest('#scroll-view .scroll-page');
+    if (e.target.id === 'overlay' || e.target.id === 'overlay2' || scrollHolder) {
       e.preventDefault();
       const rect = e.target.getBoundingClientRect();
-      const pv = B.viewToPdf(e.clientX - rect.left, e.clientY - rect.top);
+      const isAlt = e.target.id === 'overlay2' || !!scrollHolder;
+      const pageIdx = e.target.id === 'overlay2' ? B.secondPageIndex()
+        : scrollHolder ? Number(scrollHolder.dataset.idx || B.current) : B.current;
+      const holder = scrollHolder || (e.target.id === 'overlay2' ? $('#page-holder2') : $('#page-holder'));
+      const scaleVal = scrollHolder && window.ScrollView ? window.ScrollView.getScale() : B.scale;
+      const pv = isAlt && B.viewToPdfAlt
+        ? B.viewToPdfAlt(e.clientX - rect.left, e.clientY - rect.top, B.pages[pageIdx], scaleVal)
+        : B.viewToPdf(e.clientX - rect.left, e.clientY - rect.top);
     const p = { x: pv[0], y: pv[1] };
-      const page = B.pages && B.pages[B.current];
+      const page = B.pages && B.pages[pageIdx];
       const sel = B.selection;
-      if (sel && sel.page === B.current &&
+      if (!isAlt && sel && sel.page === B.current &&
           sel.rects.some(r => p.x >= r.x - 2 && p.x <= r.x + r.w + 2 && p.y >= r.y - 2 && p.y <= r.y + r.h + 2)) {
         showMenu(e.clientX, e.clientY, [
           { label: '複製選取文字', fn: () => B.actions.copySel && B.actions.copySel() },
@@ -326,7 +339,10 @@
       if (hit) {
         B.selectedId = hit.id; B.multiSel.clear(); B.multiSel.add(hit.id);
         B.drawOverlay(); B.updateProps(); drawHandles();
-        showMenu(e.clientX, e.clientY, annMenuItems(hit));
+        showMenu(e.clientX, e.clientY, annMenuItems(hit,
+          { pageIdx, holder, scaleVal, clientX: e.clientX, clientY: e.clientY,
+            onCommit: () => { B.drawOverlay();
+              if (window.ScrollView) window.ScrollView.refreshAnns(); } }));
       } else {
         showMenu(e.clientX, e.clientY, [
           { label: '貼上註解', fn: () => B.actions.pasteAnn && B.actions.pasteAnn() },
@@ -697,7 +713,31 @@
 
   /* ---------- 雙擊註解編輯屬性 ---------- */
   document.addEventListener('dblclick', e => {
-    if (e.target.id !== 'overlay') return;
+    const scrollHolder = e.target.closest && e.target.closest('#scroll-view .scroll-page');
+    if (e.target.id !== 'overlay' && e.target.id !== 'overlay2' && !scrollHolder) return;
+    const pageIdx = e.target.id === 'overlay2' ? B.secondPageIndex()
+      : scrollHolder ? Number(scrollHolder.dataset.idx || B.current) : B.current;
+    const holder = scrollHolder || (e.target.id === 'overlay2' ? $('#page-holder2') : $('#page-holder'));
+    const scaleVal = scrollHolder && window.ScrollView ? window.ScrollView.getScale() : B.scale;
+    const rect = e.target.getBoundingClientRect();
+    const pv = (e.target.id === 'overlay2' || scrollHolder) && B.viewToPdfAlt
+      ? B.viewToPdfAlt(e.clientX - rect.left, e.clientY - rect.top, B.pages[pageIdx], scaleVal)
+      : B.viewToPdf(e.clientX - rect.left, e.clientY - rect.top);
+    const page = B.pages && B.pages[pageIdx];
+    const hit = page && (page.anns || []).slice().reverse().find(a => {
+      if (!TEXT_ANN.includes(a.type)) return false;
+      const bb = bbox(a);
+      return pv[0] >= bb.x - 4 && pv[0] <= bb.x + bb.w + 4 &&
+             pv[1] >= bb.y - 4 && pv[1] <= bb.y + bb.h + 4;
+    });
+    if (hit && B.inlineEditAnn) {
+      B.selectedId = hit.id;
+      B.inlineEditAnn(pageIdx, hit, { holder, scaleVal,
+        clientX: e.clientX, clientY: e.clientY,
+        onCommit: () => { B.drawOverlay();
+          if (window.ScrollView) window.ScrollView.refreshAnns(); } });
+      return;
+    }
     const a = selectedAnn();
     if (a) { B.updateProps(); B.status('在右側屬性面板編輯此物件，修改即時預覽'); }
   });

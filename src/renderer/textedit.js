@@ -26,13 +26,26 @@ async function ensureBlocks(pageIdx) {
   blocksPageObj = pg;
   return blocks;
 }
+function annRect(a) {
+  if ((a.type === 'text' || a.type === 'typewriter') && a.yTop != null) {
+    const lines = String(a.text || '').split('\n').length;
+    const h = Math.max((a.size || 16) * 1.4, lines * (a.size || 16) * (a.lineSpacing || a.lineHeight || 1.35));
+    return { x: a.x || 0, y: a.yTop - h, w: a.w || 320, h };
+  }
+  return { x: a.x || 0, y: a.y || 0, w: a.w || 320, h: a.h || (a.size || 14) * 1.4 };
+}
 function blockAt(px, py, pageIdx) {
   // 已編輯過的區塊優先
   const pg = B.pages[pageIdx == null ? B.current : pageIdx];
-  const ann = (pg.anns || []).filter(a => a.type === 'textblock')
-    .find(a => px >= a.x - 4 && px <= a.x + a.w + 4 && py >= a.y - 4 && py <= a.y + a.h + 4);
-  if (ann) return { ann, x: ann.x, y: ann.y, w: ann.w, h: ann.h, text: ann.text,
-    fontSize: ann.size, lineHeight: ann.lineHeight || 1.3, eraseRect: ann.eraseRect };
+  const ann = (pg.anns || []).filter(a => ['textblock', 'cover', 'text', 'typewriter'].includes(a.type))
+    .slice().reverse().find(a => {
+      const b = annRect(a);
+      return px >= b.x - 4 && px <= b.x + b.w + 4 && py >= b.y - 4 && py <= b.y + b.h + 4;
+    });
+  if (ann) { const b = annRect(ann);
+    return { ann, x: b.x, y: b.y, w: b.w, h: b.h, text: ann.text,
+      fontSize: ann.size, lineHeight: ann.lineSpacing || ann.lineHeight || 1.3,
+      bold: ann.bold, italic: ann.italic, eraseRect: ann.eraseRect }; }
   return blocks.find(b => px >= b.x - 4 && px <= b.x + b.w + 4 &&
     py >= b.y - 3 && py <= b.y + b.h + 3) || null;
 }
@@ -87,13 +100,20 @@ function commitEditor(save) {
   const [px1, py1] = toPdf(rect.left, rect.top + rect.height);
   const [px2, py2] = toPdf(rect.left + rect.width, rect.top);
   const data = {
-    type: 'textblock',
+    // 再編輯既有便籤/標註/文字框保留原類型與樣式，不變成新 textblock 疊上
+    type: ed.ann && ed.ann.type !== 'cover' ? ed.ann.type : 'textblock',
     x: Math.min(px1, px2), y: Math.min(py1, py2),
     w: Math.abs(px2 - px1), h: Math.abs(py2 - py1),
     text, size: ed.style.size, color: ed.style.color,
     bold: ed.style.bold, italic: ed.style.italic, underline: ed.style.underline,
     align: ed.style.align, lineHeight: ed.style.lineHeight,
     fontFamily: ed.style.fontFamily, cover: ed.cover,
+    lineSpacing: ed.style.lineHeight,
+    bg: ed.ann ? ed.ann.bg : undefined,
+    borderColor: ed.ann ? ed.ann.borderColor : undefined,
+    lineWidth: ed.ann ? ed.ann.lineWidth : undefined,
+    opacity: ed.ann ? ed.ann.opacity : undefined,
+    yTop: Math.min(py1, py2) + Math.abs(py2 - py1),
     // 原文位置獨立記錄：區塊被拖移/縮放後，存檔仍要擦掉原文處（#53），
     // 不能只擦新位置，否則新舊文字同時存在
     eraseRect: ed.cover === false ? undefined
@@ -127,10 +147,10 @@ function openEditor(block, opts) {
   const pageIdx = opts.pageIdx == null ? B.current : opts.pageIdx;
   const pg = B.pages[pageIdx];
   const style = {
-    size: (block.ann && block.ann.size) || Math.round(block.fontSize || 14),
+    size: (block.ann && block.ann.size) || Math.round((block.fontSize || 14) * 10) / 10,
     color: (block.ann && block.ann.color) || '#000000',
-    bold: !!(block.ann && block.ann.bold),
-    italic: !!(block.ann && block.ann.italic),
+    bold: block.ann ? !!block.ann.bold : !!block.bold,
+    italic: block.ann ? !!block.ann.italic : !!block.italic,
     underline: !!(block.ann && block.ann.underline),
     align: (block.ann && block.ann.align) || 'left',
     lineHeight: block.lineHeight || 1.3,
@@ -180,7 +200,8 @@ function openEditor(block, opts) {
     '<button type="button" class="te-done primary" title="完成（Esc）">✓ 完成</button>';
   document.body.appendChild(toolbar);
 
-  const coverOrig = opts.cover !== false && !(block.ann && block.ann.cover === false);
+  const coverOrig = opts.cover !== false && !(block.ann && block.ann.cover === false) &&
+    !(block.ann && (block.ann.type === 'text' || block.ann.type === 'typewriter'));
   editor = { el, wrap, toolbar, ann: block.ann || null, pageIdx,
     scaleVal: opts.scaleVal || null, toPdf: opts.toPdf || null, onCommit: opts.onCommit || null,
     style, cover: coverOrig, currentRect: r,
@@ -302,6 +323,50 @@ async function openInlineAt(o) {
     clientX: o.clientX, clientY: o.clientY });
   return true;
 }
+/* 覆蓋改字原地編輯：框選範圍內原文預填、直接改，commit 成 textblock
+   （白底真的蓋掉舊字，存檔真刪除），不再跳對話框、新舊不疊。 */
+async function openInlineCover(o) {
+  const pg = B.pages[o.pageIdx];
+  const rect = o.rect;
+  let text = '', size = o.size || 14, bold = false, italic = false;
+  if (pg && !pg.blank && !pg.imageDataUrl) {
+    const blks = await ensureBlocks(o.pageIdx);
+    const hitLines = [];
+    blks.forEach(b => (b.lines || []).forEach(l => {
+      const cx = l.x + l.w / 2, cy = l.y + l.size / 2;
+      if (cx >= rect.x - 2 && cx <= rect.x + rect.w + 2 &&
+          cy >= rect.y - 2 && cy <= rect.y + rect.h + 2) hitLines.push(l);
+    }));
+    hitLines.sort((a, b) => b.y - a.y || a.x - b.x);
+    if (hitLines.length) {
+      text = hitLines.map(l => l.text).join('\n');
+      size = Math.round(hitLines[0].size * 10) / 10;
+      bold = hitLines.every(l => l.bold);
+      italic = hitLines.every(l => l.italic);
+    }
+  }
+  const block = { x: rect.x, y: rect.y, w: Math.max(rect.w, 60),
+    h: Math.max(rect.h, size * 1.4), text, fontSize: size, lineHeight: 1.3,
+    bold, italic, eraseRect: { x: rect.x - 2, y: rect.y - 2, w: rect.w + 4, h: rect.h + 4 } };
+  openEditor(block, { cover: true, pageIdx: o.pageIdx, holder: o.holder,
+    scaleVal: o.scaleVal, toView: o.toView, toPdf: o.toPdf, onCommit: o.onCommit });
+  B.status('覆蓋改字：直接在原地改字，Esc 或點外面完成，舊字會被蓋掉');
+  return true;
+}
+/* 右鍵/雙擊再編輯同一段：開啟既有文字註解的原地編輯器，不新增輸入框 */
+function openInlineAnn(o) {
+  const a = o.ann;
+  if (!a) return false;
+  const b = annRect(a);
+  const block = { ann: a, x: b.x, y: b.y, w: b.w, h: b.h, text: a.text || '',
+    fontSize: a.size || 14, lineHeight: a.lineSpacing || a.lineHeight || 1.3,
+    bold: a.bold, italic: a.italic, eraseRect: a.eraseRect };
+  openEditor(block, { cover: a.type === 'textblock' || a.type === 'cover',
+    pageIdx: o.pageIdx, holder: o.holder, scaleVal: o.scaleVal,
+    toView: o.toView, toPdf: o.toPdf, onCommit: o.onCommit,
+    clientX: o.clientX, clientY: o.clientY });
+  return true;
+}
 function openInlineNew(o) {
   const size = o.size || 16;
   const block = { x: o.px, y: o.py - size * 1.4, w: o.widthPt || 320,
@@ -326,8 +391,8 @@ overlay.addEventListener('pointerleave', hideHover, true);
 
 overlay.addEventListener('pointerdown', async (e) => {
   const tool = B.tool;
-  if (!['edittext', 'text', 'typewriter'].includes(tool)) {
-    if (editor) commitEditor(true);
+  if (tool !== 'edittext') { // text/typewriter 由 app.js inlineNewText 接手，避免重複
+    // 不可在此 commit：app.js handler 先開編輯器，本 handler 隨後 commit 會立刻關掉
     return;
   }
   if (!B.pages.length) return;
@@ -386,6 +451,6 @@ document.addEventListener('pointerdown', (e) => {
   }
 }, true);
 
-window.TextEdit = { ensureBlocks, blockAt, openEditor, commitEditor, openInlineAt, openInlineNew,
+window.TextEdit = { ensureBlocks, blockAt, openEditor, commitEditor, openInlineAt, openInlineNew, openInlineCover, openInlineAnn, annRect,
   get editor() { return editor; },
   get blocks() { return blocks; } };

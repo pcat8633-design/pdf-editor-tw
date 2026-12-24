@@ -7,13 +7,57 @@ const PDFLib = window.PDFLib;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => B.esc(s);
 let v3store = { layout: 'standard', hiddenTabs: [], updateUrl: '', tsaUrl: '', macros: [] };
+/* 版面/TSA/更新網址單一來源 = prefs（偏好設定）；v3store 同名字段只作鏡像，
+   任何一處修改都同步寫入兩邊，舊 v3 值在載入時一次性遷移進 prefs。 */
+let v3Loaded = false, lastAppliedLayout = null;
+function prefVal(key) {
+  const p = (B.store && B.store.prefs) || {};
+  return p[key] != null && p[key] !== '' ? p[key] : v3store[key];
+}
+async function syncPref(key, value) {
+  v3store[key] = value;
+  B.store.prefs = B.store.prefs || {};
+  B.store.prefs[key] = value;
+  try { await window.api.storeSet({ prefs: B.store.prefs }); } catch (e) { /* ignore */ }
+  await saveV3Store();
+}
+B.syncV3Prefs = (p) => { // 偏好設定即時套用時呼叫（v8 applyPrefs）
+  if (!v3Loaded || !p) return;
+  ['layout', 'tsaUrl', 'updateUrl'].forEach(k => { if (p[k] != null) v3store[k] = p[k]; });
+  if (p.layout && p.layout !== lastAppliedLayout) {
+    lastAppliedLayout = p.layout;
+    applyLayout(p.layout, v3store.hiddenTabs);
+  }
+  saveV3Store();
+};
 
 async function loadV3Store() {
+  let savedPrefs = {};
   try {
     const s = await window.api.storeGet();
     if (s && s.v3) v3store = Object.assign(v3store, s.v3);
+    savedPrefs = (s && s.prefs) || {};
   } catch (e) { /* ignore */ }
-  applyLayout(v3store.layout, v3store.hiddenTabs);
+  // 遷移：prefs 有非預設值以 prefs 為準；prefs 空/預設而 v3 有值，採用 v3 舊值
+  const chosen = {
+    layout: (savedPrefs.layout && savedPrefs.layout !== 'standard')
+      ? savedPrefs.layout : (v3store.layout || 'standard'),
+    tsaUrl: savedPrefs.tsaUrl || v3store.tsaUrl || '',
+    updateUrl: savedPrefs.updateUrl || v3store.updateUrl || ''
+  };
+  Object.assign(v3store, chosen);
+  B.store.prefs = B.store.prefs || {};
+  Object.assign(B.store.prefs, chosen);
+  v3Loaded = true;
+  lastAppliedLayout = chosen.layout;
+  applyLayout(chosen.layout, v3store.hiddenTabs);
+  if (savedPrefs.layout !== chosen.layout || savedPrefs.tsaUrl !== chosen.tsaUrl ||
+      savedPrefs.updateUrl !== chosen.updateUrl) {
+    try {
+      await window.api.storeSet({ prefs: Object.assign({}, savedPrefs, chosen) });
+    } catch (e) { /* ignore */ }
+    await saveV3Store();
+  }
 }
 async function saveV3Store() {
   try { await window.api.storeSet({ v3: v3store }); } catch (e) { /* ignore */ }
@@ -155,6 +199,7 @@ function updateScrollVisible() {
     if (!holder) {
       holder = document.createElement('div');
       holder.className = 'scroll-page';
+      holder.dataset.idx = String(i);
       holder.innerHTML = '<canvas class="page"></canvas><canvas class="ann"></canvas><div class="scroll-pnum"></div>';
       holder.addEventListener('click', () => {
         B.setCurrent(i); $('#page-input').value = i + 1;
@@ -353,7 +398,7 @@ function bindScrollPageEdit(holder, idx) {
     } else if (d.tool === 'freehand') {
       await B.altCreateAnn(idx, 'freehand', { points: d.points });
     } else if (r.w >= 4 && r.h >= 4) {
-      await B.altCreateAnn(idx, d.tool, { rect: r });
+      await B.altCreateAnn(idx, d.tool, { rect: r, ctx: { holder, scaleVal: scrollScale, onCommit: () => refreshScrollAnns(idx) } });
     }
     refreshScrollAnns(idx);
   });
@@ -463,7 +508,7 @@ const v3actions = {
 
   v3Layout: async () => {
     const presetOpts = Object.keys(Core3.LAYOUT_PRESETS).map(k =>
-      '<option value="' + k + '"' + (v3store.layout === k ? ' selected' : '') + '>' +
+      '<option value="' + k + '"' + (prefVal('layout') === k ? ' selected' : '') + '>' +
       Core3.LAYOUT_PRESETS[k].name + '</option>').join('');
     const tabChecks = Array.from(document.querySelectorAll('.tab:not(.ctx)')).map(t =>
       '<label><input type="checkbox" class="layout-tab" value="' + t.dataset.tab + '"' +
@@ -472,11 +517,11 @@ const v3actions = {
       '<div class="row"><label>版面預設</label><select id="layout-preset">' + presetOpts + '</select></div>' +
       '<p class="hint">顯示的分頁（取消勾選即隱藏）：</p><div class="row wrap">' + tabChecks + '</div>');
     if (!ok) return;
-    v3store.layout = $('#layout-preset').value;
     v3store.hiddenTabs = Array.from(document.querySelectorAll('.layout-tab'))
       .filter(c => !c.checked).map(c => c.value);
-    applyLayout(v3store.layout, v3store.hiddenTabs);
-    await saveV3Store();
+    lastAppliedLayout = $('#layout-preset').value;
+    applyLayout(lastAppliedLayout, v3store.hiddenTabs);
+    await syncPref('layout', lastAppliedLayout); // 同步 prefs.layout，偏好設定看得到
     B.status('版面已套用並保存');
   },
 
@@ -624,12 +669,11 @@ const v3actions = {
     const ok = await B.showModal('檢查更新',
       '<p class="hint">本程式不自動連網。輸入更新資訊 JSON 網址（格式 {"version":"3.1.0","downloadUrl":"..."}），按確定才會連線檢查。</p>' +
       '<div class="row"><label>更新網址</label><input id="update-url" type="text" value="' +
-      esc(v3store.updateUrl || '') + '" placeholder="https://example.com/update.json"></div>', '檢查');
+      esc(prefVal('updateUrl') || '') + '" placeholder="https://example.com/update.json"></div>', '檢查');
     if (!ok) return;
     const url = $('#update-url').value.trim();
     if (!url) { B.status('請輸入更新網址'); return; }
-    v3store.updateUrl = url;
-    await saveV3Store();
+    await syncPref('updateUrl', url); // 同步 prefs.updateUrl，自動檢查用同一網址
     try {
       const info = await window.api.checkUpdate(url);
       const result = Core3.evaluateUpdate('3.0.0', info);
@@ -906,10 +950,14 @@ Object.assign(v3actions, {
 
   v3Submit: async () => {
     if (!B.needDoc()) return;
+    const prefEmail = ((B.store && B.store.prefs && B.store.prefs.email) || '').trim();
+    const defaultSubmit = prefEmail
+      ? (/^mailto:/i.test(prefEmail) ? prefEmail : 'mailto:' + prefEmail) : '';
     const ok = await B.showModal('表單送出',
       '<p class="hint">在目前頁面加入「送出表單」按鈕，讀者按下後把欄位資料送到指定網址；' +
       '或直接匯出送出資料檔。</p>' +
-      '<div class="row"><label>送出網址</label><input id="submit-url" type="text" placeholder="https://example.com/submit 或 mailto:a@b.com"></div>' +
+      '<div class="row"><label>送出網址</label><input id="submit-url" type="text" value="' +
+      esc(defaultSubmit) + '" placeholder="https://example.com/submit 或 mailto:a@b.com"></div>' +
       '<div class="row"><label>資料格式</label><select id="submit-format"><option value="xfdf">XFDF</option>' +
       '<option value="fdf">FDF</option><option value="html">HTML 表單編碼</option></select></div>' +
       '<div class="row"><label>按鈕文字</label><input id="submit-label" type="text" value="送出表單"></div>', '加入按鈕並另存');
@@ -1014,12 +1062,11 @@ Object.assign(v3actions, {
       '<p class="hint">向時間戳記伺服器（RFC 3161）申請可信時間證明，證明文件在此刻已存在。' +
       '按確定才會連網；token 會嵌入 PDF 附件保存。注意：重新存檔會使既有數位簽章失效，建議簽署前申請。</p>' +
       '<div class="row"><label>TSA 網址</label><input id="tsa-url" type="text" value="' +
-      esc(v3store.tsaUrl || '') + '" placeholder="https://freetsa.org/tsr"></div>', '申請時間戳記');
+      esc(prefVal('tsaUrl') || '') + '" placeholder="https://freetsa.org/tsr"></div>', '申請時間戳記');
     if (!ok) return;
     const url = $('#tsa-url').value.trim();
     if (!url) { B.status('請輸入 TSA 網址'); return; }
-    v3store.tsaUrl = url;
-    await saveV3Store();
+    await syncPref('tsaUrl', url); // 同步 prefs.tsaUrl
     const bytes = await outputBytes();
     const hashBuf = await crypto.subtle.digest('SHA-256', bytes);
     const hashHex = Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, '0')).join('');

@@ -7,6 +7,49 @@ const B = window.AppBridge;
 const Llm = window.LlmCore;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => B.esc(s);
+const VC_REDIST_URL = (Llm && Llm.VC_REDIST_URL) ||
+  'https://aka.ms/vs/17/release/vc_redist.x64.exe';
+/* 錯誤正規化：Tauri invoke 以純字串 reject 時直接讀 message 會變
+   undefined——一律經 LlmCore.normalizeError 還原真因。 */
+function errText(e, fallback) {
+  if (Llm && Llm.normalizeError) return Llm.normalizeError(e, fallback);
+  if (typeof e === 'string' && e.trim()) return e.trim();
+  if (e && typeof e.message === 'string' && e.message.trim()) return e.message.trim();
+  return fallback || '未知錯誤（後端沒有回傳錯誤細節）';
+}
+function needsVcHelp(e) {
+  if (Llm && Llm.isMissingVcRuntime && Llm.isMissingVcRuntime(e)) return true;
+  return /stderr 為空|沒有輸出任何訊息/.test(errText(e, ''));
+}
+function showAiVcHelp(show) {
+  const el = $('#ai-vc-help');
+  if (el) el.hidden = !show;
+}
+let lastAiErrorDetailText = '';
+function showAiErrorDetail(err, modelName) {
+  lastAiErrorDetailText = [
+    '【繁中 PDF 編輯器 錯誤詳情】',
+    '時間：' + new Date().toISOString(),
+    '執行環境：' + (window.__APP_RUNTIME__ === 'tauri' ? 'Tauri' : 'Electron'),
+    '項目：llama.cpp 啟動失敗',
+    '模型：' + (modelName || ''),
+    '錯誤：' + ((Llm && Llm.llamaStartErrorText) ? Llm.llamaStartErrorText(err) : errText(err))
+  ].join('\n');
+  const box = $('#ai-error-box'), pre = $('#ai-error-detail');
+  if (pre) pre.textContent = lastAiErrorDetailText;
+  if (box) box.hidden = false;
+}
+function setAiCurrentModel(name, state) {
+  const nameEl = $('#ai-current-model'), badge = $('#ai-current-badge'),
+    dot = $('#ai-llama-dot');
+  if (nameEl) nameEl.textContent = name || '尚未啟動任何模型';
+  if (badge) {
+    badge.textContent = state === 'running' ? '使用中'
+      : state === 'starting' ? '啟動中' : '未啟動';
+    badge.className = 'mm-badge mm-badge-' + (state || 'idle');
+  }
+  if (dot) dot.className = 'mm-dot mm-dot-' + (state || 'idle');
+}
 
 function llmConfig() {
   return Llm.normalizeConfig(B.store.prefs || {});
@@ -36,12 +79,30 @@ aiPane.innerHTML =
   '<option value="ollama">本機 Ollama</option>' +
   '<option value="api">OpenAI 相容 API</option></select></div>' +
   '<div id="ai-llama-box">' +
+  '<div class="mm-status-card ai-llama-card" id="ai-llama-card">' +
+  '<div class="mm-status-head"><span class="mm-dot mm-dot-idle" id="ai-llama-dot" aria-hidden="true"></span>' +
+  '<div class="mm-status-current"><span class="hint">目前模型</span>' +
+  '<b id="ai-current-model">尚未啟動任何模型</b></div>' +
+  '<span class="mm-badge mm-badge-idle" id="ai-current-badge">未啟動</span></div>' +
+  '<p class="hint" id="ai-llama-relation">下方選單是「已下載、準備啟動」的模型；' +
+  '按「啟動 llama.cpp」成功後，才會成為目前模型（使用中）。</p></div>' +
   '<div class="row"><label>llama.cpp 模型</label>' +
   '<select id="ai-llama-model" style="flex:1;min-width:0"></select></div>' +
   '<div class="row" style="flex-wrap:wrap;gap:6px">' +
   '<button id="ai-llama-start">啟動 llama.cpp</button>' +
   '<button id="ai-llama-stop">停止</button></div>' +
-  '<p class="hint" id="ai-llama-status"></p></div>' +
+  '<p class="hint" id="ai-llama-status"></p>' +
+  '<div class="mm-vc-help" id="ai-vc-help" hidden>' +
+  '<b>缺少 Microsoft VC++ runtime？</b>' +
+  '<span>llama-server 需要 VC++ 2015-2022 x64 Redistributable 才能啟動。</span>' +
+  '<a id="ai-vc-link" class="mm-vc-link" href="' + VC_REDIST_URL + '">' +
+  '下載 Microsoft VC++ 2015-2022 x64 Redistributable（官方）</a>' +
+  '<span>下載安裝完成後，請<b>重啟本程式</b>，再重新啟動模型。</span></div>' +
+  '<div id="ai-error-box" class="mm-error-box" hidden>' +
+  '<div class="mm-progress-head"><b>啟動失敗詳情</b>' +
+  '<button id="ai-copy-error">複製錯誤詳情</button></div>' +
+  '<pre id="ai-error-detail"></pre>' +
+  '<p class="hint">把這段貼上回報，能直接看出真因（不含金鑰）。</p></div></div>' +
   '<p class="hint" id="ai-privacy"></p>' +
   '<div class="row"><label>翻譯目標語言</label><select id="ai-lang">' +
   Llm.LANGUAGES.map(([code, label]) =>
@@ -163,13 +224,49 @@ async function refreshLlamaBox() {
     if (idx >= 0) sel.value = String(idx);
     const s = await window.api.modelStatus({ serverPath: (B.store.prefs || {}).llamaServerPath || '' });
     const inf = s.inference || {};
+    if (inf.running && inf.kind === 'llama') setAiCurrentModel(inf.model, 'running');
+    else setAiCurrentModel('', 'idle');
+    const rel = $('#ai-llama-relation');
+    if (rel) rel.textContent = inf.running && inf.kind === 'llama'
+      ? '目前模型使用中，總結/翻譯/對話都用它。要換模型，先在選單選已下載模型再按「啟動 llama.cpp」。'
+      : llamaModels.length
+        ? '下方選單是「已下載、準備啟動」的模型（目前選：' +
+          (llamaModels[Number(sel.value)] ? llamaModels[Number(sel.value)].name : '—') +
+          '）；按「啟動 llama.cpp」成功後，才會成為目前模型（使用中）。'
+        : '尚無已下載模型：到模型管理下載後，這裡就能選模型啟動。';
     if (st) st.textContent = inf.running && inf.kind === 'llama'
       ? 'llama.cpp 就緒：' + inf.model + '（http://localhost:' + inf.port + '/v1），總結/翻譯/對話可直接使用。'
       : llamaModels.length
         ? 'llama.cpp 尚未啟動：選好模型按「啟動 llama.cpp」，等就緒後即可總結/翻譯/對話。'
         : '尚無已下載 GGUF 模型：到 AI 設定「AI / LLM」分類的模型管理搜尋/下載模型後回來啟動。';
-  } catch (e) { if (st) st.textContent = 'llama.cpp 狀態讀取失敗：' + e.message; }
+  } catch (e) { if (st) st.textContent = 'llama.cpp 狀態讀取失敗：' + errText(e); }
 }
+$('#ai-llama-model').addEventListener('change', () => {
+  const m = llamaModels[Number($('#ai-llama-model').value)];
+  const rel = $('#ai-llama-relation');
+  if (rel && m) rel.textContent = '已選待啟動模型（已下載）：' + m.name +
+    '。按「啟動 llama.cpp」成功後，才會成為目前模型（使用中）。';
+});
+/* VC++ 連結走既有 openExternal bridge（Electron shell.openExternal /
+   Tauri opener），preventDefault 避免 WebView 內導航吞掉點擊。 */
+$('#ai-vc-link').addEventListener('click', async (ev) => {
+  ev.preventDefault();
+  try {
+    await window.api.openExternal(VC_REDIST_URL);
+    B.status('已開啟官方 VC++ 下載頁：下載安裝後請重啟本程式，再重新啟動模型。');
+  } catch (e) {
+    B.status('無法自動開啟下載連結（' + errText(e) + '），請手動開啟：' + VC_REDIST_URL);
+  }
+});
+$('#ai-copy-error').addEventListener('click', async () => {
+  if (!lastAiErrorDetailText) { B.status('目前沒有錯誤詳情可複製'); return; }
+  try {
+    await window.api.clipboardText(lastAiErrorDetailText);
+    B.status('錯誤詳情已複製，貼上即可回報（不含金鑰）');
+  } catch (e) {
+    B.status('複製失敗（' + errText(e) + '），請手動選取錯誤詳情文字複製');
+  }
+});
 $('#ai-engine').addEventListener('change', async (e) => {
   B.store.prefs = B.store.prefs || {};
   B.store.prefs.llmEngine = e.target.value;
@@ -182,6 +279,7 @@ $('#ai-llama-start').addEventListener('click', async () => {
   const m = llamaModels[Number($('#ai-llama-model').value)];
   if (!m) { if (st) st.textContent = '尚無已下載模型，請先到 AI 設定「AI / LLM」分類的模型管理下載 GGUF 模型。'; return; }
   if (st) st.textContent = '啟動 llama.cpp 載入 ' + m.name + ' 中（大模型可能需數十秒）…';
+  setAiCurrentModel(m.name, 'starting');
   try {
     const r = await window.api.modelStart({ kind: 'llama', modelPath: m.path,
       dir: (B.store.prefs || {}).modelDir || '',
@@ -191,14 +289,19 @@ $('#ai-llama-start').addEventListener('click', async () => {
     Object.assign(B.store.prefs, r.llmPrefs || { llmEngine: 'llama',
       llmLlamaUrl: 'http://localhost:' + (r.port || 8080) + '/v1', llmLlamaModel: m.name });
     await savePrefs(); refreshPrivacyNote(); await refreshLlamaBox();
+    showAiVcHelp(false);
     B.status('內建 llama.cpp 已就緒：' + m.name);
   } catch (e) {
-    if (st) st.textContent = 'llama.cpp 啟動失敗：' + e.message +
-      '（若提示缺 DLL，請安裝 Microsoft VC++ 2015-2022 x64 Redistributable 後再試）';
+    setAiCurrentModel('', 'idle');
+    showAiVcHelp(needsVcHelp(e));
+    showAiErrorDetail(e, m.name);
+    if (st) st.textContent = 'llama.cpp 啟動失敗：' +
+      ((Llm && Llm.llamaStartErrorText) ? Llm.llamaStartErrorText(e) : errText(e));
   }
 });
 $('#ai-llama-stop').addEventListener('click', async () => {
   try { await window.api.modelStop(); } catch (e) { /* ignore */ }
+  showAiVcHelp(false);
   await refreshLlamaBox();
   B.status('llama.cpp 已停止');
 });
@@ -363,7 +466,7 @@ async function runAi(kind, scopeLabel, getText) {
       engineDescription(cfg) + '，傳輸 ' +
       (r.backend === 'rust' ? 'Rust 後端' : 'JS（Electron 主程序）') + '。');
   } catch (e) {
-    setProgress('AI 處理失敗：' + Llm.redactKey(e.message, cfg.apiKey));
+    setProgress('AI 處理失敗：' + Llm.redactKey(errText(e), cfg.apiKey));
   } finally {
     aiBusy = false;
   }
@@ -433,7 +536,7 @@ async function visionCapability(cfg) {
         '請到 AI 設定「AI / LLM」模型管理按「補下載視覺 mmproj」，下載後重新啟動模型。' };
     return { ok: true, note: '' };
   } catch (e) {
-    return { ok: false, note: '視覺 mmproj 狀態檢查失敗（' + e.message + '），已退回文字/OCR。' };
+    return { ok: false, note: '視覺 mmproj 狀態檢查失敗（' + errText(e) + '），已退回文字/OCR。' };
   }
 }
 /* 頁面轉圖（JPEG，寬上限 1280px 控制傳輸量）。scope=page 只目前頁；
@@ -460,9 +563,9 @@ async function webSearchOrNote(query, statusEl) {
       apiUrl: p.searchApiUrl || '', apiKey: p.searchApiKey || '' });
     return r.results || [];
   } catch (e) {
-    if (statusEl) statusEl.textContent = '上網搜尋失敗（' + e.message +
+    if (statusEl) statusEl.textContent = '上網搜尋失敗（' + errText(e) +
       '），以下回覆未經網路查證。';
-    return { error: e.message };
+    return { error: errText(e) };
   }
 }
 async function sendChat() {
@@ -503,7 +606,7 @@ async function sendChat() {
           messages = Llm.attachImages(built.messages, imgs, cfg.engine);
           visionNote = '（已附 ' + imgs.length + ' 頁圖片給視覺模型）';
         } catch (e) {
-          visionNote = '（頁面轉圖失敗：' + e.message + '，退回文字/OCR）';
+          visionNote = '（頁面轉圖失敗：' + errText(e) + '，退回文字/OCR）';
         }
       } else visionNote = '（' + cap.note + '）';
     }
@@ -523,7 +626,7 @@ async function sendChat() {
     } catch (e) {
       if (messages === built.messages) throw e;
       /* 視覺送圖被模型拒絕：退回純文字重送一次，不讓對話直接失敗 */
-      statusEl.textContent = '視覺模型拒絕圖片（' + e.message +
+      statusEl.textContent = '視覺模型拒絕圖片（' + errText(e) +
         '），退回文字/OCR 重新送出…';
       streamed = '';
       r = await chatFn(cfg, built.messages, { onDelta });
@@ -542,7 +645,7 @@ async function sendChat() {
     updateEngineLabel(r.backend);
   } catch (e) {
     chatHistory.push({ role: 'assistant',
-      content: '（失敗：' + Llm.redactKey(e.message, cfg.apiKey) + '）' });
+      content: '（失敗：' + Llm.redactKey(errText(e), cfg.apiKey) + '）' });
     renderChatLog();
     statusEl.textContent = '對話失敗，請確認引擎設定與模型是否已啟動。';
   } finally {
@@ -650,11 +753,12 @@ Object.assign(B.actions, {
       setProgress('連線正常：' + engineDescription(cfg) + ' 回覆「' + r.reply +
         '」（傳輸 ' + (r.backend === 'rust' ? 'Rust 後端' : 'JS') + '）');
     } catch (e) {
-      setProgress('連線失敗：' + Llm.redactKey(e.message, cfg.apiKey));
+      setProgress('連線失敗：' + Llm.redactKey(errText(e), cfg.apiKey));
     }
   }
 });
 
 refreshPrivacyNote();
 setTimeout(refreshEngineLabel, 600);
-window.V10UI = { openAiPane, runAi, llmConfig, refreshEngineLabel, sendChat, chatHistory, pagesTextInfo };
+window.V10UI = { openAiPane, runAi, llmConfig, refreshEngineLabel, sendChat, chatHistory, pagesTextInfo,
+  _test: { errText, needsVcHelp, VC_REDIST_URL, showAiVcHelp } };

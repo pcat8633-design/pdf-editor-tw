@@ -290,9 +290,128 @@
             .replace(/(sk-[A-Za-z0-9_\-]{8,})/g, '***');
   }
 
+  /* ---------- 錯誤正規化（永遠不顯示 undefined） ----------
+     錯誤形狀來源不一：Electron IPC reject Error（message 帶
+     "Error invoking remote method 'x': Error: " 前綴）、Tauri invoke
+     reject 純字串、Rust/Node 物件 {message|error|stderr|exitCode|code}、
+     甚至 null/undefined。任何形狀都要還原成看得懂的真因文字。 */
+  var VC_REDIST_URL = 'https://aka.ms/vs/17/release/vc_redist.x64.exe';
+  var VC_MISSING_EXIT_CODES = [-1073741515, 3221225781]; /* 0xC0000135 STATUS_DLL_NOT_FOUND */
+
+  function formatExitCode(code) {
+    var n = typeof code === 'number' ? code : parseInt(code, 10);
+    if (!isFinite(n)) return String(code);
+    var hex = (n >>> 0).toString(16).toUpperCase();
+    while (hex.length < 8) hex = '0' + hex;
+    return n + '（0x' + hex + '）';
+  }
+  function cleanErrorText(s) {
+    var t = String(s == null ? '' : s).trim();
+    /* Electron IPC 包裝前綴不是真因，剝掉 */
+    t = t.replace(/^Error invoking remote method '[^']*':\s*(Error:\s*)?/i, '');
+    t = t.replace(/^Error:\s*/i, '');
+    if (/^(undefined|null|\[object Object\])$/i.test(t)) return '';
+    /* 訊息中夾帶的 undefined 一律換成看得懂的說法，介面永遠不顯示它 */
+    t = t.replace(/\bundefined\b/g, '（後端未提供細節）');
+    return t.trim();
+  }
+  /* normalizeError(err, fallback) -> 非空字串，永遠不含單獨的 undefined。
+     exit code / signal / stderr / code 一併併入，讓真因看得見。 */
+  function normalizeError(err, fallback, _depth) {
+    if ((_depth || 0) > 4) return cleanErrorText(fallback) || '未知錯誤（後端沒有回傳錯誤細節）';
+    var fb = cleanErrorText(fallback) || '未知錯誤（後端沒有回傳錯誤細節）';
+    if (err == null) return fb;
+    if (typeof err === 'string') return cleanErrorText(err) || fb;
+    if (typeof err === 'number' || typeof err === 'boolean')
+      return cleanErrorText(err) || fb;
+    if (typeof err === 'object') {
+      var parts = [];
+      var main = cleanErrorText(err.message) || cleanErrorText(err.error) ||
+        cleanErrorText(err.reason) || cleanErrorText(err.detail) ||
+        cleanErrorText(err.stderr) || cleanErrorText(err.stdout);
+      if (!main && err.error && typeof err.error === 'object')
+        main = normalizeError(err.error, '', (_depth || 0) + 1);
+      if (!main && err.cause && err.cause !== err)
+        main = normalizeError(err.cause, '', (_depth || 0) + 1);
+      if (main) parts.push(main);
+      var exitCode = err.exitCode !== undefined ? err.exitCode
+        : err.exit_code !== undefined ? err.exit_code : err.statusCode;
+      if (exitCode !== undefined && exitCode !== null &&
+          parts.join(' ').indexOf(String(exitCode)) < 0)
+        parts.push('exit code ' + formatExitCode(exitCode));
+      if (err.signal) parts.push('signal ' + err.signal);
+      if (err.code && typeof err.code === 'string' &&
+          parts.join(' ').indexOf(err.code) < 0)
+        parts.push('錯誤碼 ' + err.code);
+      var stderr = cleanErrorText(err.stderr);
+      if (stderr && main && main.indexOf(stderr) < 0)
+        parts.push('stderr：' + stderr.slice(-800));
+      var joined = parts.join('；').trim();
+      return joined || fb;
+    }
+    return fb;
+  }
+  /* 是否為缺 Microsoft VC++ runtime：Windows 載入器缺 DLL 的
+     0xC0000135、或訊息明確指出 MSVCP140/VCRUNTIME140 等 DLL 缺失。
+     後端固定附的「若提示缺 …」提醒句不算證據，先剝掉再判斷，
+     避免每次啟動失敗都誤報缺 VC++。 */
+  function isMissingVcRuntime(err) {
+    var text = normalizeError(err, '');
+    if (!text) return false;
+    for (var i = 0; i < VC_MISSING_EXIT_CODES.length; i++)
+      if (text.indexOf(String(VC_MISSING_EXIT_CODES[i])) >= 0) return true;
+    if (/0xC0000135/i.test(text)) return true;
+    if (/vc-runtime-missing|缺\s*(Microsoft\s*)?VC\+\+|缺少\s*(Microsoft\s*)?VC\+\+/i.test(text))
+      return true;
+    var stripped = text.replace(/若提示缺[^。]*。?/g, '');
+    return /(缺|缺少|找不到|無法載入|載入失敗|cannot load|failed to load|not found|missing)[^\n]{0,60}(MSVCP140|VCRUNTIME140|VCOMP140|api-ms-win-crt)/i.test(stripped) ||
+      /(MSVCP140|VCRUNTIME140|VCOMP140|api-ms-win-crt)[^\n]{0,60}(缺|找不到|無法載入|not found|missing|cannot load)/i.test(stripped);
+  }
+  /* llama 啟動失敗的完整說明（純文字版；介面另渲染可點連結）。
+     缺 VC++ 時附官方下載連結與「安裝後重啟程式」指示。 */
+  /* Windows exit code 解讀（負數為 NTSTATUS）：幫使用者/回報者看懂真因。 */
+  var EXIT_CODE_MEANINGS = {
+    '-1073741515': '找不到 DLL（STATUS_DLL_NOT_FOUND）：常見是缺 Microsoft VC++ ' +
+      'runtime（x64 版），也可能是程式內建 DLL 遺失或被防毒軟體隔離',
+    '-1073741701': 'DLL/執行檔架構不符或檔案損壞（STATUS_INVALID_IMAGE_FORMAT，' +
+      '例如 x86/x64 混用）',
+    '-1073741795': 'CPU 不支援該程式使用的指令（STATUS_ILLEGAL_INSTRUCTION，' +
+      '可能是 ggml-cpu variant 與 CPU 不符）',
+    '-1073741819': '程式存取違規崩潰（STATUS_ACCESS_VIOLATION，常見於 GPU/' +
+      'Vulkan 驅動或模型檔損壞）',
+    '-1073741502': 'DLL 初始化失敗（STATUS_DLL_INIT_FAILED，常見於驅動/' +
+      'runtime 版本不符）'
+  };
+  function exitCodeMeaning(code) {
+    return EXIT_CODE_MEANINGS[String(code)] || '';
+  }
+  function llamaStartErrorText(err) {
+    var text = normalizeError(err, 'llama-server 啟動失敗（後端沒有回傳錯誤細節）');
+    /* 後端只給十進位 exit code 時補十六進位與解讀 */
+    var m = text.match(/exit(?: code)?\s+(-\d+)/);
+    if (m && text.indexOf('0x') < 0) {
+      var hex = formatExitCode(parseInt(m[1], 10));
+      text = text.replace(m[0], 'exit code ' + hex);
+    }
+    if (m) {
+      var meaning = exitCodeMeaning(m[1]);
+      if (meaning && text.indexOf(meaning.slice(0, 12)) < 0)
+        text += '。exit code 解讀：' + meaning + '。';
+    }
+    if (isMissingVcRuntime(err) || isMissingVcRuntime(text)) {
+      if (text.indexOf(VC_REDIST_URL) < 0)
+        text += '若尚未安裝，請下載安裝官方 Microsoft Visual C++ 2015-2022 ' +
+          'x64 Redistributable（' + VC_REDIST_URL +
+          '），安裝完成後重啟本程式再試；若已安裝 x64 版仍失敗，' +
+          '請看上方缺檔檢查結果（內建 DLL 可能遺失/被隔離），' +
+          '或按「複製錯誤詳情」回報。';
+    }
+    return text;
+  }
+
   /* 把傳輸層錯誤翻成清楚的中文說明（含 Ollama 安裝指引）。 */
   function friendlyError(cfg, err) {
-    var raw = redactKey(err && err.message ? err.message : String(err || ''), cfg && cfg.apiKey);
+    var raw = redactKey(normalizeError(err, ''), cfg && cfg.apiKey);
     var status = err && err.status;
     if (cfg && cfg.engine === 'ollama') {
       if (/ECONNREFUSED|fetch failed|Failed to fetch|NetworkError|連不上|connection refused/i.test(raw) || status === 0)
@@ -305,7 +424,7 @@
           cfg.ollamaModel + '，或確認模型名拼寫。原始訊息：' + raw;
     } else if (cfg && cfg.engine === 'llama') {
       if (/ECONNREFUSED|fetch failed|Failed to fetch|NetworkError|連不上|connection refused/i.test(raw) || status === 0)
-        return '連不上內建 llama.cpp（' + cfg.llamaUrl + '）。llama-server 可能還沒啟動或已停止：請在 AI 面板選好已下載模型後按「啟動 llama.cpp」，等狀態顯示就緒再試。若啟動失敗提示缺 DLL，請安裝 Microsoft VC++ 2015-2022 x64 Redistributable。原始錯誤：' + raw;
+        return '連不上內建 llama.cpp（' + cfg.llamaUrl + '）。llama-server 可能還沒啟動或已停止：請在 AI 面板選好已下載模型後按「啟動 llama.cpp」，等狀態顯示就緒再試。若啟動失敗提示缺 DLL，請下載安裝 Microsoft VC++ 2015-2022 x64 Redistributable（' + VC_REDIST_URL + '），安裝後重啟本程式再試。原始錯誤：' + raw;
       if (status === 404)
         return 'llama.cpp 回應 404：模型「' + cfg.llamaModel + '」可能與目前啟動的模型不同，請在 AI 面板重新啟動該模型。原始訊息：' + raw;
     } else if (cfg && cfg.engine === 'api') {
@@ -410,7 +529,10 @@
     buildChatMessages: buildChatMessages,
     isVisionModelName: isVisionModelName, attachImages: attachImages,
     layoutLinesText: layoutLinesText,
-    redactKey: redactKey, friendlyError: friendlyError
+    redactKey: redactKey, friendlyError: friendlyError,
+    VC_REDIST_URL: VC_REDIST_URL, formatExitCode: formatExitCode,
+    normalizeError: normalizeError, isMissingVcRuntime: isMissingVcRuntime,
+    llamaStartErrorText: llamaStartErrorText, exitCodeMeaning: exitCodeMeaning
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.LlmCore = api;

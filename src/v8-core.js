@@ -90,7 +90,7 @@
       S('accentColor', '強調色', 'color', '#1565c0')
     ] },
     { id: 'toolbar', name: '工具列/版面', settings: [
-      S('layout', '版面配置預設', 'select', 'standard', [['standard', '標準'], ['compact', '精簡'], ['wide', '寬版']]),
+      S('layout', '版面配置預設', 'select', 'standard', [['standard', '標準版面'], ['reading', '閱讀模式'], ['editing', '編輯模式'], ['forms', '表單模式'], ['minimal', '精簡模式']]),
       S('ribbonCollapsed', '啟動時收合功能區', 'checkbox', false),
       S('ribbonIconSize', '功能區圖示大小', 'select', 'medium', [['small', '小'], ['medium', '中'], ['large', '大']]),
       S('ribbonLabelMode', '功能區文字顯示', 'select', 'iconText', [['iconText', '圖示+文字'], ['iconOnly', '僅圖示'], ['textOnly', '僅文字']])
@@ -190,6 +190,11 @@
       });
       // 保留舊版欄位（author/dark 已在定義內；其餘未知欄位原樣保留不丟）
       Object.keys(saved).forEach(function (k) { if (!(k in out)) out[k] = saved[k]; });
+      // 舊版 layout 選項 compact/wide 對應不到實際版面預設，遷移到最接近的預設
+      if (out.layout === 'compact') out.layout = 'minimal';
+      else if (out.layout === 'wide') out.layout = 'standard';
+      else if (['standard', 'reading', 'editing', 'forms', 'minimal'].indexOf(out.layout) < 0)
+        out.layout = 'standard';
     }
     return out;
   }

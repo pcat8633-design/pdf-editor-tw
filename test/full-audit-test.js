@@ -10,8 +10,6 @@ const html = fs.readFileSync(path.join(ROOT, 'src/renderer/index.html'), 'utf8')
 const rendererFiles = fs.readdirSync(path.join(ROOT, 'src/renderer'))
   .filter(f => f.endsWith('.js') && f !== 'acad-ts.min.js');
 const src = rendererFiles.map(f => fs.readFileSync(path.join(ROOT, 'src/renderer', f), 'utf8')).join('\n');
-const coreSrc = fs.readdirSync(path.join(ROOT, 'src')).filter(f => f.endsWith('.js'))
-  .map(f => fs.readFileSync(path.join(ROOT, 'src', f), 'utf8')).join('\n');
 
 /* --- 按鈕入口 --- */
 const acts = [...new Set([...html.matchAll(/data-act="(\w+)"/g)].map(m => m[1]))];
@@ -25,18 +23,44 @@ const tools = [...new Set([...html.matchAll(/data-tool="(\w+)"/g)].map(m => m[1]
 const missingTools = tools.filter(t => !src.includes("'" + t + "'") && !src.includes('"' + t + '"'));
 check('data-tool 全部被處理（' + tools.length + ' 項）', missingTools.length === 0, missingTools.join(','));
 
-/* --- 偏好消費點（排除定義檔 v8-core 與表單產生器本身的通用讀取） --- */
+/* 嚴格消費點檢查（併入 scripts/property-audit.js 的嚴格版，修盲點）：
+   消費來源 = renderer 全部 JS + src/*.js，排除定義檔 src/v8-core.js
+   （含定義檔時每個 key 都命中自己的定義，永遠通過）；
+   且只認 prefs 物件讀取 / key 字串字面參照，同名函式與其他物件欄位
+   （restoreSession()、v3store.layout、entry.signerName）不算接線。
+   掃描前剝除註解，避免註解裡寫 key 名就假通過。 */
+function stripComments(src) {
+  let out = '', i = 0, q = null;
+  while (i < src.length) {
+    const c = src[i], n = src[i + 1];
+    if (q) { out += c; if (c === '\\') { out += n || ''; i += 2; continue; }
+      if (c === q) q = null; i++; continue; }
+    if (c === "'" || c === '"' || c === '`') { q = c; out += c; i++; continue; }
+    if (c === '/' && n === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
+    if (c === '/' && n === '*') { i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++; i += 2; continue; }
+    out += c; i++;
+  }
+  return out;
+}
+function strictUnwiredPrefs(ROOT, prefKeys) {
+  const files = fs.readdirSync(path.join(ROOT, 'src/renderer'))
+    .filter(f => f.endsWith('.js') && f !== 'acad-ts.min.js').map(f => 'src/renderer/' + f)
+    .concat(fs.readdirSync(path.join(ROOT, 'src'))
+      .filter(f => f.endsWith('.js') && f !== 'v8-core.js').map(f => 'src/' + f));
+  const texts = files.map(f => stripComments(fs.readFileSync(path.join(ROOT, f), 'utf8')));
+  return prefKeys.filter(k => {
+    const read = new RegExp(
+      '(prefs\\(\\)|prefs3?|store\\.prefs|s0?\\.prefs|\\bp)\\s*\\.\\s*' + k + '\\b' +
+      '|\\.prefs[^)\\n]*\\)\\s*\\.\\s*' + k + '\\b' +
+      '|[\'"]' + k + '[\'"]');
+    return !texts.some(t => read.test(t));
+  });
+}
 const V8 = require('../src/v8-core.js');
 const prefKeys = V8.PREF_CATEGORIES.flatMap(c => c.settings.map(s => s.key));
-const consumerSrc = rendererFiles.filter(f => f !== 'v8.js')
-  .map(f => fs.readFileSync(path.join(ROOT, 'src/renderer', f), 'utf8')).join('\n') + coreSrc;
 const v8js = fs.readFileSync(path.join(ROOT, 'src/renderer/v8.js'), 'utf8');
-const unwired = prefKeys.filter(k => {
-  if (new RegExp('\\b'+k+'\\b').test(consumerSrc)) return false;
-  // v8.js 內 applyPrefs/覆寫儲存等具體消費（非 prefInputHtml 通用表單）
-  const concrete = new RegExp('(p|prefs\\(\\))\\.' + k + '\\b').test(v8js);
-  return !concrete;
-});
+const unwired = strictUnwiredPrefs(ROOT, prefKeys);
 check('偏好全部有消費點（' + prefKeys.length + ' 項）', unwired.length === 0, unwired.join(','));
 check('showGrid 已接線（drawGrid）', src.includes('prefs.showGrid') && src.includes('function drawGrid'));
 check('units 已接線（量測單位）', src.includes('prefs.units'));

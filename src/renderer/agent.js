@@ -304,6 +304,7 @@ async function collectSegments(scope) {
       segs.push({ id: 'p' + (pi + 1) + 'b' + bi, page: pi,
         x: b.x, y: b.y, w: b.w, h: b.h,
         fontSize: b.fontSize || 12, lineHeight: b.lineHeight || 1.3,
+        bold: !!b.bold, italic: !!b.italic,
         text, orig: text });
     });
   }
@@ -462,6 +463,7 @@ async function runTranslateReplace() {
         x: p.x, y: p.y, w: p.w, h: p.h, text: p.translated,
         size: Core.fitFontSize(p.fontSize, p.translated, p.w, p.h, p.lineHeight),
         color: '#000000', align: 'left', lineHeight: p.lineHeight || 1.3,
+        bold: !!p.bold, italic: !!p.italic,
         fontFamily: 'sans', cover: true,
         eraseRect: { x: p.x - 2, y: p.y - 2, w: p.w + 4, h: p.h + 4 },
         origText: p.orig, translatedByAgent: true }, p.page);

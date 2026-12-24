@@ -26,7 +26,18 @@ function applyPrefs(startup) {
   setChk('#search-word', p.searchWord);
   setChk('#search-regex', p.searchRegex);
   setChk('#opt-flatten', p.flattenOnSave);
-  if (p.accentColor) document.documentElement.style.setProperty('--accent', p.accentColor);
+  if (p.accentColor) {
+    document.documentElement.style.setProperty('--accent', p.accentColor);
+    // 強調底上的文字色依亮度自動選，保證對比（淺藍底用深色字、深藍底用白字）
+    const m = /^#([0-9a-f]{6})$/i.exec(p.accentColor);
+    if (m) {
+      const rgb = [0, 2, 4].map(i => parseInt(m[1].slice(i, i + 2), 16) / 255)
+        .map(c => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)));
+      const lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+      document.documentElement.style.setProperty('--on-accent',
+        lum > 0.1833 ? '#000000' : '#ffffff'); // 任一強調色皆 ≥4.5:1
+    }
+  }
   if (window.RibbonDisplay) window.RibbonDisplay.apply(p);
   const stampSel = $('#opt-stamp');
   if (stampSel && p.stampDefault && Array.from(stampSel.options).some(o => o.value === p.stampDefault))
@@ -35,6 +46,9 @@ function applyPrefs(startup) {
   if (startup && p.ribbonCollapsed) document.body.classList.add('ribbon-collapsed');
   if (Array.isArray(B.store.recent) && p.recentCount > 0)
     B.store.recent = B.store.recent.slice(0, p.recentCount);
+  if (B.syncV3Prefs) B.syncV3Prefs(p); // 版面/TSA/更新網址同步到 v3 鏡像並即時套用版面
+  if (window.V6Layer && window.V6Layer.rescheduleRecovery)
+    window.V6Layer.rescheduleRecovery(); // autosaveRecovery 秒數即時生效
   return p;
 }
 
@@ -101,6 +115,21 @@ async function openPrefs(initialCat) {
     }));
     return out;
   };
+  // 隨選即時生效：改任一項立即套用+持久化，不必等按「儲存」
+  document.querySelectorAll('.v8-prefs-main input[id^="pref-"], .v8-prefs-main select[id^="pref-"]')
+    .forEach(el => {
+      const onChange = async () => {
+        B.store.prefs = readForm();
+        await savePrefs();
+        applyPrefs();
+        if (el.id === 'pref-defaultZoom' && B.pages.length && B.store.prefs.defaultZoom)
+          B.setScale(Math.max(0.1, B.store.prefs.defaultZoom / 100));
+        B.status('偏好設定已即時套用並保存');
+      };
+      el.addEventListener('change', onChange);
+      if (el.type === 'text' || el.type === 'password' || el.type === 'number')
+        el.addEventListener('input', onChange);
+    });
   const exp = $('#v8-prefs-export');
   if (exp) exp.addEventListener('click', async () => {
     const exportPrefs = readForm();
