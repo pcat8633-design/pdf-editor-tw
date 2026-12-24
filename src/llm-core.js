@@ -334,6 +334,8 @@
     if (truncated) ctx = ctx.slice(0, max);
     var system = '你是文件助理，請用' + lang + '回答。回答要根據對話與提供的文件內容；' +
       '文件沒有的資訊要明說不知道，不要編造。';
+    if (ctx) system += '下方【文件內容】就是使用者目前開啟的文件（可能含 OCR 辨識文字），' +
+      '直接根據它回答，不要要求使用者再提供文件。';
     if (ctx) system += '\n\n【文件內容' + (truncated ? '（過長已截斷）' : '') + '】\n' + ctx;
     var msgs = [{ role: 'system', content: system }];
     (history || []).forEach(function (m) {

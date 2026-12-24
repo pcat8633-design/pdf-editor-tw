@@ -247,14 +247,53 @@ async function chatFn(cfg, messages, opts) {
 }
 
 /* ---------- 文字擷取 ---------- */
-async function pagesText(from, to) {
+/* #72：掃描件無文字層時上下文不可空白送出——先用已 OCR 快取，
+   沒有就自動 OCR 該頁（上限 10 頁避免整份掃描檔卡住），結果快取回
+   extras.ocrText 供後續對話/搜尋重用。回傳 {text, ocrPages, scannedPages, note}。 */
+const AI_OCR_PAGE_LIMIT = 10;
+async function ocrPageForAi(i, onStatus) {
+  const prefs = B.store.prefs || {};
+  if (onStatus) onStatus('第 ' + (i + 1) + ' 頁沒有文字層（掃描件），自動 OCR 辨識中…');
+  await window.api.ocrStart(prefs.ocrLang || 'chi_tra+eng');
+  const dpi = Math.max(150, Math.min(300, prefs.ocrDpi || 300));
+  const { canvas } = await B.renderPageToCanvas(B.pages[i], dpi / 72);
+  const result = await window.api.ocrRecognize(canvas.toDataURL('image/png'));
+  const text = ((result && result.text) || '').trim();
+  if (text) {
+    B.extras.ocrText = B.extras.ocrText || {};
+    B.extras.ocrText[i] = text;
+  }
+  return text;
+}
+async function pagesTextInfo(from, to, onStatus) {
   const parts = [];
+  let ocrPages = 0, scannedPages = 0, skipped = 0;
+  const docName = (B.docs[B.activeDoc] && B.docs[B.activeDoc].name) ||
+    (B.metadata && B.metadata.title) || '';
   for (let i = from; i <= to; i++) {
     const lines = await B.getTextLines(B.pages[i]).catch(() => []);
-    const text = lines.map(l => l.text).join('\n').trim();
-    if (text) parts.push(text);
+    let text = lines.map(l => l.text).join('\n').trim();
+    if (text.length < 20) {
+      scannedPages++;
+      const cached = B.extras.ocrText && B.extras.ocrText[i];
+      if (cached && cached.trim().length >= 20) { text = cached.trim(); ocrPages++; }
+      else if (ocrPages < AI_OCR_PAGE_LIMIT) {
+        try { text = await ocrPageForAi(i, onStatus); if (text) ocrPages++; }
+        catch (e) { text = ''; }
+      } else skipped++;
+    }
+    if (text) parts.push('【第 ' + (i + 1) + ' 頁】\n' + text);
   }
-  return parts.join('\n\n');
+  const header = docName ? '文件名稱：' + docName + '\n' : '';
+  const note = ocrPages
+    ? '（其中 ' + ocrPages + ' 頁為掃描件，已自動 OCR 帶入）'
+    : scannedPages && !parts.length
+      ? '（掃描件 OCR 未取得文字）' : '';
+  return { text: header + parts.join('\n\n'), ocrPages, scannedPages,
+    skipped, note };
+}
+async function pagesText(from, to, onStatus) {
+  return (await pagesTextInfo(from, to, onStatus)).text;
 }
 function parseRange(input, total) {
   const m = String(input || '').trim().match(/^(\d+)\s*(?:[-–~]\s*(\d+))?$/);
@@ -285,9 +324,9 @@ async function runAi(kind, scopeLabel, getText) {
   const title = (kind === 'summarize' ? 'AI 總結' : 'AI 翻譯') + '（' + scopeLabel + '）';
   try {
     setProgress('擷取文字中…');
-    const text = await getText();
+    const text = await getText((m) => setProgress(m));
     if (!text || !text.trim())
-      throw new Error('沒有可處理的文字（此範圍可能沒有文字層，掃描檔請先做 OCR）。');
+      throw new Error('沒有可處理的文字：此範圍沒有文字層，自動 OCR 也未辨識出文字，請確認頁面清晰或先手動 OCR。');
     setResult('', title);
     let streamed = '';
     const onDelta = cfg.stream ? (delta) => {
@@ -339,16 +378,22 @@ function renderChatLog(streamingText) {
   log.scrollTop = log.scrollHeight;
 }
 async function chatContextText() {
-  if (!$('#ai-chat-ctx').checked) return '';
+  if (!$('#ai-chat-ctx').checked) return { text: '', note: '' };
   const scope = $('#ai-chat-scope').value;
   if (scope === 'selection') {
     if (!B.selection || !B.selection.text) throw new Error('尚未選取文字，請先拖曳選取，或改選「目前頁」。');
-    return B.selection.text;
+    return { text: B.selection.text, note: '' };
   }
-  if (!B.needDoc()) return '';
-  return scope === 'doc'
-    ? pagesText(0, B.pages.length - 1)
-    : pagesText(B.current, B.current);
+  if (!B.needDoc()) return { text: '', note: '' };
+  const info = scope === 'doc'
+    ? await pagesTextInfo(0, B.pages.length - 1,
+        (m) => { $('#ai-chat-status').textContent = m; })
+    : await pagesTextInfo(B.current, B.current,
+        (m) => { $('#ai-chat-status').textContent = m; });
+  if (!info.text.replace(/^文件名稱：.*$/m, '').trim())
+    throw new Error('已開啟的文件沒有文字層，自動 OCR 也未辨識出文字，' +
+      'AI 無法讀取內容。請確認頁面清晰，或先用 OCR 功能辨識後再問。');
+  return info;
 }
 async function webSearchOrNote(query, statusEl) {
   if (!$('#ai-web-search') || !$('#ai-web-search').checked) return null;
@@ -380,7 +425,7 @@ async function sendChat() {
   chatHistory.push({ role: 'user', content: q });
   renderChatLog('');
   try {
-    const ctx = await chatContextText();
+    const ctxInfo = await chatContextText(); const ctx = ctxInfo.text;
     const search = await webSearchOrNote(q, statusEl);
     const searchCtx = Array.isArray(search) && search.length
       ? window.SearchCore.searchContext(search) : '';
@@ -391,7 +436,7 @@ async function sendChat() {
       Math.max(4000, cfg.chunkChars * 2));
     statusEl.textContent = '生成中（' + engineDescription(cfg) + '）' +
       (built.contextChars ? '，上下文 ' + built.contextChars + ' 字' +
-        (built.truncated ? '（已截斷）' : '') : '，未帶文件上下文') + '…';
+        (built.truncated ? '（已截斷）' : '') + (ctxInfo.note || '') : '，未帶文件上下文') + '…';
     let streamed = '';
     const onDelta = cfg.stream ? (delta) => {
       if (chatStopFlag) return;
@@ -469,7 +514,7 @@ async function refreshEngineLabel() {
 /* ---------- 註冊動作 ---------- */
 Object.assign(B.actions, {
   v10SummarizeDoc: () => runAi('summarize', '整份文件',
-    () => pagesText(0, B.pages.length - 1)),
+    (st) => pagesText(0, B.pages.length - 1, st)),
   v10SummarizeRange: async () => {
     if (!B.needDoc()) return;
     const ok = await B.showModal('AI 總結頁面範圍',
@@ -482,7 +527,7 @@ Object.assign(B.actions, {
     const range = parseRange($('#v10-range').value, B.pages.length);
     if (!range) { B.status('頁面範圍格式不對，請輸入例如 1-5'); return; }
     runAi('summarize', '第 ' + (range[0] + 1) + '–' + (range[1] + 1) + ' 頁',
-      () => pagesText(range[0], range[1]));
+      (st) => pagesText(range[0], range[1], st));
   },
   v10TranslateSelection: () => {
     if (!B.selection || !B.selection.text) {
@@ -494,9 +539,9 @@ Object.assign(B.actions, {
     runAi('translate', '選取文字', async () => sel);
   },
   v10TranslatePage: () => runAi('translate', '第 ' + (B.current + 1) + ' 頁',
-    () => pagesText(B.current, B.current)),
+    (st) => pagesText(B.current, B.current, st)),
   v10TranslateDoc: () => runAi('translate', '整份文件',
-    () => pagesText(0, B.pages.length - 1)),
+    (st) => pagesText(0, B.pages.length - 1, st)),
   v10AiPanel: () => openAiPane(),
   v10AiSettings: async () => {
     if (B.actions.prefs) await B.actions.prefs('ai');
@@ -527,4 +572,4 @@ Object.assign(B.actions, {
 
 refreshPrivacyNote();
 setTimeout(refreshEngineLabel, 600);
-window.V10UI = { openAiPane, runAi, llmConfig, refreshEngineLabel, sendChat, chatHistory };
+window.V10UI = { openAiPane, runAi, llmConfig, refreshEngineLabel, sendChat, chatHistory, pagesTextInfo };
