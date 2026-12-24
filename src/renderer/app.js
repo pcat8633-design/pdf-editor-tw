@@ -4389,41 +4389,77 @@ const actions = {
     try {
       const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
       const ops = await page.getOperatorList();
-      const ids = [];
+      const OPS = pdfjsLib.OPS;
+      /* 不含 paintImageMaskXObject：那是圖片的透明遮罩，不是獨立圖片 */
+      const paintFns = [OPS.paintImageXObject, OPS.paintInlineImageXObject,
+        OPS.paintImageXObjectRepeat].filter(fn => fn != null);
+      const refs = [], seenIds = new Set();
       ops.fnArray.forEach((fn, i) => {
-        if (fn === pdfjsLib.OPS.paintImageXObject || fn === pdfjsLib.OPS.paintInlineImageXObject)
-          ids.push(ops.argsArray[i][0]);
-      });
-      if (!ids.length) { status('本頁沒有內嵌圖片'); return; }
-      const items = [];
-      for (let k = 0; k < ids.length; k++) {
-        const img = await new Promise(res => {
-          try { page.objs.get(ids[k], res); } catch (e) { res(null); }
-        });
-        if (!img || !img.width) continue;
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width; canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
-        const imageData = ctx.createImageData(img.width, img.height);
-        const srcData = img.data;
-        for (let px = 0; px < img.width * img.height; px++) {
-          if (img.kind === 3 || srcData.length === img.width * img.height * 4)
-            imageData.data.set(srcData.subarray(px * 4, px * 4 + 4), px * 4);
-          else if (srcData.length === img.width * img.height * 3) {
-            imageData.data[px * 4] = srcData[px * 3];
-            imageData.data[px * 4 + 1] = srcData[px * 3 + 1];
-            imageData.data[px * 4 + 2] = srcData[px * 3 + 2];
-            imageData.data[px * 4 + 3] = 255;
-          } else {
-            const v = srcData[px];
-            imageData.data[px * 4] = imageData.data[px * 4 + 1] = imageData.data[px * 4 + 2] = v;
-            imageData.data[px * 4 + 3] = 255;
-          }
+        if (!paintFns.includes(fn)) return;
+        const arg = (ops.argsArray[i] || [])[0];
+        if (arg == null) return;
+        /* inline image 的 arg 是圖片物件本身；XObject 是 id 字串（去重） */
+        if (typeof arg === 'string') {
+          if (seenIds.has(arg)) return;
+          seenIds.add(arg);
         }
-        ctx.putImageData(imageData, 0, 0);
-        items.push({ canvas, w: img.width, h: img.height });
+        refs.push(arg);
+      });
+      if (!refs.length) { status('本頁沒有內嵌圖片'); return; }
+      const resolveImg = (ref) => new Promise(res => {
+        if (ref && typeof ref === 'object') return res(ref);
+        let done = false;
+        const finish = v => { if (!done) { done = true; res(v || null); } };
+        setTimeout(() => finish(null), 5000);
+        try {
+          const store = (page.commonObjs && page.commonObjs.has(ref))
+            ? page.commonObjs : page.objs;
+          store.get(ref, finish);
+        } catch (e) { console.warn('擷取 get 例外', ref, e && e.message); finish(null); }
+      });
+      const items = [];
+      let skipped = 0;
+      for (let k = 0; k < refs.length; k++) {
+        try {
+          const img = await resolveImg(refs[k]);
+          if (!img || !img.width || !img.height) { skipped++; console.warn('擷取略過：物件未解析', refs[k]); continue; }
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width; canvas.height = img.height;
+          const ctx = canvas.getContext('2d');
+          /* pdf.js 在 Chromium 多回 ImageBitmap 且 data=null（#32 根因），
+             必須先走 bitmap；沒有 bitmap 才讀像素資料 */
+          if (img.bitmap) {
+            ctx.drawImage(img.bitmap, 0, 0);
+          } else if (img.data && img.data.length) {
+            const srcData = img.data, total = img.width * img.height;
+            const imageData = ctx.createImageData(img.width, img.height);
+            if (img.kind === 1 && srcData.length < total) {
+              /* GRAYSCALE_1BPP：每列 ceil(w/8) bytes 打包位元 */
+              const rowBytes = Math.ceil(img.width / 8);
+              for (let y = 0; y < img.height; y++)
+                for (let x = 0; x < img.width; x++) {
+                  const bit = (srcData[y * rowBytes + (x >> 3)] >> (7 - (x & 7))) & 1;
+                  const v = bit ? 255 : 0, o = (y * img.width + x) * 4;
+                  imageData.data[o] = imageData.data[o + 1] = imageData.data[o + 2] = v;
+                  imageData.data[o + 3] = 255;
+                }
+            } else {
+              const ch = Math.max(1, Math.round(srcData.length / total));
+              for (let px = 0; px < total; px++) {
+                const s = px * ch, o = px * 4;
+                imageData.data[o] = srcData[s];
+                imageData.data[o + 1] = ch > 1 ? srcData[s + 1] : srcData[s];
+                imageData.data[o + 2] = ch > 2 ? srcData[s + 2] : srcData[s];
+                imageData.data[o + 3] = ch > 3 ? srcData[s + 3] : 255;
+              }
+            }
+            ctx.putImageData(imageData, 0, 0);
+          } else { skipped++; console.warn('擷取略過：無 bitmap/data', img.width, img.height, img.kind); continue; }
+          items.push({ canvas, w: img.width, h: img.height });
+        } catch (e) { skipped++; console.warn('擷取略過：', e && e.message); }
       }
       if (!items.length) { status('圖片擷取失敗（格式不支援）'); return; }
+      if (skipped) status('有 ' + skipped + ' 張圖片格式不支援已略過，其餘可擷取');
       /* 先列清單/縮圖與選項，確認後才選儲存資料夾；取消不跳資料夾 */
       const listHtml = items.map((it, i) =>
         '<label class="row" style="gap:8px;align-items:center">' +
@@ -4448,8 +4484,8 @@ const actions = {
         bytes: dataUrlToBytes(items[i].canvas.toDataURL(fmt === 'jpg' ? 'image/jpeg' : 'image/png', 0.92))
       }));
       const saved = await window.api.saveToFolder(folder, files);
-      status('已擷取 ' + saved.length + ' 張圖片到 ' + folder);
-    } catch (err) { status('擷取圖片失敗：' + err.message); }
+      status('已擷取 ' + ((saved && saved.length) || files.length) + ' 張圖片到 ' + folder);
+    } catch (err) { status('擷取圖片失敗：' + ((err && err.message) || err || '未知錯誤')); }
   },
 
   /* 註解 */

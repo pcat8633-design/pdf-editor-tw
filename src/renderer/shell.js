@@ -68,21 +68,37 @@
     });
   });
 
-  /* ---------- 分割按鈕選單 ---------- */
+  /* ---------- 分割按鈕選單 ----------
+     wang 定案：下拉式選單按鈕本身不需要功能，只顯示下拉選單；
+     主按鈕與箭頭都只開/關選單，功能由選單項目執行。 */
   function closeSplitMenus() { $$('.split-menu').forEach((m) => { m.hidden = true; }); }
-  $$('.split-arrow').forEach((arrow) => {
-    arrow.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const menu = arrow.parentElement.querySelector('.split-menu');
-      const wasHidden = menu.hidden;
-      closeSplitMenus();
-      if (wasHidden) {
-        const r = arrow.parentElement.getBoundingClientRect();
-        menu.style.position = 'fixed';
-        menu.style.left = Math.min(r.left, window.innerWidth - 230) + 'px';
-        menu.style.top = (r.bottom + 2) + 'px';
-        menu.hidden = false;
-      }
+  function toggleSplitMenu(split) {
+    const menu = split.querySelector('.split-menu');
+    if (!menu) return;
+    const wasHidden = menu.hidden;
+    closeSplitMenus();
+    if (wasHidden) {
+      const r = split.getBoundingClientRect();
+      menu.style.position = 'fixed';
+      menu.style.left = Math.max(4, Math.min(r.left, window.innerWidth - 230)) + 'px';
+      menu.style.top = (r.bottom + 2) + 'px';
+      menu.hidden = false;
+    }
+  }
+  $$('.split').forEach((split) => {
+    const arrow = split.querySelector('.split-arrow');
+    const main = Array.from(split.querySelectorAll(':scope > button'))
+      .find((b) => !b.classList.contains('split-arrow'));
+    if (main) {
+      main.setAttribute('aria-haspopup', 'true');
+      main.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
+        toggleSplitMenu(split);
+      }, true);
+    }
+    if (arrow) arrow.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      toggleSplitMenu(split);
     });
   });
   document.addEventListener('click', (e) => {
