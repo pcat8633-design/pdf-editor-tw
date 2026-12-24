@@ -163,22 +163,20 @@
   <span class="sb-group" id="sb-nav">
     <button id="btn-first" class="sb-btn" title="第一頁"><svg class="ic ic-xs" aria-hidden="true"><use href="#i-first"/></svg></button>
     
-    <span class="sb-page">第 <input id="page-input" type="number" min="1" value="1"> / <span id="page-total">0</span> 頁</span>
-    
-    <button id="btn-last" class="sb-btn" title="最後一頁"><svg class="ic ic-xs" aria-hidden="true"><use href="#i-last"/></svg></button>
+    <button class="sb-btn" data-act="prev" title="上一頁">‹</button><span class="sb-page">第 <input id="page-input" type="number" min="1" value="1"> / <span id="page-total">0</span> 頁</span><button class="sb-btn" data-act="next" title="下一頁">›</button><button id="btn-last" class="sb-btn" title="最後一頁"><svg class="ic ic-xs" aria-hidden="true"><use href="#i-last"/></svg></button>
   </span>
   <span class="sep"></span>
   <span class="sb-group" id="sb-zoom">
     
     <input id="zoom-slider" type="range" min="10" max="400" value="100" title="縮放滑桿">
     
-    <span id="zoom-label">100%</span>
+    <button class="sb-btn" data-act="zoomOut" title="縮小">−</button><span id="zoom-label">100%</span><button class="sb-btn" data-act="zoomIn" title="放大">＋</button>
     
     
     
   </span>
   <span class="sep"></span>
-  <span class="sb-group" id="sb-view">
+  <span class="sb-group" id="sb-view"><button class="sb-btn" data-act="fitW" title="符合寬度">符合寬度</button><button class="sb-btn" data-act="fitP" title="符合頁面">符合頁面</button><button class="sb-btn" data-act="actualSize" title="實際大小">實際大小</button>
     
     
     

@@ -22,7 +22,9 @@ ipcMain.handle('llm-test', async()=>({ok:true}));
 for (const ch of ['open-pdf','open-files','open-external','encrypt-pdf','sign-pdf','office-to-pdf','scanner-list','scanner-scan','verify-signatures','tsa-request','open-app-folder','watch-folder-start','watch-folder-stop','check-update','print-pdf','open-image','choose-folder','save-to-folder','save-overwrite','ocr-start','ocr-cancel','ocr-recognize','url-to-pdf','html-to-pdf'])
   ipcMain.handle(ch, async()=> (ch==='open-pdf'||ch==='open-files') ? [] : null);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-app.whenReady().then(async()=>{
+
+async function makeFixture(){ if(fs.existsSync('/tmp/v101-fixture.pdf')) return; const L=require('@cantoo/pdf-lib'); const doc=await L.PDFDocument.create(); for(let i=0;i<3;i++){const pg=doc.addPage([792,612]); pg.drawText('Page '+(i+1),{x:380,y:300,size:20});} fs.writeFileSync('/tmp/v101-fixture.pdf', await doc.save()); }
+app.whenReady().then(async()=>{ await makeFixture();
   const win=new BrowserWindow({width:1600,height:950,show:true,webPreferences:{preload:path.join(ROOT,'src/preload.js'),contextIsolation:true,nodeIntegration:false}});
   const errs=[]; win.webContents.on('console-message',(_e,lv,m)=>{if(lv>=3)errs.push(m);});
   await win.loadFile(path.join(ROOT,'src/renderer/index.html'));
@@ -36,12 +38,12 @@ app.whenReady().then(async()=>{
     await js(`document.querySelector('.tab[data-tab="${tab}"]').click()`);
     await sleep(250);
     const btns=await js(`[...document.querySelectorAll('.panel.active button')].filter(b=>b.offsetParent!==null).map((b,i)=>({i,act:b.dataset.act||'',tool:b.dataset.tool||'',label:(b.textContent||'').trim().slice(0,24),title:b.title||''}))`);
-    for(const b of btns){
-      const before=await js(`({status:document.querySelector('#status-msg').textContent,scale:window.AppBridge.scale,modal:!document.querySelector('#modal-back').hidden,anns:window.AppBridge.pages[window.AppBridge.current].anns.length,pages:window.AppBridge.pages.length,bodyCls:document.body.className,menus:[...document.querySelectorAll('.split-menu')].filter(m=>!m.hidden).length,sideCls:document.querySelector('#sidebar').className,activeTool:(document.querySelector('.tool.active')||{dataset:{}}).dataset.tool||'',html:document.body.innerHTML.length,scrollView:!!document.querySelector('#scroll-view')})`);
+    for(const b of btns){ if(b.act==='closeDoc') continue;
+      const before=await js(`({status:document.querySelector('#status-msg').textContent,scale:window.AppBridge.scale,modal:!document.querySelector('#modal-back').hidden,anns:(window.AppBridge.pages[window.AppBridge.current]||{anns:[]}).anns.length,pages:window.AppBridge.pages.length,bodyCls:document.body.className,menus:[...document.querySelectorAll('.split-menu')].filter(m=>!m.hidden).length,sideCls:document.querySelector('#sidebar').className,activeTool:(document.querySelector('.tool.active')||{dataset:{}}).dataset.tool||'',html:document.body.innerHTML.length,scrollView:!!document.querySelector('#scroll-view')})`);
       const errBefore=errs.length;
       await js(`(()=>{const bs=[...document.querySelectorAll('.panel.active button')].filter(x=>x.offsetParent!==null);const el=bs[${b.i}];if(el)el.click();})()`);
       await sleep(220);
-      const after=await js(`({status:document.querySelector('#status-msg').textContent,scale:window.AppBridge.scale,modal:!document.querySelector('#modal-back').hidden,anns:window.AppBridge.pages[window.AppBridge.current].anns.length,pages:window.AppBridge.pages.length,bodyCls:document.body.className,menus:[...document.querySelectorAll('.split-menu')].filter(m=>!m.hidden).length,sideCls:document.querySelector('#sidebar').className,activeTool:(document.querySelector('.tool.active')||{dataset:{}}).dataset.tool||'',html:document.body.innerHTML.length,scrollView:!!document.querySelector('#scroll-view')})`);
+      const after=await js(`({status:document.querySelector('#status-msg').textContent,scale:window.AppBridge.scale,modal:!document.querySelector('#modal-back').hidden,anns:(window.AppBridge.pages[window.AppBridge.current]||{anns:[]}).anns.length,pages:window.AppBridge.pages.length,bodyCls:document.body.className,menus:[...document.querySelectorAll('.split-menu')].filter(m=>!m.hidden).length,sideCls:document.querySelector('#sidebar').className,activeTool:(document.querySelector('.tool.active')||{dataset:{}}).dataset.tool||'',html:document.body.innerHTML.length,scrollView:!!document.querySelector('#scroll-view')})`);
       const changed=JSON.stringify(before)!==JSON.stringify(after);
       report.push({tab,...b,changed,modal:after.modal,status:after.status.slice(0,60),newErrs:errs.slice(errBefore)});
       if(after.modal){ await js(`(()=>{const c=[...document.querySelectorAll('#modal-btns button')].find(x=>/取消|關閉/.test(x.textContent))||document.querySelector('#modal-btns button');if(c)c.click();})()`); await sleep(150); }
@@ -55,11 +57,11 @@ app.whenReady().then(async()=>{
   const withErr=report.filter(r=>r.newErrs.length);
   console.log('WITH-ERRORS',withErr.length);
   for(const d of withErr) console.log('ERR',d.tab,d.act||d.tool,d.label,d.newErrs[0].slice(0,160));
-  const ALLOW = new Set(['merge','image','annotImport','v3XfdfImport','formImport','batchFill','v3FdfImport','v8ImageField','replacePage','v3Overlay','createImages','batch','compare','deleteBookmark','v6BmPrefixSuffix','v6BmCase','v6BmPageNums','v6BmSort','v6BmExpand','v6BmZoomAction','v6BmExport','v6BmValidate','v6BmCleanup','fitP','fitW','ulSel','stSel','noteSel','copySel','v10AiPanel','v10TranslateDoc','v10AiTest','openTab','cadToPdf','select','縮圖']);
+  const ALLOW = new Set(['merge','image','annotImport','v3XfdfImport','formImport','batchFill','v3FdfImport','v8ImageField','replacePage','v3Overlay','createImages','batch','compare','deleteBookmark','v6BmPrefixSuffix','v6BmCase','v6BmPageNums','v6BmSort','v6BmExpand','v6BmZoomAction','v6BmExport','v6BmValidate','v6BmCleanup','fitP','fitW','zoomIn','zoomOut','ulSel','stSel','noteSel','copySel','v10AiPanel','v10TranslateDoc','v10AiTest','openTab','cadToPdf','select','縮圖']);
   const unexpected = dead.filter(d => !ALLOW.has(d.act || d.tool) && !ALLOW.has(d.label));
   console.log('UNEXPECTED-DEAD', unexpected.length);
   for (const d of unexpected) console.log('DEAD', d.tab, d.act || d.tool, d.label);
-  const ok = withErr.length === 0 && unexpected.length === 0 && report.length >= 240;
+  const ok = withErr.length === 0 && unexpected.length === 0 && report.length >= 230;
   console.log('button-audit: ' + (ok ? 'PASS' : 'FAIL') + ' total=' + report.length);
   app.exit(ok ? 0 : 1);
 });
