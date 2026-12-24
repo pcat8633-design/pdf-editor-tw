@@ -48,8 +48,50 @@
     var elbowX = (target[0] + sideX) / 2;
     return [target, [elbowX, target[1]], [elbowX, midY], [sideX, midY]];
   }
+  /* #94 箭頭樣式共用定義：箭頭工具、標註引線、圖片編輯器同一套，
+     不要各寫一份造成不一致。value 存入註解 arrowStyle。 */
+  var ARROW_STYLES = [
+    { value: 'none', label: '無箭頭' },
+    { value: 'solid', label: '實心三角' },
+    { value: 'hollow', label: '空心三角' },
+    { value: 'open', label: '開放箭頭' },
+    { value: 'dot', label: '圓點' },
+    { value: 'diamond', label: '菱形' },
+    { value: 'double', label: '雙向箭頭' },
+    { value: 'curved', label: '彎曲箭頭' },
+    { value: 'thick', label: '粗箭頭' }
+  ];
+  var LEADER_STYLES = [
+    { value: 'solid', label: '實線' },
+    { value: 'dashed', label: '虛線' },
+    { value: 'dotted', label: '點線' }
+  ];
+  function normalizeArrowStyle(v, fallback) {
+    return ARROW_STYLES.some(function (x) { return x.value === v; })
+      ? v : (fallback || 'solid');
+  }
+  function normalizeLeaderStyle(v) {
+    return LEADER_STYLES.some(function (x) { return x.value === v; }) ? v : 'solid';
+  }
+  function clampArrowSize(v) {
+    v = parseFloat(v);
+    return isFinite(v) ? Math.max(0.4, Math.min(3, v)) : 1;
+  }
+  /* 箭頭頭幾何（tip 尖端、ang 指向尖端方向、head 頭長）：回傳三角兩翼點 */
+  function arrowHeadPoints(tip, ang, head) {
+    return [
+      [tip[0] - head * Math.cos(ang - Math.PI / 6),
+       tip[1] - head * Math.sin(ang - Math.PI / 6)],
+      [tip[0] - head * Math.cos(ang + Math.PI / 6),
+       tip[1] - head * Math.sin(ang + Math.PI / 6)]
+    ];
+  }
   var api = { STYLES: STYLES, styleByName: styleByName,
-    cloudPoints: cloudPoints, leaderPoints: leaderPoints };
+    cloudPoints: cloudPoints, leaderPoints: leaderPoints,
+    ARROW_STYLES: ARROW_STYLES, LEADER_STYLES: LEADER_STYLES,
+    normalizeArrowStyle: normalizeArrowStyle,
+    normalizeLeaderStyle: normalizeLeaderStyle,
+    clampArrowSize: clampArrowSize, arrowHeadPoints: arrowHeadPoints };
   global.CalloutCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -120,8 +120,12 @@ function commitEditor(save) {
       : (ed.origEraseRect || { x: Math.min(px1, px2) - 2, y: Math.min(py1, py2) - 2,
           w: Math.abs(px2 - px1) + 4, h: Math.abs(py2 - py1) + 4 })
   };
-  if (ed.ann && ed.ann.type === 'callout')
+  if (ed.ann && ed.ann.type === 'callout') {
     data.fill = ed.style.bg === 'transparent' ? null : ed.style.bg;
+    data.arrowStyle = ed.style.arrowStyle;
+    data.arrowSize = ed.style.arrowSize;
+    data.leaderStyle = ed.style.leaderStyle;
+  }
   if (ed.ann) {
     if (!text && ed.cover === false) {
       // 自己新增的文字框清空 = 刪掉它
@@ -172,7 +176,10 @@ function openEditor(block, opts) {
       : ['callout', 'stamp', 'placeholder', 'proof'].includes(annType)
         ? ((block.ann && block.ann.color) || '#d32f2f') : null,
     borderWidth: (block.ann && block.ann.lineWidth) ||
-      (annType === 'stamp' ? 2.5 : annType === 'callout' ? 2 : 1)
+      (annType === 'stamp' ? 2.5 : annType === 'callout' ? 2 : 1),
+    arrowStyle: (block.ann && block.ann.arrowStyle) || 'solid',
+    arrowSize: (block.ann && block.ann.arrowSize) || 1,
+    leaderStyle: (block.ann && block.ann.leaderStyle) || 'solid'
   };
   const r = viewRect(block.x, block.y, block.w, Math.max(block.h, style.size * 1.4), opts.toView);
   const wrap = document.createElement('div');
@@ -214,12 +221,27 @@ function openEditor(block, opts) {
     '<label class="te-border-label" title="邊框"><input class="te-border-on" type="checkbox">邊框</label>' +
     '<input class="te-border" type="color" title="邊框顏色（隨選即時生效）">' +
     '<input class="te-border-w" type="number" min="0.5" max="20" step="0.5" title="邊框線寬">' +
-    '<button type="button" class="te-al" title="靠左">⬅</button>' +
-    '<button type="button" class="te-ac" title="置中">↔</button>' +
-    '<button type="button" class="te-ar" title="靠右">➡</button>' +
+    '<button type="button" class="te-al" title="靠左" aria-label="靠左">' +
+    '<svg class="ic ic-sm" aria-hidden="true"><use href="#i-alignL"/></svg></button>' +
+    '<button type="button" class="te-ac" title="置中" aria-label="置中">' +
+    '<svg class="ic ic-sm" aria-hidden="true"><use href="#i-alignC"/></svg></button>' +
+    '<button type="button" class="te-ar" title="靠右" aria-label="靠右">' +
+    '<svg class="ic ic-sm" aria-hidden="true"><use href="#i-alignR"/></svg></button>' +
     '<select class="te-lh" title="行距"><option value="1.15">行距 1.15</option>' +
     '<option value="1.3">行距 1.3</option><option value="1.5">行距 1.5</option>' +
     '<option value="1.8">行距 1.8</option></select>' +
+    (annType === 'callout'
+      ? '<label class="te-arrow-label" title="箭頭樣式">箭頭</label>' +
+        '<select class="te-arrow-style" title="箭頭樣式（隨選即時生效）">' +
+        (window.CalloutCore ? window.CalloutCore.ARROW_STYLES : [])
+          .map(st => '<option value="' + st.value + '">' + st.label + '</option>').join('') +
+        '</select>' +
+        '<input class="te-arrow-size" type="number" min="0.4" max="3" step="0.1" title="箭頭大小倍率">' +
+        '<select class="te-leader-style" title="引線線型（隨選即時生效）">' +
+        (window.CalloutCore ? window.CalloutCore.LEADER_STYLES : [])
+          .map(st => '<option value="' + st.value + '">' + st.label + '</option>').join('') +
+        '</select>'
+      : '') +
     '<button type="button" class="te-del" title="刪除整個區塊">🗑</button>' +
     '<button type="button" class="te-done primary" title="完成（Esc）">✓ 完成</button>';
   document.body.appendChild(toolbar);
@@ -249,6 +271,13 @@ function openEditor(block, opts) {
     toolbar.querySelector('.te-b').classList.toggle('active', style.bold);
     toolbar.querySelector('.te-i').classList.toggle('active', style.italic);
     toolbar.querySelector('.te-u').classList.toggle('active', style.underline);
+    toolbar.querySelector('.te-al').classList.toggle('active', style.align === 'left');
+    toolbar.querySelector('.te-ac').classList.toggle('active', style.align === 'center');
+    toolbar.querySelector('.te-ar').classList.toggle('active', style.align === 'right');
+    ['.te-al', '.te-ac', '.te-ar'].forEach(sel => {
+      const b = toolbar.querySelector(sel);
+      if (b) b.setAttribute('aria-pressed', b.classList.contains('active') ? 'true' : 'false');
+    });
     wrap.style.background = style.bg === 'transparent' ? 'transparent' : (style.bg || '#fff');
     const hasBorder = /^#[0-9a-f]{6}$/i.test(style.borderColor || '');
     wrap.style.border = hasBorder
@@ -301,6 +330,33 @@ function openEditor(block, opts) {
     applyStyle();
   });
   toolbar.querySelector('.te-lh').addEventListener('change', e => { style.lineHeight = parseFloat(e.target.value); applyStyle(); el.focus(); });
+  if (annType === 'callout') {
+    const asEl = toolbar.querySelector('.te-arrow-style');
+    const azEl = toolbar.querySelector('.te-arrow-size');
+    const lsEl = toolbar.querySelector('.te-leader-style');
+    if (asEl) asEl.value = style.arrowStyle;
+    if (azEl) azEl.value = style.arrowSize;
+    if (lsEl) lsEl.value = style.leaderStyle;
+    const applyArrowNow = () => {
+      style.arrowStyle = asEl.value;
+      style.arrowSize = window.CalloutCore
+        ? window.CalloutCore.clampArrowSize(azEl.value) : (parseFloat(azEl.value) || 1);
+      style.leaderStyle = lsEl.value;
+      /* 隨選即時：直接寫回標註並重繪引線，不等完成按鈕 */
+      if (editor.ann) {
+        editor.ann.arrowStyle = style.arrowStyle;
+        editor.ann.arrowSize = style.arrowSize;
+        editor.ann.leaderStyle = style.leaderStyle;
+        B.drawOverlay();
+        if (editor.onCommit) editor.onCommit(editor.pageIdx);
+        if (B.updateProps) B.updateProps();
+      }
+    };
+    [asEl, azEl, lsEl].forEach(x => { if (x) {
+      x.addEventListener('change', applyArrowNow);
+      x.addEventListener('input', applyArrowNow);
+    } });
+  }
   toolbar.querySelector('.te-b').addEventListener('click', () => { style.bold = !style.bold; applyStyle(); el.focus(); });
   toolbar.querySelector('.te-i').addEventListener('click', () => { style.italic = !style.italic; applyStyle(); el.focus(); });
   toolbar.querySelector('.te-u').addEventListener('click', () => { style.underline = !style.underline; applyStyle(); el.focus(); });

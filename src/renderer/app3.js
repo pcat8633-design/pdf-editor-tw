@@ -135,6 +135,7 @@ function exitScroll() {
     const zl = $('#zoom-label');
     if (zl) zl.textContent = Math.round(keepScale * 100) + '%';
   }
+  if (B.syncViewModeButtons) B.syncViewModeButtons();
 }
 async function renderScrollPage(idx, holder) {
   const pg = B.pages[idx];
@@ -383,7 +384,9 @@ function bindScrollPageEdit(holder, idx) {
         ? window.CalloutCore.styleByName(B.calloutStyleName || '紅色') : { color: o.color };
       draft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
         color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
-        styleName: cst.name, lineWidth: o.lineWidth, size: 12 };
+        styleName: cst.name, lineWidth: o.lineWidth, size: 12,
+        arrowStyle: o.arrowStyle, arrowSize: o.arrowSize,
+        leaderStyle: o.leaderStyle };
     }
     else if (drag.tool.startsWith('field'))
       draft = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };
@@ -432,8 +435,12 @@ function bindScrollPageEdit(holder, idx) {
 }
 function enterScroll() {
   if (!B.needDoc()) return;
+  if (document.querySelector('#scroll-view')) { scrollMode = true; return; }
   const prevScale = B.scale; // 雙頁/分割切連續保留倍率，不放大到符合寬度（206%）
-  if (B.viewMode && B.viewMode !== 'single' && B.setViewMode) B.setViewMode('single');
+  // #82 不走 setViewMode('single')（會 render/fit 並排程 rAF，競態下看似跳回單頁）：
+  // 只重置模式狀態與分割 DOM，連續畫面直接接手。
+  if (B.resetViewModeForScroll) B.resetViewModeForScroll();
+  else if (B.viewMode && B.viewMode !== 'single' && B.setViewMode) B.setViewMode('single');
   scrollMode = true;
   scrollPool.clear();
   const wrap = $('#viewer-wrap');
@@ -526,7 +533,7 @@ function enterScroll() {
     if (!scrollMode) return;
     const hash = B.pages.map(pg => (pg.anns || []).length + ':' +
       (pg.anns || []).map(a => a.id + ',' + (a.x || 0) + ',' + (a.y || 0) + ',' +
-        (a.color || '') + ',' + (a.fill || '') + ',' + (a.arrowStyle || '') + ',' + (a.lineWidth || '') + ',' + (a.text || '')).join(';')).join('|');
+        (a.color || '') + ',' + (a.fill || '') + ',' + (a.arrowStyle || '') + ',' + (a.arrowSize || '') + ',' + (a.leaderStyle || '') + ',' + (a.lineWidth || '') + ',' + (a.text || '')).join(';')).join('|');
     if (hash !== scrollAnnHash) {
       scrollAnnHash = hash;
       scrollPool.forEach((holder, idx) => refreshScrollAnns(idx));
@@ -538,7 +545,7 @@ function enterScroll() {
 
 /* ---------- v3 動作 ---------- */
 const v3actions = {
-  v3Scroll: async () => { scrollMode ? exitScroll() : enterScroll(); },
+  v3Scroll: async () => { document.querySelector('#scroll-view') ? exitScroll() : enterScroll(); },
 
   v3Layout: async () => {
     const presetOpts = Object.keys(Core3.LAYOUT_PRESETS).map(k =>
@@ -1257,4 +1264,6 @@ if (window.api.onWatchConverted) {
     B.status(p.error ? '自動轉換失敗：' + p.error : '已自動轉換：' + p.output);
   });
 }
+window.__scrollModeCtl = { enter: enterScroll, exit: exitScroll,
+  isActive: () => !!document.querySelector('#scroll-view') };
 loadV3Store();

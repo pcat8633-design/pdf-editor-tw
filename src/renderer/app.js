@@ -17,6 +17,9 @@ let extras = freshExtras();
 let undoStack = [], redoStack = [];
 let scale = 1.2, tool = 'select', selectedId = null, multiSel = new Set();
 let calloutStyleName = '紅色'; // #60 標註樣式庫目前選取
+let calloutArrowStyle = 'solid'; // #94 標註箭頭樣式預設（樣式庫/屬性同步）
+let calloutArrowSize = 1;
+let calloutLeaderStyle = 'solid';
 let fontBytes = null, pendingPlace = null, curViewport = null, curDims = null, renderToken = 0, uid = 1;
 let store = { stamps: [], recent: [], prefs: { author: '', dark: false }, dict: [] };
 let viewMode = 'single'; // single | two | split
@@ -52,7 +55,8 @@ function opts() {
     fill: fillOn ? ($('#opt-fill-color') ? $('#opt-fill-color').value : '#ffee58') : null,
     fillOpacity: Math.max(0, Math.min(100,
       parseInt(($('#opt-fill-opacity-num') || {}).value, 10) || 0)) / 100,
-    arrowStyle: $('#opt-arrow-style') ? $('#opt-arrow-style').value : 'solid'
+    arrowStyle: $('#opt-arrow-style') ? $('#opt-arrow-style').value : 'solid',
+    arrowSize: calloutArrowSize, leaderStyle: calloutLeaderStyle
   };
 }
 function esc(s) { return Core2.esc(s); }
@@ -67,6 +71,7 @@ function setArrowStyle(v, applySelected) {
     if (el && el.value !== v) el.value = v;
   });
   arrowStyleSyncing = false;
+  calloutArrowStyle = v;
   if (applySelected !== false) {
     /* #36 多選/各模式：選取集合內所有箭頭即時寫入並重繪
        （單頁 overlay、雙頁/分割 overlay2、連續捲動各頁 overlay） */
@@ -76,7 +81,7 @@ function setArrowStyle(v, applySelected) {
     if (typeof pages !== 'undefined')
       for (const pg of pages)
         for (const a of (pg.anns || []))
-          if (ids.has(a.id) && a.type === 'arrow' && a.arrowStyle !== v) arrows.push(a);
+          if (ids.has(a.id) && ['arrow', 'callout'].includes(a.type) && a.arrowStyle !== v) arrows.push(a);
     if (arrows.length) {
       pushHistory();
       arrows.forEach(a => { a.arrowStyle = v; });
@@ -167,6 +172,7 @@ async function switchDoc(i) {
   metadata = d.metadata; extras = d.extras; undoStack = d.undoStack; redoStack = d.redoStack;
   scale = d.scale || 1.2;
   selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1;
+  if (typeof disarmDrawingTool === 'function') disarmDrawingTool();
   $('#docname').textContent = d.name + '（' + pages.length + ' 頁）';
   $('#welcome').hidden = true; $('#viewer').hidden = false;
   renderDocTabs(); buildFormPanel(); buildAnnotList(); renderOutline(); buildAttachPanel();
@@ -734,7 +740,9 @@ async function altCreateAnn(pageIdx, kind, data) {
     const cst = window.CalloutCore.styleByName(calloutStyleName);
     const created = addAnn({ type: 'callout', points: [data.target], ...data.rect,
       text: '標註文字', color: cst.color, fill: cst.fill, cloud: cst.cloud,
-      dashed: cst.dashed, styleName: cst.name, lineWidth: o.lineWidth, size: 12 }, pageIdx);
+      dashed: cst.dashed, styleName: cst.name, lineWidth: o.lineWidth, size: 12,
+      arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
+      leaderStyle: calloutLeaderStyle }, pageIdx);
     inlineEditAnn(pageIdx, created, data.ctx || {});
     return created;
   }
@@ -884,7 +892,9 @@ function bindAltOverlay() {
         const cst = window.CalloutCore.styleByName(calloutStyleName);
         altDraft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
           color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
-          styleName: cst.name, lineWidth: o.lineWidth, size: 12 };
+          styleName: cst.name, lineWidth: o.lineWidth, size: 12,
+          arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
+          leaderStyle: calloutLeaderStyle };
       }
       else if (drag.tool.startsWith('field'))
         altDraft = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };
@@ -1211,11 +1221,37 @@ function drawAnn(ctx, a) {
   };
   const fillAlpha = a.fillOpacity == null ? 0.5 : a.fillOpacity;
   const arrowHead = (tip, ang, style) => {
-    const head = (12 + (a.lineWidth || 2) * 3) * scale;
+    if (style === 'none') return;
+    const sizeMul = window.CalloutCore && window.CalloutCore.clampArrowSize
+      ? window.CalloutCore.clampArrowSize(a.arrowSize) : 1;
+    const head = (12 + (a.lineWidth || 2) * 3) * scale * sizeMul *
+      (style === 'thick' ? 1.45 : 1);
+    if (style === 'dot' || style === 'diamond') {
+      const r = Math.max(3 * scale, head * 0.42);
+      const cx = tip[0] - Math.cos(ang) * r, cy = tip[1] - Math.sin(ang) * r;
+      ctx.beginPath();
+      if (style === 'dot') {
+        ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+      } else {
+        const ux = Math.cos(ang), uy = Math.sin(ang), nx = -uy, ny = ux;
+        const pts = [tip, [cx + nx * r * 0.75, cy + ny * r * 0.75],
+          [tip[0] - ux * head, tip[1] - uy * head],
+          [cx - nx * r * 0.75, cy - ny * r * 0.75]];
+        pts.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]));
+        ctx.closePath(); ctx.fill(); ctx.stroke();
+      }
+      return;
+    }
     const p1 = [tip[0] - head * Math.cos(ang - Math.PI / 6),
                 tip[1] - head * Math.sin(ang - Math.PI / 6)];
     const p2 = [tip[0] - head * Math.cos(ang + Math.PI / 6),
                 tip[1] - head * Math.sin(ang + Math.PI / 6)];
+    if (style === 'open') {
+      ctx.beginPath();
+      ctx.moveTo(p1[0], p1[1]); ctx.lineTo(tip[0], tip[1]); ctx.lineTo(p2[0], p2[1]);
+      ctx.stroke();
+      return;
+    }
     ctx.beginPath();
     ctx.moveTo(tip[0], tip[1]); ctx.lineTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]);
     ctx.closePath();
@@ -1225,10 +1261,6 @@ function drawAnn(ctx, a) {
         ctx.fillStyle = a.fill; ctx.globalAlpha = old * fillAlpha;
         ctx.fill(); ctx.globalAlpha = old; ctx.fillStyle = oldFill;
       }
-      ctx.stroke();
-    } else if (style === 'open') {
-      ctx.beginPath();
-      ctx.moveTo(p1[0], p1[1]); ctx.lineTo(tip[0], tip[1]); ctx.lineTo(p2[0], p2[1]);
       ctx.stroke();
     } else ctx.fill();
   };
@@ -1406,9 +1438,32 @@ function drawAnn(ctx, a) {
       ctx.strokeStyle = col; ctx.fillStyle = col;
       if (a.points && a.points[0] && window.CalloutCore) {
         const lp = window.CalloutCore.leaderPoints(a.points[0], a);
-        for (let i = 1; i < lp.length; i++) lineSeg(lp[i - 1], lp[i]);
-        const ang = Math.atan2(lp[0][1] - lp[1][1], lp[0][0] - lp[1][0]);
-        arrowHead(lp[0], ang, 'solid');
+        const leaderStyle = window.CalloutCore.normalizeLeaderStyle(a.leaderStyle);
+        ctx.save();
+        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * scale);
+        if (leaderStyle === 'dashed') ctx.setLineDash([7 * scale, 5 * scale]);
+        else if (leaderStyle === 'dotted') ctx.setLineDash([1.5 * scale, 4 * scale]);
+        if (window.CalloutCore.normalizeArrowStyle(a.arrowStyle, 'solid') === 'curved') {
+          const vt = pdfToView(lp[0][0], lp[0][1]);
+          const vb = pdfToView(lp[3][0], lp[3][1]);
+          const vc = pdfToView(lp[1][0], lp[3][1]);
+          ctx.beginPath(); ctx.moveTo(vt[0], vt[1]);
+          ctx.quadraticCurveTo(vc[0], vc[1], vb[0], vb[1]); ctx.stroke();
+        } else for (let i = 1; i < lp.length; i++) lineSeg(lp[i - 1], lp[i]);
+        ctx.restore();
+        ctx.strokeStyle = col; ctx.fillStyle = col;
+        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * scale);
+        const astyle = window.CalloutCore.normalizeArrowStyle(a.arrowStyle, 'solid');
+        const v0 = pdfToView(lp[0][0], lp[0][1]);
+        const v1 = pdfToView(lp[1][0], lp[1][1]);
+        const ang = Math.atan2(v0[1] - v1[1], v0[0] - v1[0]);
+        arrowHead(v0, ang,
+          ['curved', 'double'].includes(astyle) ? 'solid' : astyle);
+        if (astyle === 'double') {
+          const v2 = pdfToView(lp[2][0], lp[2][1]);
+          const v3 = pdfToView(lp[3][0], lp[3][1]);
+          arrowHead(v3, Math.atan2(v3[1] - v2[1], v3[0] - v2[0]), 'solid');
+        }
       } else if (a.points && a.points[0]) lineSeg(a.points[0], [a.x, a.y + a.h / 2]);
       const fill = a.bg === 'transparent' ? null
         : a.bg ? a.bg : (a.fill !== undefined ? a.fill : (st && st.fill));
@@ -2154,13 +2209,27 @@ function updateProps() {
         '<input id="prop-fill-opacity-num" type="number" min="0" max="100" value="' +
         Math.round((a.fillOpacity == null ? 0.5 : a.fillOpacity) * 100) + '" title="填滿不透明度 %（可自訂）"></div>'
       : '') +
-    (a.type === 'arrow'
-      ? '<div class="row"><label>箭頭形式</label><select id="prop-arrow-style">' +
-        [['solid', '實心箭頭'], ['hollow', '空心箭頭'], ['double', '雙向箭頭'],
-         ['curved', '彎曲箭頭'], ['thick', '粗箭頭'], ['open', '線條箭頭']]
-          .map(([v, t]) => '<option value="' + v + '"' +
-            ((a.arrowStyle || 'open') === v ? ' selected' : '') + '>' + t + '</option>').join('') +
-        '</select></div>'
+    (['arrow', 'callout'].includes(a.type)
+      ? '<div class="row"><label>箭頭樣式</label><select id="prop-arrow-style" title="箭頭樣式（隨選即時生效）">' +
+        window.CalloutCore.ARROW_STYLES
+          .map(st => '<option value="' + st.value + '"' +
+            (window.CalloutCore.normalizeArrowStyle(a.arrowStyle,
+              a.type === 'callout' ? 'solid' : 'open') === st.value
+              ? ' selected' : '') + '>' + st.label + '</option>').join('') +
+        '</select></div>' +
+        '<div class="row"><label>箭頭大小</label>' +
+        '<input id="prop-arrow-size" type="range" min="0.4" max="3" step="0.1" value="' +
+        window.CalloutCore.clampArrowSize(a.arrowSize) + '" title="箭頭大小（隨選即時生效）">' +
+        '<input id="prop-arrow-size-num" type="number" min="0.4" max="3" step="0.1" value="' +
+        window.CalloutCore.clampArrowSize(a.arrowSize) + '" title="箭頭大小倍率"></div>' +
+        (a.type === 'callout'
+          ? '<div class="row"><label>引線線型</label><select id="prop-leader-style" title="引線線型（隨選即時生效）">' +
+            window.CalloutCore.LEADER_STYLES
+              .map(st => '<option value="' + st.value + '"' +
+                (window.CalloutCore.normalizeLeaderStyle(a.leaderStyle) === st.value
+                  ? ' selected' : '') + '>' + st.label + '</option>').join('') +
+            '</select></div>'
+          : '')
       : '') +
     (a.type === 'callout'
       ? '<div class="row"><label>標註樣式</label><select id="prop-callout-style">' +
@@ -2225,7 +2294,18 @@ function updateProps() {
       a.fillOpacity = Math.max(0, Math.min(100,
         parseInt($('#prop-fill-opacity-num').value, 10) || 0)) / 100;
     }
-    if ($('#prop-arrow-style')) a.arrowStyle = $('#prop-arrow-style').value;
+    if ($('#prop-arrow-style')) { a.arrowStyle = $('#prop-arrow-style').value;
+      calloutArrowStyle = a.arrowStyle; }
+    if ($('#prop-arrow-size-num')) {
+      const src = (e && e.target && e.target.id === 'prop-arrow-size')
+        ? $('#prop-arrow-size') : $('#prop-arrow-size-num');
+      a.arrowSize = window.CalloutCore.clampArrowSize(src.value);
+      calloutArrowSize = a.arrowSize;
+      $('#prop-arrow-size').value = a.arrowSize;
+      $('#prop-arrow-size-num').value = a.arrowSize;
+    }
+    if ($('#prop-leader-style')) { a.leaderStyle = $('#prop-leader-style').value;
+      calloutLeaderStyle = a.leaderStyle; }
     if ($('#prop-dashed')) a.dashed = $('#prop-dashed').checked;
     if ($('#prop-font')) a.fontFamily = $('#prop-font').value;
     if (e && e.target && e.target.id === 'prop-textcolor') a.textColor = e.target.value;
@@ -2704,6 +2784,8 @@ function finishTextDrag() {
     } else status('拖曳經過文字即可標記');
   } else if (hadSel) {
     status('已選取 ' + selection.text.length + ' 字，Ctrl+C 複製，右鍵可標記');
+    window.dispatchEvent(new CustomEvent('text-selection-finished',
+      { detail: { text: selection.text, page: selection.page } }));
   }
 }
 async function selectAllText() {
@@ -2957,7 +3039,9 @@ function bindOverlay() {
       const cst = window.CalloutCore.styleByName(calloutStyleName);
       draftAnn = { type: 'callout', points: [drag.target], ...r, text: '標註文字',
         color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
-        styleName: cst.name, lineWidth: o.lineWidth, size: 12 };
+        styleName: cst.name, lineWidth: o.lineWidth, size: 12,
+        arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
+        leaderStyle: calloutLeaderStyle };
       drawOverlay();
     } else if (drag.kind === 'line') {
       draftAnn = { type: tool, points: [drag.start, [px, py]], color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle, fill: o.fill, fillOpacity: o.fillOpacity };
@@ -3497,7 +3581,10 @@ function syncViewModeButtons() {
   const scroll = !!document.querySelector('#scroll-view');
   const map = { '#sb-single': !scroll && viewMode === 'single',
     '#sb-two': !scroll && viewMode === 'two',
-    '#sb-scroll': scroll, '#btn-singlepage': !scroll && viewMode === 'single' };
+    '#sb-scroll': scroll, '#btn-singlepage': !scroll && viewMode === 'single',
+    '#btn-twopage': !scroll && viewMode === 'two',
+    '#btn-split': !scroll && viewMode === 'split',
+    '#btn-scroll': scroll };
   for (const [sel, on] of Object.entries(map)) {
     const b = $(sel); if (b) b.classList.toggle('active', on);
   }
@@ -3505,8 +3592,8 @@ function syncViewModeButtons() {
 function setViewMode(mode) {
   if (!pages.length && mode !== 'single') { status('請先開啟 PDF'); return; }
   if (document.querySelector('#scroll-view')) {
-    const b = $('#btn-scroll'); if (b) b.click(); // 先離開連續捲動（保留倍率）
-    if (mode === 'single') { syncViewModeButtons(); return; }
+    if (window.ScrollView) window.ScrollView.exit(); // 先離開連續（保留倍率）
+    if (mode === 'single') { viewMode = 'single'; syncViewModeButtons(); return; }
   }
   const prev = viewMode;
   viewMode = mode;
@@ -3628,6 +3715,14 @@ function setTool(t) {
   if (t === 'highlight' && $('#opt-color').value === '#d32f2f')
     $('#opt-color').value = (store.prefs && store.prefs.highlightColor) || '#ffee58';
   drawOverlay();
+}
+/* #95 工具狀態殘留：切到 AI/搜尋/書籤/列印/偏好等非繪圖功能時，
+   解除標註/箭頭/形狀等繪圖工具，避免回文件拖曳誤新增物件。
+   選取/手形/選取文字/編輯註解是安全工具，保留。 */
+const SAFE_TOOLS = ['select', 'editannot', 'hand', 'textsel'];
+function disarmDrawingTool(next) {
+  if (!SAFE_TOOLS.includes(tool)) setTool(next || 'select');
+  else if (next && tool !== next) setTool(next);
 }
 async function deleteSelected() {
   if (!pages.length || (selectedId == null && !multiSel.size)) { status('請先用「選取」點選一個註解'); return; }
@@ -4181,8 +4276,36 @@ async function calloutStylesFlow() {
     '" style="border-color:' + st.color + ';background:' + (st.fill || '#fff') +
     ';color:' + (st.fill ? '#fff' : st.color) + '">T</span>' +
     '<span class="cs-name">' + st.name + '</span></button>').join('');
+  const arrowOpts = window.CalloutCore.ARROW_STYLES.map(st =>
+    '<option value="' + st.value + '"' +
+    (calloutArrowStyle === st.value ? ' selected' : '') + '>' + st.label + '</option>').join('');
+  const leaderOpts = window.CalloutCore.LEADER_STYLES.map(st =>
+    '<option value="' + st.value + '"' +
+    (calloutLeaderStyle === st.value ? ' selected' : '') + '>' + st.label + '</option>').join('');
   const p = showModal('標註樣式庫', '<div class="callout-style-grid">' + grid + '</div>' +
-    '<p class="hint">點選樣式即用：之後在頁面上先點目標、再拖出文字框。已選取標註時直接套用到該標註。</p>', '關閉');
+    '<div class="row"><label>箭頭樣式</label><select id="callout-lib-arrow">' + arrowOpts + '</select>' +
+    '<label>箭頭大小</label><input id="callout-lib-arrow-size" type="number" min="0.4" max="3" step="0.1" value="' + calloutArrowSize + '">' +
+    '<label>引線線型</label><select id="callout-lib-leader">' + leaderOpts + '</select></div>' +
+    '<p class="hint">點選樣式即用：之後在頁面上先點目標、再拖出文字框。已選取標註時直接套用到該標註；箭頭樣式/大小/引線隨選即時套用。</p>', '關閉');
+  const applyLibArrow = () => {
+    calloutArrowStyle = $('#callout-lib-arrow').value;
+    calloutArrowSize = window.CalloutCore.clampArrowSize($('#callout-lib-arrow-size').value);
+    calloutLeaderStyle = $('#callout-lib-leader').value;
+    setArrowStyle(calloutArrowStyle, false);
+    const sel = selectedAnn();
+    if (sel && sel.type === 'callout') {
+      pushHistory();
+      sel.arrowStyle = calloutArrowStyle; sel.arrowSize = calloutArrowSize;
+      sel.leaderStyle = calloutLeaderStyle;
+      drawOverlay(); updateProps();
+      status('標註箭頭已更新：' + calloutArrowStyle);
+    }
+  };
+  ['callout-lib-arrow', 'callout-lib-arrow-size', 'callout-lib-leader'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) { el.addEventListener('change', applyLibArrow);
+      el.addEventListener('input', applyLibArrow); }
+  });
   document.querySelectorAll('.callout-style-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const st = window.CalloutCore.styleByName(btn.dataset.style);
@@ -4192,6 +4315,8 @@ async function calloutStylesFlow() {
         pushHistory();
         sel.styleName = st.name; sel.color = st.color; sel.fill = st.fill;
         sel.cloud = st.cloud; sel.dashed = st.dashed;
+        sel.arrowStyle = calloutArrowStyle; sel.arrowSize = calloutArrowSize;
+        sel.leaderStyle = calloutLeaderStyle;
         drawOverlay(); updateProps();
         status('已套用標註樣式：' + st.name);
       } else {
@@ -4227,7 +4352,7 @@ const actions = {
     status(saved ? '已儲存：' + saved : '已取消');
   },
   optimizeInfo: () => actions.saveOptimized(),
-  print: printDoc,
+  print: () => { disarmDrawingTool(); return printDoc(); },
   props: async () => {
     if (!needDoc()) return;
     const vs = pageViewSize(curPage());
@@ -4423,8 +4548,11 @@ const actions = {
     if (document.fullscreenElement) document.exitFullscreen();
     else document.documentElement.requestFullscreen().catch(() => status('此環境無法全螢幕'));
   },
-  singlePage: () => { const b = $('#btn-scroll'); if (document.querySelector('#scroll-view') && b) b.click(); else setViewMode('single'); },
-  twoPage: () => setViewMode(viewMode === 'two' ? 'single' : 'two'),
+  /* #82 檢視模式明確切換（不 toggle）：點雙頁就是雙頁、點連續就是連續，
+     重複點同一模式停在該模式，不跳回單頁。 */
+  singlePage: () => setViewMode('single'),
+  twoPage: () => setViewMode('two'),
+  scrollPage: () => { if (window.__scrollModeCtl) window.__scrollModeCtl.enter(); },
   twoPageCover: () => {
     coverAlone = !coverAlone;
     const b = $('#btn-cover-alone');
@@ -4434,7 +4562,7 @@ const actions = {
     }
     status('雙頁封面單獨顯示：' + (coverAlone ? '開（第 1 頁單獨，之後兩頁一組）' : '關'));
   },
-  splitView: () => setViewMode(viewMode === 'split' ? 'single' : 'split'),
+  splitView: () => setViewMode('split'),
   splitOrient: () => {
     splitOrient = splitOrient === 'row' ? 'col' : 'row';
     if (viewMode !== 'split') { setViewMode('split'); return; }
@@ -4742,7 +4870,7 @@ const actions = {
   copyStyle: () => {
     const a = selectedAnn();
     if (!a) { status('請先選取註解'); return; }
-    styleClipboard = { color: a.color, opacity: a.opacity, lineWidth: a.lineWidth, size: a.size, bold: a.bold, align: a.align, bg: a.bg, fill: a.fill || null, fillOpacity: a.fillOpacity, arrowStyle: a.arrowStyle };
+    styleClipboard = { color: a.color, opacity: a.opacity, lineWidth: a.lineWidth, size: a.size, bold: a.bold, align: a.align, bg: a.bg, fill: a.fill || null, fillOpacity: a.fillOpacity, arrowStyle: a.arrowStyle, arrowSize: a.arrowSize, leaderStyle: a.leaderStyle };
     status('樣式已複製，選取其他註解後按「套用樣式」');
   },
   pasteStyle: () => {
@@ -5817,6 +5945,7 @@ Object.assign(actions, {
     } catch (err) { status('計算錯誤：' + err.message); }
   },
   prefs: async () => {
+    disarmDrawingTool();
     const ok = await showModal('偏好設定',
       '<div class="row"><label>您的姓名</label><input id="pref-author" type="text" value="' + escapeAttr(store.prefs.author || '') + '" placeholder="用於圖章 {姓名} 與註解作者"></div>' +
       '<div class="row"><label>深色模式</label><input id="pref-dark" type="checkbox" ' + (store.prefs.dark ? 'checked' : '') + '></div>');
@@ -5837,6 +5966,7 @@ Object.assign(actions, {
 
 /* ---------- UI 綁定 ---------- */
 function showSide(name) {
+  if (['ai', 'search', 'outline'].includes(name)) disarmDrawingTool();
   $$('#side-tabs button, #side-tabs2 button').forEach(b => b.classList.toggle('active', b.dataset.side === name));
   $$('.side-pane').forEach(p => p.classList.toggle('active', p.id === 'side-' + name));
   if (name === 'annots') buildAnnotList();
@@ -6054,7 +6184,7 @@ window.AppBridge = {
   openDocument, pushHistory, buildAnnotList, buildFormPanel, renderPage,
   drawOverlay, esc, escapeAttr, defaultSaveName, renderFormLayer,
   getFontBytes: async () => { if (!fontBytes) fontBytes = await window.api.readFont(); return fontBytes; },
-  addAnn, setTool, refreshAll, buildThumbs, renderOutline, closeDoc, showWelcome,
+  addAnn, setTool, disarmDrawingTool, refreshAll, buildThumbs, renderOutline, closeDoc, showWelcome,
   setCurrent: (i) => { current = i; },
   get tool() { return tool; },
   get selectedId() { return selectedId; },
@@ -6080,6 +6210,11 @@ window.AppBridge = {
   loadSource, markDirty, markClean, showProgress, setProgress, hideProgress,
   get viewMode() { return viewMode; },
   setViewMode, syncViewModeButtons, secondPageIndex,
+  resetViewModeForScroll: () => { viewMode = 'single';
+    const pane = $('#split-pane');
+    if (pane) { pane.hidden = true; const d = $('#split-divider'); if (d) d.hidden = true; }
+    const h2 = $('#page-holder2'); if (h2) $('#viewer').appendChild(h2);
+    applySplitLayout(); syncViewModeButtons(); },
   get splitPage() { return splitPage; },
   opts, addAnnToPage: (ann, i) => addAnn(ann, i),
   addAnnNoHistory: (ann, i) => addAnn(ann, i, { noHistory: true }),

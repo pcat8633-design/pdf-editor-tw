@@ -74,6 +74,8 @@ aiPane.id = 'side-ai';
 aiPane.className = 'side-pane';
 aiPane.innerHTML =
   '<div class="pad" id="ai-pane-body">' +
+  '<div id="ai-fixed-head">' +
+  '<p class="hint ai-current-doc" id="ai-current-doc">目前文件：（未開啟）</p>' +
   '<div class="row"><label>AI 引擎</label><select id="ai-engine">' +
   '<option value="llama">內建 llama.cpp（本機 GGUF 模型）</option>' +
   '<option value="ollama">本機 Ollama</option>' +
@@ -103,7 +105,14 @@ aiPane.innerHTML =
   '<button id="ai-copy-error">複製錯誤詳情</button></div>' +
   '<pre id="ai-error-detail"></pre>' +
   '<p class="hint">把這段貼上回報，能直接看出真因（不含金鑰）。</p></div></div>' +
-  '<p class="hint" id="ai-privacy"></p>' +
+  '<p class="hint" id="ai-privacy"></p></div>' +
+  '<div class="ai-tabs" role="tablist" aria-label="AI 結果功能">' +
+  '<button type="button" role="tab" id="ai-tabbtn-summary" data-ai-tab="summary" aria-selected="true" aria-controls="ai-tab-summary" class="ai-tab active">總結／翻譯</button>' +
+  '<button type="button" role="tab" id="ai-tabbtn-chat" data-ai-tab="chat" aria-selected="false" aria-controls="ai-tab-chat" class="ai-tab" tabindex="-1">AI 對話</button>' +
+  '<button type="button" role="tab" id="ai-tabbtn-agent" data-ai-tab="agent" aria-selected="false" aria-controls="ai-tab-agent" class="ai-tab" tabindex="-1">AI Agent</button>' +
+  '<button type="button" role="tab" id="ai-tabbtn-translate" data-ai-tab="translate" aria-selected="false" aria-controls="ai-tab-translate" class="ai-tab" tabindex="-1">翻譯取代</button>' +
+  '</div>' +
+  '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-summary" aria-labelledby="ai-tabbtn-summary">' +
   '<div class="row"><label>翻譯目標語言</label><select id="ai-lang">' +
   Llm.LANGUAGES.map(([code, label]) =>
     '<option value="' + code + '">' + esc(label) + '</option>').join('') +
@@ -117,7 +126,9 @@ aiPane.innerHTML =
   '<button id="ai-to-txt">存成新文件（.txt）</button>' +
   '</div>' +
   '<p class="hint">存成新文件為純文字 .txt（保留段落）；需要 PDF 時可把 .txt 拖回視窗轉換，或存成註解後另存 PDF。</p>' +
-  '<hr><h3 style="margin:8px 0">AI 對話</h3>' +
+  '<p class="empty-state" id="ai-result-empty">尚無結果：先在 AI 分頁按「總結文件」或「翻譯本頁」，結果會出現在這裡。</p></section>' +
+  '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-chat" aria-labelledby="ai-tabbtn-chat" hidden>' +
+  '<h3 class="ai-panel-title">AI 對話</h3>' +
   '<p class="hint" id="ai-chat-doc">目前文件：（未開啟）</p>' +
   '<label class="row" style="gap:6px"><input type="checkbox" id="ai-chat-ctx" checked>' +
   '<span>帶入文件內容作上下文</span></label>' +
@@ -127,7 +138,7 @@ aiPane.innerHTML =
   '<span>上網搜尋（即時查證，附來源引用；查詢字詞會送到搜尋服務）</span></label>' +
   '<div class="row"><label>上下文範圍</label><select id="ai-chat-scope">' +
   '<option value="page">目前頁</option><option value="selection">選取文字</option>' +
-  '<option value="doc">整份文件（過長截斷）</option></select></div>' +
+  '<option value="doc">整份文件（相關段落檢索）</option></select></div>' +
   '<div class="row"><label>回覆語言</label><select id="ai-chat-lang">' +
   Llm.LANGUAGES.map(([code, label]) =>
     '<option value="' + code + '">' + esc(label) + '</option>').join('') +
@@ -141,9 +152,42 @@ aiPane.innerHTML =
   '<button id="ai-chat-stop" disabled>停止生成</button>' +
   '<button id="ai-chat-clear">清除對話</button>' +
   '<button id="ai-chat-copy">複製回覆</button></div>' +
-  '<p class="hint" id="ai-chat-status"></p>' +
+  '<p class="hint" id="ai-chat-status" role="status" aria-live="polite"></p></section>' +
+  '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-agent" aria-labelledby="ai-tabbtn-agent" hidden></section>' +
+  '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-translate" aria-labelledby="ai-tabbtn-translate" hidden></section>' +
   '</div>';
 sideBody.appendChild(aiPane);
+/* #46 AI 結果 4 頁籤：切換只隱藏面板，內容/捲動/歷史都保留 */
+let aiTabCurrent = 'summary';
+const aiTabScroll = {};
+function showAiTab(name) {
+  const tabs = ['summary', 'chat', 'agent', 'translate'];
+  if (!tabs.includes(name)) name = 'summary';
+  aiTabScroll[aiTabCurrent] = aiPane.scrollTop;
+  aiTabCurrent = name;
+  document.querySelectorAll('[data-ai-tab]').forEach(btn => {
+    const on = btn.dataset.aiTab === name;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    btn.tabIndex = on ? 0 : -1;
+  });
+  tabs.forEach(t => {
+    const panel = document.getElementById('ai-tab-' + t);
+    if (panel) panel.hidden = t !== name;
+  });
+  aiPane.scrollTop = aiTabScroll[name] || 0;
+}
+document.querySelectorAll('[data-ai-tab]').forEach((btn, i, all) => {
+  btn.addEventListener('click', () => showAiTab(btn.dataset.aiTab));
+  btn.addEventListener('keydown', e => {
+    if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    let n = e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1
+      : (i + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length;
+    showAiTab(all[n].dataset.aiTab);
+    all[n].focus();
+  });
+});
 
 let lastAiTitle = 'AI 結果';
 function refreshPrivacyNote() {
@@ -163,6 +207,7 @@ function refreshPrivacyNote() {
   if (chatLang) chatLang.value = cfg.chatLang || 'zh-TW';
 }
 function openAiPane() {
+  if (B.disarmDrawingTool) B.disarmDrawingTool(); // #95 AI 功能解除繪圖工具
   document.querySelector('#sidebar').classList.remove('pane-collapsed');
   B.showSide('ai');
   $('#pane-title').textContent = 'AI 結果';
@@ -171,13 +216,19 @@ function openAiPane() {
 }
 function setProgress(msg) {
   const el = $('#ai-progress');
-  if (el) el.textContent = msg || '';
+  if (el) {
+    el.textContent = msg || '';
+    el.classList.toggle('is-loading', /中|產生|辨識|搜尋/.test(msg || ''));
+  }
   if (msg) B.status(msg);
 }
 function setResult(text, title) {
   lastAiTitle = title || 'AI 結果';
   const ta = $('#ai-result');
   if (ta) ta.value = text;
+  const empty = $('#ai-result-empty');
+  if (empty) empty.hidden = !!(text && text.trim());
+  showAiTab('summary');
 }
 function resultText() {
   const ta = $('#ai-result');
@@ -372,7 +423,7 @@ async function ocrPageForAi(i, onStatus) {
   return text;
 }
 async function pagesTextInfo(from, to, onStatus) {
-  const parts = [];
+  const parts = [], pageTexts = [];
   let ocrPages = 0, scannedPages = 0, skipped = 0;
   const docName = (B.docs[B.activeDoc] && B.docs[B.activeDoc].name) ||
     (B.metadata && B.metadata.title) || '';
@@ -391,15 +442,15 @@ async function pagesTextInfo(from, to, onStatus) {
         catch (e) { text = ''; }
       } else skipped++;
     }
-    if (text) parts.push('【第 ' + (i + 1) + ' 頁】\n' + text);
+    if (text) { parts.push('【第 ' + (i + 1) + ' 頁】\n' + text); pageTexts.push({ page: i, text }); }
   }
   const header = docName ? '文件名稱：' + docName + '\n' : '';
   const note = ocrPages
     ? '（其中 ' + ocrPages + ' 頁為掃描件，已自動 OCR 帶入）'
     : scannedPages && !parts.length
       ? '（掃描件 OCR 未取得文字）' : '';
-  return { text: header + parts.join('\n\n'), ocrPages, scannedPages,
-    skipped, note };
+  return { text: header + parts.join('\n\n'), pageTexts, docName,
+    ocrPages, scannedPages, skipped, note };
 }
 async function pagesText(from, to, onStatus) {
   return (await pagesTextInfo(from, to, onStatus)).text;
@@ -501,7 +552,7 @@ function renderChatLog(streamingText) {
     : '尚無對話。勾選上下文後可直接問文件內容。';
   log.scrollTop = log.scrollHeight;
 }
-async function chatContextText() {
+async function chatContextText(question, budget) {
   if (!$('#ai-chat-ctx').checked) return { text: '', note: '' };
   const scope = $('#ai-chat-scope').value;
   if (scope === 'selection') {
@@ -517,6 +568,17 @@ async function chatContextText() {
   if (!info.text.replace(/^文件名稱：.*$/m, '').trim())
     throw new Error('已開啟的文件沒有文字層，自動 OCR 也未辨識出文字，' +
       'AI 無法讀取內容。請確認頁面清晰，或先用 OCR 功能辨識後再問。');
+  if (scope === 'doc' && info.pageTexts && info.pageTexts.length) {
+    // #96 整份文件：相關性檢索，不截斷前段；命中頁供狀態列與視覺看圖
+    const r = Llm.buildRetrievalContext(info.pageTexts, question || '',
+      Math.max(4000, (budget || 12000) - 800), info.docName);
+    return { text: r.text, note: (info.note || '') +
+        (r.retrieved
+          ? '（整份檢索關鍵字：' + r.terms.join('、') + '；命中第 ' +
+            (r.hitPages.length ? r.hitPages.join('、') : '無') + ' 頁）'
+          : '（整份文件全文送入）'),
+      hitPages: r.hitPages, terms: r.terms, retrieved: r.retrieved };
+  }
   return info;
 }
 /* #72 視覺看圖：判斷目前引擎/模型能否看圖。
@@ -557,9 +619,10 @@ async function visionCapability(cfg) {
 }
 /* 頁面轉圖（JPEG，寬上限 1280px 控制傳輸量）。scope=page 只目前頁；
    doc 最多 3 頁（目前頁優先，其餘由第一頁起）。 */
-async function visionPageImages(scope) {
+async function visionPageImages(scope, hitPages) {
+  const hits = (hitPages || []).map(p => p - 1).filter(i => i >= 0 && i < B.pages.length);
   let idxs = scope === 'doc'
-    ? [...new Set([B.current, 0, 1, 2])].filter(i => i < B.pages.length).slice(0, 3)
+    ? [...new Set([...hits, B.current, 0, 1, 2])].filter(i => i < B.pages.length).slice(0, 3)
     : [B.current];
   const imgs = [];
   for (const i of idxs) {
@@ -602,7 +665,7 @@ async function sendChat() {
   hist.push({ role: 'user', content: q });
   if (isCurrentHist()) renderChatLog('');
   try {
-    const ctxInfo = await chatContextText(); const ctx = ctxInfo.text;
+    const ctxInfo = await chatContextText(q, Math.max(4000, cfg.chunkChars * 2)); const ctx = ctxInfo.text;
     const search = await webSearchOrNote(q, statusEl);
     const searchCtx = Array.isArray(search) && search.length
       ? window.SearchCore.searchContext(search) : '';
@@ -620,7 +683,7 @@ async function sendChat() {
       if (cap.ok) {
         try {
           statusEl.textContent = '頁面轉圖片給視覺模型看圖中…';
-          const imgs = await visionPageImages(scope);
+          const imgs = await visionPageImages(scope, ctxInfo.hitPages);
           messages = Llm.attachImages(built.messages, imgs, cfg.engine);
           visionNote = '（已附 ' + imgs.length + ' 頁圖片給視覺模型）';
         } catch (e) {
@@ -659,7 +722,7 @@ async function sendChat() {
         (chatStopFlag ? '\n（已停止生成）' : '') });
     if (isCurrentHist()) renderChatLog();
     statusEl.textContent = chatStopFlag ? '已停止生成。' :
-      '完成（' + engineDescription(cfg) + '）' + visionNote + '。';
+      '完成（' + engineDescription(cfg) + '）' + (ctxInfo.note || '') + visionNote + '。';
     updateEngineLabel(r.backend);
   } catch (e) {
     hist.push({ role: 'assistant',
@@ -717,6 +780,13 @@ async function refreshEngineLabel() {
   el.textContent = '引擎：Electron' + (rustOk ? ' + Rust 核心' : ' + JS');
 }
 
+window.addEventListener('text-selection-finished', (e) => {
+  if (!window.__aiTranslatePending) return;
+  const text = e.detail && e.detail.text;
+  if (!text || !text.trim()) return;
+  window.__aiTranslatePending = false;
+  runAi('translate', '選取文字', async () => text);
+});
 /* ---------- 註冊動作 ---------- */
 Object.assign(B.actions, {
   v10SummarizeDoc: () => runAi('summarize', '整份文件',
@@ -737,10 +807,16 @@ Object.assign(B.actions, {
   },
   v10TranslateSelection: () => {
     if (!B.selection || !B.selection.text) {
-      openAiPane();
-      setProgress('請先拖曳選取原文文字，再按「翻譯選取文字」。');
+      // #95 根因：舊版只提示不切工具，標註工具殘留，拖曳選字變新增標註框。
+      // 現在切到選取文字工具，選完自動翻譯。
+      openAiPane(); showAiTab('summary');
+      window.__aiTranslatePending = true;
+      if (B.setTool) B.setTool('textsel');
+      setProgress('請在文件上拖曳選取要翻譯的文字，選完會自動翻譯。');
+      B.status('翻譯選取文字：請拖曳選取文字，選完自動翻譯（不會新增標註）');
       return;
     }
+    window.__aiTranslatePending = false;
     const sel = B.selection.text;
     runAi('translate', '選取文字', async () => sel);
   },
@@ -777,7 +853,12 @@ Object.assign(B.actions, {
 });
 
 refreshPrivacyNote();
+window.addEventListener('pdf-doc-changed', (e) => {
+  const el = $('#ai-current-doc');
+  if (el) el.textContent = '目前文件：' +
+    ((e.detail && e.detail.name) || '（未開啟）') + '（歷史依文件分開）';
+});
 setTimeout(refreshEngineLabel, 600);
-window.V10UI = { openAiPane, runAi, llmConfig, refreshEngineLabel, sendChat,
+window.V10UI = { openAiPane, runAi, llmConfig, refreshEngineLabel, sendChat, showAiTab,
   get chatHistory() { return chatHistory; }, pagesTextInfo,
   _test: { errText, needsVcHelp, VC_REDIST_URL, showAiVcHelp } };

@@ -518,6 +518,129 @@
       '可用來分辨欄位與表格對應關係）\n' + body;
   }
 
+
+  /* #96 整份文件檢索：長文件不可只截斷前段（85 頁手冊問後段內容時
+     AI 只看到目錄）。先以問題關鍵字（含中英同義詞）掃全份文件，
+     把命中頁段落＋頁碼送進上下文；找不到誠實註明搜尋關鍵字。 */
+  var SYNONYMS = [
+    ['螺旋槳','propeller','propellers','props'],['更換','replace','replacement','remove','install','installation'],
+    ['電池','battery','batteries'],['充電','charge','charging','charger'],['馬達','motor','motors'],
+    ['遙控','controller','remote'],['相機','camera'],['熱成像','thermal'],['避障','obstacle avoidance','obstacle'],
+    ['起飛','takeoff','take off','launch'],['降落','landing','land'],['返航','return to home','rth','return'],
+    ['校準','calibrate','calibration'],['維護','maintenance'],['清潔','clean','cleaning'],
+    ['韌體','firmware'],['更新','update','upgrade'],['記憶卡','sd card','microsd','storage'],
+    ['儲存','storage','save'],['防水','water','waterproof','rain'],['風速','wind'],
+    ['夜間','night','low light'],['追蹤','tracking','track','shadow'],['任務','mission','missions'],
+    ['地圖','map','mapping'],['設定','settings','setup','configure'],['故障','troubleshooting','error','fault'],
+    ['警告','warning','caution'],['安全','safety'],['槳葉','blade','blades'],['雲台','gimbal'],
+    ['天線','antenna'],['訊號','signal'],['圖傳','video transmission','downlink'],
+    ['高度','altitude','height'],['速度','speed','velocity'],['距離','distance','range'],
+    ['溫度','temperature'],['重量','weight'],['尺寸','dimensions','size'],['規格','specifications','specs'],
+    ['保固','warranty'],['維修','repair','service'],['拆卸','remove','disassemble'],
+    ['安裝','install','installation','mount'],['檢查','inspect','inspection','check'],
+    ['飛行','flight','fly','flying'],['無人機','drone','aircraft','vehicle'],
+    ['地面站','ground station','controller'],['軟體','software','app'],['掃描','scan','scanning'],
+    ['建模','3d scan','modeling'],['燈光','light','lights','beacon'],['喇叭','speaker'],
+    ['麥克風','microphone'],['感測器','sensor','sensors'],['定位','gps','positioning'],
+    ['指南針','compass'],['氣壓','barometer'],['陀螺儀','gyroscope','imu']
+  ];
+  function expandQueryTerms(question) {
+    var q = String(question || '').toLowerCase();
+    var terms = [];
+    var add = function (t) { t = String(t || '').toLowerCase().trim();
+      if (t && terms.indexOf(t) < 0) terms.push(t); };
+    SYNONYMS.forEach(function (group) {
+      var hit = group.some(function (w) { return q.indexOf(w.toLowerCase()) >= 0; });
+      if (hit) group.forEach(add);
+    });
+    (q.match(/[a-z][a-z0-9_-]{2,}/g) || []).forEach(function (w) {
+      if (!/^(the|and|for|how|what|where|when|which|with|from|this|that|page|please)$/.test(w)) add(w);
+    });
+    var zh = q.replace(/[^一-鿿]/g, '');
+    var stop = '要如何怎麼哪個頁面看的了嗎呢請問什麼是這那在有沒有可以去到與和或及之於為以把被讓從對中上下裡外前後時會能應該需要想知道告訴我你他她它我們你們他們';
+    for (var i = 0; i + 1 < zh.length; i++) {
+      var bi = zh.slice(i, i + 2);
+      if (stop.indexOf(bi[0]) < 0 && stop.indexOf(bi[1]) < 0) add(bi);
+    }
+    return terms;
+  }
+  function scorePageText(text, terms) {
+    var low = String(text || '').toLowerCase();
+    var score = 0, hits = [];
+    (terms || []).forEach(function (t) {
+      var idx = 0, count = 0;
+      while (count < 8) {
+        var at = low.indexOf(t, idx);
+        if (at < 0) break;
+        count++; idx = at + Math.max(1, t.length);
+      }
+      if (count) { hits.push(t); score += count * (t.length >= 4 ? 3 : t.length === 3 ? 2 : 1); }
+    });
+    return { score: score, hits: hits };
+  }
+  function snippetAround(text, terms, budget) {
+    var s = String(text || '');
+    if (s.length <= budget) return s;
+    var low = s.toLowerCase(), best = -1;
+    (terms || []).forEach(function (t) {
+      var at = low.indexOf(t);
+      if (at >= 0 && (best < 0 || at < best)) best = at;
+    });
+    if (best < 0) return s.slice(0, budget);
+    var start = Math.max(0, best - Math.floor(budget * 0.35));
+    var out = s.slice(start, start + budget);
+    return (start > 0 ? '…（前略）\n' : '') + out +
+      (start + budget < s.length ? '\n…（後略）' : '');
+  }
+  /* pageTexts=[{page:0-based,text}]；budget 字元上限。
+     回 {text, hitPages:[1-based], terms, retrieved:bool} */
+  function buildRetrievalContext(pageTexts, question, budget, docName) {
+    var pages = (pageTexts || []).filter(function (p) { return p && String(p.text || '').trim(); });
+    var max = Math.max(2000, budget || 12000);
+    var terms = expandQueryTerms(question);
+    var total = pages.reduce(function (n, p) { return n + p.text.length; }, 0);
+    var header = docName ? '文件名稱：' + docName + '\n' : '';
+    if (total <= max) {
+      return { text: header + pages.map(function (p) {
+          return '【第 ' + (p.page + 1) + ' 頁】\n' + p.text; }).join('\n\n'),
+        hitPages: pages.map(function (p) { return p.page + 1; }),
+        terms: terms, retrieved: false };
+    }
+    var scored = pages.map(function (p) {
+      var r = scorePageText(p.text, terms);
+      return { page: p.page, text: p.text, score: r.score, hits: r.hits };
+    }).filter(function (p) { return p.score > 0; })
+      .sort(function (a, b) { return b.score - a.score || a.page - b.page; });
+    if (!scored.length) {
+      var head = pages.slice(0, 3).map(function (p) {
+        return '【第 ' + (p.page + 1) + ' 頁】\n' + snippetAround(p.text, terms, 1200);
+      }).join('\n\n');
+      return { text: header + '（整份文件共 ' + pages.length + ' 頁有文字，已用關鍵字「' +
+          terms.join('、') + '」搜尋全份文件，沒有命中段落。以下僅附文件開頭供參考；' +
+          '回答時必須誠實說明搜尋過這些關鍵字但未找到，不要只看目錄猜測。）\n\n' + head,
+        hitPages: [], terms: terms, retrieved: true };
+    }
+    var picked = [], used = 0;
+    for (var i = 0; i < scored.length && picked.length < 12; i++) {
+      var per = Math.max(900, Math.floor(max / Math.min(6, scored.length)));
+      var snip = snippetAround(scored[i].text, terms, per);
+      if (used + snip.length > max && picked.length) continue;
+      picked.push({ page: scored[i].page, text: snip, hits: scored[i].hits });
+      used += snip.length;
+      if (used >= max) break;
+    }
+    picked.sort(function (a, b) { return a.page - b.page; });
+    var hitPages = picked.map(function (p) { return p.page + 1; });
+    var text = header + '（整份文件共 ' + pages.length + ' 頁有文字，過長無法全送；' +
+      '已用關鍵字「' + terms.join('、') + '」搜尋全份文件，' +
+      '以下為最相關的命中頁段落：第 ' + hitPages.join('、') + ' 頁。' +
+      '回答必須標明依據頁碼；若段落不足以回答，誠實說明已搜尋關鍵字與命中頁。）\n\n' +
+      picked.map(function (p) {
+        return '【第 ' + (p.page + 1) + ' 頁】（命中：' + p.hits.join('、') + '）\n' + p.text;
+      }).join('\n\n');
+    return { text: text, hitPages: hitPages, terms: terms, retrieved: true };
+  }
+
   var api = {
     LANGUAGES: LANGUAGES, languageLabel: languageLabel, DEFAULTS: DEFAULTS,
     normalizeConfig: normalizeConfig, validateConfig: validateConfig,
@@ -529,6 +652,8 @@
     buildChatMessages: buildChatMessages,
     isVisionModelName: isVisionModelName, attachImages: attachImages,
     layoutLinesText: layoutLinesText,
+    expandQueryTerms: expandQueryTerms, scorePageText: scorePageText,
+    buildRetrievalContext: buildRetrievalContext,
     redactKey: redactKey, friendlyError: friendlyError,
     VC_REDIST_URL: VC_REDIST_URL, formatExitCode: formatExitCode,
     normalizeError: normalizeError, isMissingVcRuntime: isMissingVcRuntime,

@@ -71,12 +71,15 @@ function prefInputHtml(s, val) {
     '<input id="' + id + '" type="' + type + '" value="' + B.escapeAttr(val == null ? '' : val) + '"></div>';
 }
 async function openPrefs(initialCat) {
+  if (B.disarmDrawingTool) B.disarmDrawingTool(); // #95 偏好設定解除繪圖工具
   const p = prefs();
   const cats = V8.PREF_CATEGORIES;
   const initIdx = Math.max(0, cats.findIndex(c => c.id === initialCat));
   const body =
     '<div class="v8-prefs">' +
     '<div class="v8-prefs-cats" role="listbox" aria-label="偏好設定分類">' +
+    '<input id="v8-prefs-search" type="search" placeholder="搜尋設定…" aria-label="搜尋設定" style="margin:0 0 8px;width:100%">' +
+    '<p class="hint empty-state" id="v8-prefs-nomatch" hidden>找不到符合的設定，換個關鍵字試試。</p>' +
     cats.map((c, i) => '<button type="button" class="v8-pref-cat' + (i === initIdx ? ' active' : '') +
       '" data-cat="' + c.id + '">' + esc(c.name) +
       (c.settings.length ? '' : ' <small>（無設定）</small>') + '</button>').join('') +
@@ -97,6 +100,30 @@ async function openPrefs(initialCat) {
     ' 項設定；標「無設定」的類別為誠實標記（離線定位或尚未實作），不是假按鈕。</p>' +
     '</div></div>';
   const okPromise = B.showModal('偏好設定', body, '儲存');
+  const prefSearch = $('#v8-prefs-search');
+  if (prefSearch) prefSearch.addEventListener('input', () => {
+    const q = prefSearch.value.trim().toLowerCase();
+    let any = false;
+    document.querySelectorAll('.v8-pref-cat').forEach(btn => {
+      const page = document.querySelector(
+        '.v8-pref-page[data-page="' + btn.dataset.cat + '"]');
+      const hit = !q || btn.textContent.toLowerCase().includes(q) ||
+        (page && page.textContent.toLowerCase().includes(q));
+      btn.hidden = !hit;
+      if (hit) any = true;
+      if (page && q) page.querySelectorAll('.row').forEach(row => {
+        row.hidden = !row.textContent.toLowerCase().includes(q) &&
+          !btn.textContent.toLowerCase().includes(q);
+      });
+      else if (page) page.querySelectorAll('.row').forEach(row => { row.hidden = false; });
+    });
+    const nm = $('#v8-prefs-nomatch');
+    if (nm) nm.hidden = any;
+    if (q) { // 跳到第一個符合分類
+      const first = document.querySelector('.v8-pref-cat:not([hidden])');
+      if (first) first.click();
+    }
+  });
   document.querySelectorAll('.v8-pref-cat').forEach(btn => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.v8-pref-cat').forEach(b =>

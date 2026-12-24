@@ -207,6 +207,8 @@ app.whenReady().then(async () => {
     check('#49 翻譯目標語言改越南文不影響回覆語言（預設繁中）', await ev(
       `document.querySelector('#ai-lang').value === 'vi' &&
        document.querySelector('#ai-chat-lang').value === 'zh-TW'`));
+    await ev(`document.querySelector('[data-ai-tab="chat"]')?.click()`);
+    await sleep(300);
     await ev(`(() => { document.querySelector('#ai-chat-input').value = '這頁重點是什麼？'; })()`);
     const callsBeforeChat = llmCalls.length;
     await clickSel('#ai-chat-send');

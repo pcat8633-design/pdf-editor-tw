@@ -257,7 +257,15 @@
       { label: '移到最下層', fn: moveZ('bottom') }
     ];
     if (a.type === 'callout')
-      items.push('-', { label: '標註樣式庫…', fn: () => B.actions.calloutStyles && B.actions.calloutStyles() });
+      items.push('-',
+        { label: '箭頭樣式…', fn: focusProp('prop-arrow-style') },
+        { label: '箭頭大小…', fn: focusProp('prop-arrow-size-num') },
+        { label: '引線線型…', fn: focusProp('prop-leader-style') },
+        { label: '標註樣式庫…', fn: () => B.actions.calloutStyles && B.actions.calloutStyles() });
+    if (a.type === 'arrow')
+      items.push('-',
+        { label: '箭頭樣式…', fn: focusProp('prop-arrow-style') },
+        { label: '箭頭大小…', fn: focusProp('prop-arrow-size-num') });
     if (a.type === 'link') {
       items.push('-',
         a.url
@@ -398,7 +406,7 @@
           '-',
           { label: '符合頁面', fn: () => B.actions.fitPage && B.actions.fitPage() },
           { label: '實際大小', fn: () => B.actions.actualSize && B.actions.actualSize() },
-          { label: '連續捲動', fn: () => { const b = $('#btn-scroll'); if (b) b.click(); } }
+          { label: '連續捲動', fn: () => { if (window.__scrollModeCtl) window.__scrollModeCtl.enter(); } }
         ]);
       }
     }

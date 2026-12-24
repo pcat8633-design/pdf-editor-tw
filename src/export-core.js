@@ -97,6 +97,62 @@
   function borderHex(ann) { return /^#[0-9a-f]{6}$/i.test(ann.borderColor || '') ? ann.borderColor : null; }
   function rectsOf(ann) { return ann.rects && ann.rects.length ? ann.rects : [{ x: ann.x, y: ann.y, w: ann.w, h: ann.h }]; }
 
+
+  function windowCalloutCore() {
+    return (typeof window !== 'undefined' && window.CalloutCore) ||
+      (typeof globalThis !== 'undefined' && globalThis.CalloutCore) ||
+      (typeof require !== 'undefined' ? require('./callout-core.js') : null);
+  }
+  /* #94 圓點/菱形箭頭頭（匯出，與畫面同一幾何） */
+  function drawDotDiamond(page, PDFLib, tip, ang, head, style, color, op, ann, lw) {
+    var r = Math.max(3, head * 0.42);
+    var cx = tip[0] - Math.cos(ang) * r, cy = tip[1] - Math.sin(ang) * r;
+    if (style === 'dot') {
+      page.drawEllipse({ x: cx, y: cy, xScale: r, yScale: r,
+        color: color, opacity: op });
+      return;
+    }
+    var ux = Math.cos(ang), uy = Math.sin(ang), nx = -uy, ny = ux;
+    var pts = [tip, [cx + nx * r * 0.75, cy + ny * r * 0.75],
+      [tip[0] - ux * head, tip[1] - uy * head],
+      [cx - nx * r * 0.75, cy - ny * r * 0.75]];
+    if (page.drawSvgPath) {
+      var path = pts.map(function (q, i) {
+        return (i ? 'L' : 'M') + q[0] + ' ' + (-q[1]);
+      }).join(' ') + ' Z';
+      page.drawSvgPath(path, { x: 0, y: 0, color: color, opacity: op,
+        borderColor: color, borderWidth: Math.max(0.6, lw * 0.6), borderOpacity: op });
+    }
+  }
+  /* #94 標註引線箭頭頭：樣式/大小與畫面一致 */
+  function drawCalloutHead(page, PDFLib, tip, ang, style, head, color, op, ann, lw) {
+    if (style === 'none') return;
+    if (style === 'dot' || style === 'diamond') {
+      drawDotDiamond(page, PDFLib, tip, ang, head, style, color, op, ann, lw);
+      return;
+    }
+    var q1 = [tip[0] - head * Math.cos(ang - Math.PI / 6),
+              tip[1] - head * Math.sin(ang - Math.PI / 6)];
+    var q2 = [tip[0] - head * Math.cos(ang + Math.PI / 6),
+              tip[1] - head * Math.sin(ang + Math.PI / 6)];
+    if (style === 'open') {
+      page.drawLine({ start: { x: q1[0], y: q1[1] }, end: { x: tip[0], y: tip[1] },
+        thickness: lw, color: color, opacity: op });
+      page.drawLine({ start: { x: q2[0], y: q2[1] }, end: { x: tip[0], y: tip[1] },
+        thickness: lw, color: color, opacity: op });
+      return;
+    }
+    if (page.drawSvgPath) {
+      var hp = 'M' + tip[0] + ' ' + (-tip[1]) + ' L' + q1[0] + ' ' + (-q1[1]) +
+        ' L' + q2[0] + ' ' + (-q2[1]) + ' Z';
+      if (style === 'hollow') {
+        page.drawSvgPath(hp, { x: 0, y: 0, borderColor: color,
+          borderWidth: lw, borderOpacity: op, opacity: 0 });
+      } else {
+        page.drawSvgPath(hp, { x: 0, y: 0, color: color, opacity: op });
+      }
+    }
+  }
   async function drawAnnotation(doc, page, ann, ctx) {
     var gsName = null;
     if (V9Core && ann.blendMode && ann.blendMode !== 'Normal') {
@@ -256,7 +312,13 @@
         var ang = Math.atan2(p[1][1] - p[0][1], p[1][0] - p[0][0]);
         var alen = Math.hypot(p[1][0] - p[0][0], p[1][1] - p[0][1]) || 1;
         var drawHead = function (tip, a, style) {
-          var head = 12 + lw * 3;
+          if (style === 'none') return;
+          var head = (12 + lw * 3) * ((windowCalloutCore() || {}).clampArrowSize
+            ? windowCalloutCore().clampArrowSize(ann.arrowSize) : 1);
+          if (style === 'dot' || style === 'diamond') {
+            drawDotDiamond(page, PDFLib, tip, a, head, style, color, op, ann, lw);
+            return;
+          }
           var q1 = [tip[0] - head * Math.cos(a - Math.PI / 6),
                     tip[1] - head * Math.sin(a - Math.PI / 6)];
           var q2 = [tip[0] - head * Math.cos(a + Math.PI / 6),
@@ -378,21 +440,55 @@
       }
       case 'callout': {
         // #60 標註：引線折線+箭頭、雲朵/填滿/虛線樣式，存入 PDF 內容
-        var CC = (typeof window !== 'undefined' && window.CalloutCore) ||
-          (typeof globalThis !== 'undefined' && globalThis.CalloutCore);
+        var CC = windowCalloutCore();
         var tp = ann.points && ann.points[0];
         if (tp && CC) {
           var lp = CC.leaderPoints(tp, ann);
-          for (var li = 1; li < lp.length; li++)
-            page.drawLine({ start: { x: lp[li - 1][0], y: lp[li - 1][1] },
-              end: { x: lp[li][0], y: lp[li][1] }, thickness: lw, color: color, opacity: op });
+          var leaderStyle = CC.normalizeLeaderStyle
+            ? CC.normalizeLeaderStyle(ann.leaderStyle) : 'solid';
+          var leaderSeg = function (x1, y1, x2, y2) {
+            if (leaderStyle === 'solid') {
+              page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 },
+                thickness: lw, color: color, opacity: op });
+              return;
+            }
+            var llen = Math.hypot(x2 - x1, y2 - y1);
+            var step = leaderStyle === 'dotted' ? 4 : 9;
+            var n = Math.max(1, Math.floor(llen / step));
+            for (var d = 0; d < n; d += (leaderStyle === 'dotted' ? 1 : 2)) {
+              var t0 = d / n, t1 = Math.min(d + (leaderStyle === 'dotted' ? 0.35 : 1), n) / n;
+              page.drawLine({ start: { x: x1 + (x2 - x1) * t0, y: y1 + (y2 - y1) * t0 },
+                end: { x: x1 + (x2 - x1) * t1, y: y1 + (y2 - y1) * t1 },
+                thickness: lw, color: color, opacity: op });
+            }
+          };
+          var curvedLeader = CC.normalizeArrowStyle
+            && CC.normalizeArrowStyle(ann.arrowStyle, 'solid') === 'curved';
+          if (curvedLeader) {
+            var cprev = lp[0];
+            for (var ci2 = 1; ci2 <= 20; ci2++) {
+              var tt = ci2 / 20, mt2 = 1 - tt;
+              var qq = [mt2 * mt2 * lp[0][0] + 2 * mt2 * tt * lp[1][0] + tt * tt * lp[3][0],
+                        mt2 * mt2 * lp[0][1] + 2 * mt2 * tt * lp[3][1] + tt * tt * lp[3][1]];
+              leaderSeg(cprev[0], cprev[1], qq[0], qq[1]);
+              cprev = qq;
+            }
+          } else for (var li = 1; li < lp.length; li++)
+            leaderSeg(lp[li - 1][0], lp[li - 1][1], lp[li][0], lp[li][1]);
+          var astyle2 = CC.normalizeArrowStyle
+            ? CC.normalizeArrowStyle(ann.arrowStyle, 'solid') : 'solid';
+          var head = (10 + lw * 3) * (CC.clampArrowSize
+            ? CC.clampArrowSize(ann.arrowSize) : 1) *
+            (astyle2 === 'thick' ? 1.45 : 1);
           var ang = Math.atan2(lp[0][1] - lp[1][1], lp[0][0] - lp[1][0]);
-          var head = 10 + lw * 3;
-          [[ang - Math.PI / 6], [ang + Math.PI / 6]].forEach(function (aa) {
-            page.drawLine({ start: { x: tp[0], y: tp[1] },
-              end: { x: tp[0] - head * Math.cos(aa[0]), y: tp[1] - head * Math.sin(aa[0]) },
-              thickness: lw, color: color, opacity: op });
-          });
+          drawCalloutHead(page, PDFLib, tp, ang,
+            (astyle2 === 'curved' || astyle2 === 'thick' || astyle2 === 'double')
+              ? 'solid' : astyle2, head, color, op, ann, lw);
+          if (astyle2 === 'double') {
+            var ang2 = Math.atan2(lp[3][1] - lp[2][1], lp[3][0] - lp[2][0]);
+            drawCalloutHead(page, PDFLib, lp[3], ang2, 'solid',
+              head, color, op, ann, lw);
+          }
         } else if (tp) {
           page.drawLine({ start: { x: tp[0], y: tp[1] }, end: { x: ann.x, y: ann.y + ann.h / 2 }, thickness: lw, color: color, opacity: op });
         }

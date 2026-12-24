@@ -7,14 +7,15 @@ const Core = window.AgentCore;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => B.esc(s);
 
-const host = $('#ai-pane-body');
+const host = $('#ai-tab-agent') || $('#ai-pane-body');
+const trHost = $('#ai-tab-translate') || host;
 let plan = null; // {summary, actions}
 let busy = false;
 if (host) {
   const box = document.createElement('div');
   box.id = 'ai-agent-box';
   box.innerHTML =
-    '<hr><h3 style="margin:8px 0">AI Agent 操作 PDF</h3>' +
+    '<h3 class="ai-panel-title">AI Agent 操作 PDF</h3>' +
     '<p class="hint" id="ai-agent-doc">目前文件：（未開啟）</p>' +
     '<p class="hint">用一句話叫 AI 操作文件：它先產生動作清單給你預覽勾選，' +
     '確認後才執行；整批可用一次 Ctrl+Z 復原。' +
@@ -27,8 +28,12 @@ if (host) {
     '<button id="ai-agent-run" disabled>執行勾選項目</button></div>' +
     '<div id="ai-agent-preview"></div>' +
     '<p class="hint" id="ai-agent-status"></p>' +
-    '<div id="ai-agent-log" style="white-space:pre-wrap"></div>' +
-    '<hr><h3 style="margin:8px 0">翻譯取代原文（第二期）</h3>' +
+    '<div id="ai-agent-log" class="ai-log" style="white-space:pre-wrap"></div>';
+  host.appendChild(box);
+  const trBox = document.createElement('div');
+  trBox.id = 'ai-tr-box';
+  trBox.innerHTML =
+    '<h3 class="ai-panel-title">翻譯取代原文</h3>' +
     '<p class="hint">把英文 PDF 逐段翻成繁體中文（台灣用語）並原地取代：' +
     '先產生譯文預覽，逐段勾選（譯文可直接修改）後才套用；' +
     '套用整批可用一次 Ctrl+Z 復原，存檔時舊英文自檔案底層真移除。' +
@@ -52,7 +57,7 @@ if (host) {
     '<div id="ai-tr-bar" style="height:8px;width:0;background:#1976d2;border-radius:4px"></div></div></div>' +
     '<p class="hint" id="ai-tr-status"></p>' +
     '<div id="ai-tr-preview"></div>';
-  host.appendChild(box);
+  trHost.appendChild(trBox);
 }
 function setStatus(m) { const el = $('#ai-agent-status'); if (el) el.textContent = m || ''; }
 /* 歷史依文件分開（wang：跨文件混在一起）：計畫/紀錄/翻譯預覽/輸入
@@ -135,6 +140,7 @@ async function makePlan() {
   if (!instruction) { setStatus('先輸入指令'); return; }
   if (/翻譯|翻成|譯成/.test(instruction) &&
       /(取代|改成|換成|繁體|繁中|中文|原地)/.test(instruction)) {
+    if (window.V10UI && window.V10UI.showAiTab) window.V10UI.showAiTab('translate');
     const scopeEl = $('#ai-tr-scope');
     if (scopeEl) scopeEl.value = /整份|全部|全文件/.test(instruction) ? 'doc'
       : /選取/.test(instruction) ? 'selection' : 'page';
@@ -665,6 +671,7 @@ if (host) {
 Object.assign(B.actions, {
   aiAgent: () => {
     window.V10UI.openAiPane();
+    if (window.V10UI.showAiTab) window.V10UI.showAiTab('agent');
     const input = $('#ai-agent-input');
     if (input) { input.scrollIntoView(); input.focus(); }
   }

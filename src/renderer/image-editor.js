@@ -93,10 +93,18 @@
             '<input id="ie-brush-size-num" type="number" min="0.5" max="300" step="0.5" value="6" title="粗細數值（可自訂，像素）"></div>' +
             '<div class="row" data-row="opacity"><label>不透明度</label><input id="ie-brush-opacity" type="range" min="0" max="100" value="100">' +
             '<span id="ie-brush-opacity-val">100%</span></div>' +
-            '<div class="row" data-row="arrow"><label>箭頭形式</label><select id="ie-arrow-style" title="箭頭形式">' +
-            '<option value="solid">實心箭頭</option><option value="hollow">空心箭頭</option>' +
+            '<div class="row" data-row="arrow"><label>箭頭樣式</label><select id="ie-arrow-style" title="箭頭樣式">' +
+            '<option value="none">無箭頭</option><option value="solid" selected>實心三角</option>' +
+            '<option value="hollow">空心三角</option><option value="open">開放箭頭</option>' +
+            '<option value="dot">圓點</option><option value="diamond">菱形</option>' +
             '<option value="double">雙向箭頭</option><option value="curved">彎曲箭頭</option>' +
-            '<option value="thick">粗箭頭</option><option value="open">線條箭頭</option></select></div>' +
+            '<option value="thick">粗箭頭</option></select></div>' +
+            '<div class="row" data-row="arrowsize"><label>箭頭大小</label>' +
+            '<input id="ie-arrow-size" type="number" min="0.4" max="3" step="0.1" value="1" title="箭頭大小倍率"></div>' +
+            '<div class="row" data-row="leader"><label>引線線型</label>' +
+            '<select id="ie-leader-style" title="引線線型">' +
+            '<option value="solid">實線</option><option value="dashed">虛線</option>' +
+            '<option value="dotted">點線</option></select></div>' +
             '<div class="row" data-row="fill"><label>填滿</label><input id="ie-fill-on" type="checkbox" title="圓圈/方框填滿開關">' +
             '<input id="ie-fill-color" type="color" value="#ffee58" title="填滿色"></div>' +
             '<div class="row" data-row="fillop"><label>填滿透明</label><input id="ie-fill-opacity" type="range" min="0" max="100" value="50">' +
@@ -143,7 +151,7 @@
       'ie-crop-info', 'ie-rw', 'ie-rh', 'ie-rpct', 'ie-rlock', 'ie-resize-apply',
       'ie-tol', 'ie-tol-val', 'ie-bg-swatch', 'ie-bg-hex', 'ie-opacity', 'ie-opacity-val',
       'ie-color', 'ie-brush-size', 'ie-brush-size-num', 'ie-brush-opacity',
-      'ie-arrow-style', 'ie-fill-on', 'ie-fill-color', 'ie-fill-opacity', 'ie-fill-opacity-num',
+      'ie-arrow-style', 'ie-arrow-size', 'ie-leader-style', 'ie-fill-on', 'ie-fill-color', 'ie-fill-opacity', 'ie-fill-opacity-num',
       'ie-brush-opacity-val', 'ie-text', 'ie-text-size', 'ie-text-font', 'ie-text-bold', 'ie-text-italic', 'ie-callout-styles', 'ie-mark-title', 'ie-rot-left', 'ie-rot-right',
       'ie-angle', 'ie-rot-apply', 'ie-flip-h', 'ie-flip-v', 'ie-bright', 'ie-bright-val',
       'ie-contrast', 'ie-contrast-val', 'ie-sat', 'ie-sat-val', 'ie-adjust-apply',
@@ -388,12 +396,12 @@
     });
     var rowMap = {
       brush: ['color', 'size', 'opacity'],
-      arrow: ['color', 'size', 'opacity', 'arrow', 'fill', 'fillop', 'fillhint'],
+      arrow: ['color', 'size', 'opacity', 'arrow', 'arrowsize', 'fill', 'fillop', 'fillhint'],
       rect: ['color', 'size', 'opacity', 'fill', 'fillop', 'fillhint'],
       ellipse: ['color', 'size', 'opacity', 'fill', 'fillop', 'fillhint'],
       highlight: ['color', 'opacity'],
       text: ['color', 'opacity'],
-      callout: ['color', 'size', 'opacity']
+      callout: ['color', 'size', 'opacity', 'arrow', 'arrowsize', 'leader']
     };
     var rows = rowMap[tool] || [];
     Array.prototype.forEach.call(document.querySelectorAll('#ie-panel [data-row]'), function (r) {
@@ -532,7 +540,26 @@
     c.lineJoin = 'round';
   }
   function arrowHead(c, tipX, tipY, ang, style) {
-    var head = Math.max(12, lineWidthVal() * 3.5);
+    if (style === 'none') return;
+    var sizeMul = window.CalloutCore && window.CalloutCore.clampArrowSize
+      ? window.CalloutCore.clampArrowSize(el('ie-arrow-size') ? el('ie-arrow-size').value : 1) : 1;
+    var head = Math.max(12, lineWidthVal() * 3.5) * sizeMul *
+      (style === 'thick' ? 1.45 : 1);
+    if (style === 'dot' || style === 'diamond') {
+      var r = Math.max(4, head * 0.42);
+      var cx = tipX - Math.cos(ang) * r, cy = tipY - Math.sin(ang) * r;
+      c.beginPath();
+      if (style === 'dot') { c.arc(cx, cy, r, 0, Math.PI * 2); c.fill(); }
+      else {
+        var ux = Math.cos(ang), uy = Math.sin(ang), nx = -uy, ny = ux;
+        var pts = [[tipX, tipY], [cx + nx * r * 0.75, cy + ny * r * 0.75],
+          [tipX - ux * head, tipY - uy * head],
+          [cx - nx * r * 0.75, cy - ny * r * 0.75]];
+        pts.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
+        c.closePath(); c.fill(); c.stroke();
+      }
+      return;
+    }
     var p1x = tipX - head * Math.cos(ang - Math.PI / 6);
     var p1y = tipY - head * Math.sin(ang - Math.PI / 6);
     var p2x = tipX - head * Math.cos(ang + Math.PI / 6);
@@ -663,18 +690,25 @@
     c.lineCap = 'round'; c.lineJoin = 'round';
     if (CC) {
       var lp = CC.leaderPoints(target, box);
+      var leaderStyle = el('ie-leader-style') ? el('ie-leader-style').value : 'solid';
+      c.save();
+      if (leaderStyle === 'dashed') c.setLineDash([9, 6]);
+      else if (leaderStyle === 'dotted') c.setLineDash([2, 6]);
       c.beginPath();
-      lp.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
+      if (el('ie-arrow-style') && el('ie-arrow-style').value === 'curved') {
+        c.moveTo(lp[0][0], lp[0][1]);
+        c.quadraticCurveTo(lp[1][0], lp[3][1], lp[3][0], lp[3][1]);
+      } else lp.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
       c.stroke();
+      c.restore();
+      var astyle = el('ie-arrow-style') ? el('ie-arrow-style').value : 'solid';
       var ang = Math.atan2(lp[0][1] - lp[1][1], lp[0][0] - lp[1][0]);
-      var head = Math.max(12, lineWidthVal() * 3.5);
-      c.beginPath();
-      c.moveTo(target[0], target[1]);
-      c.lineTo(target[0] - head * Math.cos(ang - Math.PI / 6),
-               target[1] - head * Math.sin(ang - Math.PI / 6));
-      c.lineTo(target[0] - head * Math.cos(ang + Math.PI / 6),
-               target[1] - head * Math.sin(ang + Math.PI / 6));
-      c.closePath(); c.fill();
+      arrowHead(c, target[0], target[1], ang,
+        ['curved', 'double'].indexOf(astyle) >= 0 ? 'solid' : astyle);
+      if (astyle === 'double') {
+        var ang2 = Math.atan2(lp[3][1] - lp[2][1], lp[3][0] - lp[2][0]);
+        arrowHead(c, lp[3][0], lp[3][1], ang2, 'solid');
+      }
     }
     var pts = st.cloud && CC ? CC.cloudPoints(box.x, box.y, box.w, box.h, 9)
       : [[box.x, box.y], [box.x + box.w, box.y], [box.x + box.w, box.y + box.h], [box.x, box.y + box.h]];
