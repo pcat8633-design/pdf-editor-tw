@@ -117,11 +117,24 @@
     var color = hexToRgb(PDFLib, ann.color || '#d32f2f');
     var lw = ann.lineWidth || 2;
     var op = ann.opacity == null ? 1 : ann.opacity;
+    // #92 虛線：pdf-lib 無 dash 參數，分段繪製（畫面 setLineDash 一致）
+    var segLine = function (x1, y1, x2, y2) {
+      if (!ann.dashed) {
+        page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 },
+          thickness: lw, color: color, opacity: op });
+        return;
+      }
+      var len = Math.hypot(x2 - x1, y2 - y1), n = Math.max(1, Math.floor(len / 9));
+      for (var d = 0; d < n; d += 2)
+        page.drawLine({ start: { x: x1 + (x2 - x1) * d / n, y: y1 + (y2 - y1) * d / n },
+          end: { x: x1 + (x2 - x1) * Math.min(d + 1, n) / n, y: y1 + (y2 - y1) * Math.min(d + 1, n) / n },
+          thickness: lw, color: color, opacity: op });
+    };
     switch (ann.type) {
       case 'text': case 'typewriter':
         drawTextBlock(page, font, PDFLib, ann.text, ann.x, ann.yTop, ann.size || 16, ann.color || '#000000',
           ann.type === 'typewriter' ? 0 : (ann.w || 0),
-          { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, bg: ann.bg, borderColor: ann.borderColor, borderWidth: ann.lineWidth, opacity: op });
+          { bold: ann.bold, italic: ann.italic, underline: ann.underline, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, bg: ann.bg, borderColor: ann.borderColor, borderWidth: ann.lineWidth, opacity: op });
         break;
       case 'cover':
         // 透明背景：真刪除成功不畫底；刪不掉才白底遮舊字，避免新舊疊字
@@ -173,14 +186,32 @@
         });
         break;
       case 'rect':
-        page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, borderColor: color, borderWidth: lw,
+        page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
+          borderColor: ann.dashed ? undefined : color, borderWidth: ann.dashed ? 0 : lw,
           opacity: (ann.fill || ann.bg) ? (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op : 0, borderOpacity: op,
           color: (ann.fill || ann.bg) ? hexToRgb(PDFLib, ann.fill) : undefined });
+        if (ann.dashed) {
+          segLine(ann.x, ann.y, ann.x + ann.w, ann.y);
+          segLine(ann.x + ann.w, ann.y, ann.x + ann.w, ann.y + ann.h);
+          segLine(ann.x + ann.w, ann.y + ann.h, ann.x, ann.y + ann.h);
+          segLine(ann.x, ann.y + ann.h, ann.x, ann.y);
+        }
         break;
       case 'ellipse':
-        page.drawEllipse({ x: ann.x + ann.w / 2, y: ann.y + ann.h / 2, xScale: ann.w / 2, yScale: ann.h / 2, borderColor: color, borderWidth: lw,
+        page.drawEllipse({ x: ann.x + ann.w / 2, y: ann.y + ann.h / 2, xScale: ann.w / 2, yScale: ann.h / 2,
+          borderColor: ann.dashed ? undefined : color, borderWidth: ann.dashed ? 0 : lw,
           opacity: (ann.fill || ann.bg) ? (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op : 0, borderOpacity: op,
           color: (ann.fill || ann.bg) ? hexToRgb(PDFLib, ann.fill) : undefined });
+        if (ann.dashed) {
+          var eprev = null;
+          for (var ei = 0; ei <= 48; ei++) {
+            var ea = ei / 48 * Math.PI * 2;
+            var ep = [ann.x + ann.w / 2 + Math.cos(ea) * ann.w / 2,
+                      ann.y + ann.h / 2 + Math.sin(ea) * ann.h / 2];
+            if (eprev) segLine(eprev[0], eprev[1], ep[0], ep[1]);
+            eprev = ep;
+          }
+        }
         break;
       case 'polygon': case 'polyline': case 'cloud': {
         var pts = ann.points || [];
@@ -216,9 +247,7 @@
           break;
         }
         var seq = ann.type === 'polygon' ? pts.concat(pts.length ? [pts[0]] : []) : pts;
-        for (var i = 1; i < seq.length; i++) {
-          page.drawLine({ start: { x: seq[i - 1][0], y: seq[i - 1][1] }, end: { x: seq[i][0], y: seq[i][1] }, thickness: lw, color: color, opacity: op });
-        }
+        for (var i = 1; i < seq.length; i++) segLine(seq[i - 1][0], seq[i - 1][1], seq[i][0], seq[i][1]);
         break;
       }
       case 'line': case 'arrow': {
@@ -290,7 +319,7 @@
           }
           drawHead(p[1], Math.atan2(p[1][1] - cyp, p[1][0] - cxp), 'solid');
         } else {
-          page.drawLine({ start: { x: p[0][0], y: p[0][1] }, end: { x: p[1][0], y: p[1][1] }, thickness: lw, color: color, opacity: op });
+          segLine(p[0][0], p[0][1], p[1][0], p[1][1]);
           if (ann.type === 'arrow') {
             drawHead(p[1], ang, astyle);
             if (astyle === 'double') drawHead(p[0], ang + Math.PI, 'solid');
@@ -300,9 +329,7 @@
       }
       case 'freehand': {
         var fp = ann.points || [];
-        for (var j = 1; j < fp.length; j++) {
-          page.drawLine({ start: { x: fp[j - 1][0], y: fp[j - 1][1] }, end: { x: fp[j][0], y: fp[j][1] }, thickness: lw, color: color, opacity: op });
-        }
+        for (var j = 1; j < fp.length; j++) segLine(fp[j - 1][0], fp[j - 1][1], fp[j][0], fp[j][1]);
         break;
       }
       case 'note': {

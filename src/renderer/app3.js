@@ -232,7 +232,7 @@ function updateScrollVisible() {
 }
 /* 連續捲動直接編輯：每頁 overlay 以目前工具操作，註解建立在被點的頁面。
    與雙頁右頁/分割區共用 AppBridge.altCreateAnn/altClickAnn。 */
-const SCROLL_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link',
+const SCROLL_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link', 'callout',
   'highlight', 'underline', 'strikethrough', 'line', 'arrow', 'freehand',
   'fieldText', 'fieldCheck', 'fieldDropdown', 'fieldRadio', 'fieldButton',
   'fieldList', 'fieldSignature', 'crop'];
@@ -322,6 +322,19 @@ function bindScrollPageEdit(holder, idx) {
         : '選擇物件：此處沒有註解/物件，點註解可選取拖曳');
       return;
     }
+    if (tool === 'callout') {
+      const hit = B.hitCalloutBox && B.hitCalloutBox(idx, px, py);
+      if (hit) { // #91 點既有標註原地編輯，不新增
+        B.selectedId = hit.id;
+        if (B.multiSel) B.multiSel.clear();
+        refreshScrollAnns(idx); B.updateProps();
+        B.inlineEditAnn(idx, hit, { holder, scaleVal: scrollScale,
+          clientX: e.clientX, clientY: e.clientY,
+          onCommit: () => refreshScrollAnns(idx) });
+        return;
+      }
+      B.status('標註（' + (B.calloutStyleName || '紅色') + '）：先點了目標位置，現在拖曳畫出文字框');
+    }
     if (SCROLL_DRAG_TOOLS.includes(tool)) {
       drag = { kind: 'draw', tool, start: [px, py], points: [[px, py]] };
     }
@@ -365,6 +378,13 @@ function bindScrollPageEdit(holder, idx) {
     else if (drag.tool === 'freehand')
       draft = { type: 'freehand', points: drag.points, color: o.color,
         lineWidth: o.lineWidth, opacity: o.opacity };
+    else if (drag.tool === 'callout') {
+      const cst = window.CalloutCore
+        ? window.CalloutCore.styleByName(B.calloutStyleName || '紅色') : { color: o.color };
+      draft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
+        color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+        styleName: cst.name, lineWidth: o.lineWidth, size: 12 };
+    }
     else if (drag.tool.startsWith('field'))
       draft = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };
     else
@@ -400,6 +420,10 @@ function bindScrollPageEdit(holder, idx) {
       await B.altCreateAnn(idx, d.tool, { points: [d.start, [px, py]] });
     } else if (d.tool === 'freehand') {
       await B.altCreateAnn(idx, 'freehand', { points: d.points });
+    } else if (d.tool === 'callout') {
+      if (r.w < 30 || r.h < 20) B.status('註解框太小，請拖大一點');
+      else await B.altCreateAnn(idx, 'callout', { target: d.start, rect: r,
+        ctx: { holder, scaleVal: scrollScale, onCommit: () => refreshScrollAnns(idx) } });
     } else if (r.w >= 4 && r.h >= 4) {
       await B.altCreateAnn(idx, d.tool, { rect: r, ctx: { holder, scaleVal: scrollScale, onCommit: () => refreshScrollAnns(idx) } });
     }

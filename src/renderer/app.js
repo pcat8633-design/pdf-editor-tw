@@ -677,6 +677,18 @@ function hitTestPage(pageIdx, px, py) {
   }
   return null;
 }
+/* #91 箭頭標註：只認文字框本身（不含引線目標到框之間的空白），
+   點既有框原地編輯、點空白才新增，避免疊新框。 */
+function hitCalloutBox(pageIdx, px, py) {
+  const anns = (pages[pageIdx] && pages[pageIdx].anns) || [];
+  for (let i = anns.length - 1; i >= 0; i--) {
+    const a = anns[i];
+    if (a.type !== 'callout' || a.x == null || a.y == null) continue;
+    if (px >= a.x - 4 && px <= a.x + (a.w || 0) + 4 &&
+        py >= a.y - 4 && py <= a.y + (a.h || 0) + 4) return a;
+  }
+  return null;
+}
 /* 在指定頁面以目前工具建立註解（拖曳型工具由呼叫端給 rect/points） */
 async function altCreateAnn(pageIdx, kind, data) {
   const o = opts();
@@ -717,6 +729,15 @@ async function altCreateAnn(pageIdx, kind, data) {
     await createFieldFlow(kind, data.rect, pageIdx);
     return null;
   }
+  if (kind === 'callout') {
+    // #91 連續/雙頁/分割空白新增：與單頁同一流程（先點目標、拖出文字框、原地打字）
+    const cst = window.CalloutCore.styleByName(calloutStyleName);
+    const created = addAnn({ type: 'callout', points: [data.target], ...data.rect,
+      text: '標註文字', color: cst.color, fill: cst.fill, cloud: cst.cloud,
+      dashed: cst.dashed, styleName: cst.name, lineWidth: o.lineWidth, size: 12 }, pageIdx);
+    inlineEditAnn(pageIdx, created, data.ctx || {});
+    return created;
+  }
   return null;
 }
 async function altClickAnn(pageIdx, px, py, ctx) {
@@ -753,7 +774,7 @@ async function altClickAnn(pageIdx, px, py, ctx) {
   }
   return null;
 }
-const ALT_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link',
+const ALT_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link', 'callout',
   'highlight', 'underline', 'strikethrough', 'line', 'arrow', 'freehand',
   'fieldText', 'fieldCheck', 'fieldDropdown', 'fieldRadio', 'fieldButton',
   'fieldList', 'fieldSignature', 'snapshot', 'crop'];
@@ -815,6 +836,16 @@ function bindAltOverlay() {
       if (hit) status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
       return;
     }
+    if (tool === 'callout') {
+      const hit = hitCalloutBox(idx, px, py);
+      if (hit) { // #91 點既有標註原地編輯，不新增
+        selectedId = hit.id; multiSel.clear(); drawAltOverlay(); updateProps();
+        inlineEditAnn(idx, hit, { holder: $('#page-holder2'), scaleVal: scale,
+          clientX: e.clientX, clientY: e.clientY, onCommit: () => drawAltOverlay() });
+        return;
+      }
+      status('標註（' + calloutStyleName + '）：先點了目標位置，現在拖曳畫出文字框');
+    }
     if (ALT_DRAG_TOOLS.includes(tool)) {
       drag = { kind: 'draw', tool, idx, start: [px, py], points: [[px, py]] };
     }
@@ -849,6 +880,12 @@ function bindAltOverlay() {
       else if (drag.tool === 'freehand')
         altDraft = { type: 'freehand', points: drag.points, color: o.color,
           lineWidth: o.lineWidth, opacity: o.opacity };
+      else if (drag.tool === 'callout') {
+        const cst = window.CalloutCore.styleByName(calloutStyleName);
+        altDraft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
+          color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+          styleName: cst.name, lineWidth: o.lineWidth, size: 12 };
+      }
       else if (drag.tool.startsWith('field'))
         altDraft = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };
       else
@@ -883,6 +920,11 @@ function bindAltOverlay() {
       await altCreateAnn(d.idx, d.tool, { points: [d.start, [px, py]] });
     else if (d.tool === 'freehand')
       await altCreateAnn(d.idx, 'freehand', { points: d.points });
+    else if (d.tool === 'callout') {
+      if (r.w < 30 || r.h < 20) status('註解框太小，請拖大一點');
+      else await altCreateAnn(d.idx, 'callout', { target: d.start, rect: r,
+        ctx: { holder: $('#page-holder2'), scaleVal: scale, onCommit: () => drawAltOverlay() } });
+    }
     else if (r.w >= 4 && r.h >= 4)
       await altCreateAnn(d.idx, d.tool, { rect: r, ctx: { holder: $('#page-holder2'), scaleVal: scale, onCommit: () => drawAltOverlay() } });
     drawAltOverlay();
@@ -1124,6 +1166,8 @@ function drawAnn(ctx, a) {
   ctx.strokeStyle = a.color || '#d32f2f';
   ctx.fillStyle = a.color || '#d32f2f';
   ctx.lineWidth = (a.lineWidth || 2) * Math.max(scale, 0.6);
+  if (a.dashed && ['rect','ellipse','polygon','polyline','cloud','line','arrow','freehand'].includes(a.type))
+    ctx.setLineDash([7 * scale, 5 * scale]); // #92 虛線（匯出同步分段繪製）
   const poly = (pts, fill, alpha) => {
     ctx.beginPath();
     pts.forEach((p, i) => { const v = pdfToView(p[0], p[1]); i ? ctx.lineTo(v[0], v[1]) : ctx.moveTo(v[0], v[1]); });
@@ -1152,6 +1196,12 @@ function drawAnn(ctx, a) {
       if (maxW && rich.align === 'center') lx = Math.max(0, (maxW * scale - ctx.measureText(ln).width) / 2);
       if (maxW && rich.align === 'right') lx = Math.max(0, maxW * scale - ctx.measureText(ln).width);
       ctx.fillText(ln, lx, i * size * (rich.lineSpacing || 1.35) * scale);
+      if (rich.underline && ln) { // #92 底線畫面與匯出一致
+        const uy = i * size * (rich.lineSpacing || 1.35) * scale + size * scale * 1.08;
+        ctx.strokeStyle = color; ctx.lineWidth = Math.max(0.7, size * scale * 0.06);
+        ctx.beginPath(); ctx.moveTo(lx, uy);
+        ctx.lineTo(lx + ctx.measureText(ln).width, uy); ctx.stroke();
+      }
     });
     ctx.restore();
   };
@@ -1186,6 +1236,7 @@ function drawAnn(ctx, a) {
     case 'text': case 'typewriter':
       textAt(a.text, a.x, a.yTop, a.size || 16, a.color || '#000', a.type === 'typewriter' ? 0 : a.w,
         { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
+          fontFamily: a.fontFamily,
           lineSpacing: a.lineSpacing || a.lineHeight, bg: a.bg,
           borderColor: a.borderColor, borderWidth: a.lineWidth });
       break;
@@ -1205,6 +1256,7 @@ function drawAnn(ctx, a) {
         ctx.strokeRect(bx, by, (a.w + 4) * scale, (a.h + 6) * scale); }
       textAt(a.text, a.x, a.y + a.h - (a.size || 14) * 0.25, a.size || 14, a.color || '#000', a.w,
         { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
+          fontFamily: a.fontFamily,
           lineSpacing: a.lineSpacing || a.lineHeight });
       break;
     }
@@ -1214,6 +1266,7 @@ function drawAnn(ctx, a) {
         ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale); poly(rectPts(), false); }
       textAt(a.text, a.x + 2, a.y + a.h - 2, a.size || 14, a.color || '#000', a.w - 4,
         { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
+          fontFamily: a.fontFamily,
           lineSpacing: a.lineSpacing || a.lineHeight });
       break;
     case 'highlight':
@@ -1344,7 +1397,8 @@ function drawAnn(ctx, a) {
         ctx.strokeStyle = /^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : '#d9b310';
         ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale); poly(rectPts(), false);
       }
-      textAt(a.text, a.x + 6, a.y + a.h - 4, a.size || 12, '#333', a.w - 12);
+      textAt(a.text, a.x + 6, a.y + a.h - 4, a.size || 12, a.textColor || (a.richText && a.richText.color) || '#333', a.w - 12,
+        { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align, fontFamily: a.fontFamily, lineSpacing: a.lineSpacing || a.lineHeight });
       break;
     case 'callout': {
       const st = window.CalloutCore ? window.CalloutCore.styleByName(a.styleName) : null;
@@ -1373,7 +1427,8 @@ function drawAnn(ctx, a) {
       }
       textAt(a.text, a.x + 8, a.y + a.h - 6, a.size || 12,
         a.textColor || (fill ? '#ffffff' : col), a.w - 16,
-        { bold: a.bold, italic: a.italic, fontFamily: a.fontFamily });
+        { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
+          lineSpacing: a.lineSpacing || a.lineHeight, fontFamily: a.fontFamily });
       break;
     }
     case 'stamp': {
@@ -1388,7 +1443,7 @@ function drawAnn(ctx, a) {
       const v = pdfToView(a.x + a.w / 2, a.y + a.h / 2);
       ctx.save(); ctx.translate(v[0], v[1]); ctx.rotate(rotRad);
       ctx.fillStyle = a.color || '#d32f2f'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.font = 'bold ' + (size * scale) + 'px "Microsoft JhengHei","Noto Sans TC",sans-serif';
+      ctx.font = (a.italic ? 'italic ' : '') + (a.bold === false ? '' : 'bold ') + (size * scale) + 'px ' + (a.fontFamily || '"Microsoft JhengHei","Noto Sans TC",sans-serif');
       lines.forEach((ln, i) => ctx.fillText(ln, 0, (i - (lines.length - 1) / 2) * size * 1.25 * scale));
       ctx.restore();
       break;
@@ -1401,7 +1456,8 @@ function drawAnn(ctx, a) {
         ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale);
         poly(rectPts(), false); ctx.setLineDash([]);
       }
-      textAt(a.text || '請在此簽名', a.x + 6, a.y + a.h - 4, a.size || 12, a.color || '#2f6fed', a.w - 12);
+      textAt(a.text || '請在此簽名', a.x + 6, a.y + a.h - 4, a.size || 12, a.textColor || a.color || '#2f6fed', a.w - 12,
+        { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align, fontFamily: a.fontFamily, lineSpacing: a.lineSpacing || a.lineHeight });
       break;
     case 'measure': {
       for (let i = 1; i < a.points.length; i++) lineSeg(a.points[i - 1], a.points[i]);
@@ -2031,12 +2087,38 @@ function updateProps() {
   const hasOpacity = !['redact','link','formfield','attachment'].includes(a.type);
   const hasLw = isText || ['rect','ellipse','polygon','cloud','line','arrow','freehand','freehighlight','underline','strikethrough','measure'].includes(a.type);
   const hasSize = isText || isField;
+  const bb0 = a.type === 'callout' ? { x: a.x, y: a.y, w: a.w, h: a.h } : annBBox(a); // 標註以文字框為準，不含引線
+  const geoRow = '<div class="row"><label>位置 X/Y</label>' +
+    '<input id="prop-geo-x" type="number" step="1" value="' + Math.round(bb0.x) + '" title="左下角 X（pt）">' +
+    '<input id="prop-geo-y" type="number" step="1" value="' + Math.round(bb0.y) + '" title="左下角 Y（pt）"></div>' +
+    (a.type === 'attachment' ? '' :
+    '<div class="row"><label>尺寸 寬/高</label>' +
+    '<input id="prop-geo-w" type="number" step="1" min="1" value="' + Math.round(bb0.w) + '" title="寬（pt）">' +
+    '<input id="prop-geo-h" type="number" step="1" min="1" value="' + Math.round(bb0.h) + '" title="高（pt）"></div>');
   body.innerHTML =
-    '<div class="row"><label>類型</label><span>' + (ANN_LABEL[a.type] || a.type) + '</span></div>' +
+    '<div class="row"><label>類型</label><span>' + (ANN_LABEL[a.type] || a.type) +
+      (isField ? '（' + (a.fieldType || 'text') + '）' : '') + '</span></div>' +
+    geoRow +
+    (['image','signature','imageedit'].includes(a.type) || (a.type === 'stamp' && a.dataUrl)
+      ? '<div class="row"><label>旋轉角度</label><input id="prop-rotation" type="number" step="5" value="' + (a.rotation || 0) + '"></div>' : '') +
+    (a.type === 'attachment'
+      ? '<div class="row"><label>附件檔名</label><span>' + esc(a.fileName || a.text || '') + '</span></div>' : '') +
+    (a.type === 'redact'
+      ? '<div class="row"><span class="hint">遮蔽標記：用「保護 → 套用遮蔽」永久移除內容</span></div>' : '') +
+    (a.type === 'barcode'
+      ? '<div class="row"><label>條碼格式</label><select id="prop-bc-format">' +
+        [['qr','QR Code'],['code128','Code 128'],['ean13','EAN-13'],['ean8','EAN-8'],
+         ['upca','UPC-A'],['code39','Code 39'],['itf','ITF (2 of 5)']]
+          .map(([v,t]) => '<option value="' + v + '"' + ((a.format || 'qr') === v ? ' selected' : '') + '>' + t + '</option>').join('') +
+        '</select></div>' +
+        '<div class="row"><label>顯示文字</label><input id="prop-bc-show" type="checkbox" ' + (a.showText !== false ? 'checked' : '') + '></div>' : '') +
+    (a.type === 'measure' && a.points && a.points.length > 2
+      ? '<div class="row"><label>封閉區域</label><input id="prop-measure-closed" type="checkbox" ' + (a.closed ? 'checked' : '') + '></div>' : '') +
     (a.text != null || ['text', 'typewriter', 'note', 'callout', 'cover', 'stamp', 'placeholder'].includes(a.type)
       ? '<div class="row"><label>文字</label><textarea id="prop-text" rows="3">' + esc(a.text || '') + '</textarea></div>' : '') +
     (a.type === 'link'
-      ? '<div class="row"><label>網址</label><input id="prop-url" type="text" value="' + escapeAttr(a.url || '') + '"></div>'
+      ? '<div class="row"><label>網址</label><input id="prop-url" type="text" value="' + escapeAttr(a.url || '') + '"></div>' +
+        '<div class="row"><label>或跳到頁碼</label><input id="prop-targetpage" type="number" min="1" value="' + ((a.targetPage || 0) + 1) + '" title="改此欄會清除網址，改為頁面連結"></div>'
       : '') +
     (isField
       ? '<div class="row"><label>欄位名稱</label><input id="prop-fname" type="text" value="' + escapeAttr(a.name) + '"></div>' +
@@ -2062,6 +2144,8 @@ function updateProps() {
       (window.V9Core ? window.V9Core.BLEND_MODES : [['Normal','正常']]).map(([v,t]) => '<option value="' + v + '"' + ((a.blendMode || 'Normal') === v ? ' selected' : '') + '>' + t + '（' + v + '）</option>').join('') + '</select></div>' : '') +
     (hasLw ? '<div class="row"><label>' + (isText ? '邊框線寬' : '線寬') + '</label><input id="prop-lw-range" type="range" min="0.5" max="40" step="0.5" value="' + (a.lineWidth || 2) + '">' +
     '<input id="prop-lw" type="number" min="0.5" max="60" step="0.5" value="' + (a.lineWidth || 2) + '" title="線寬數值（可自訂）"></div>' : '') +
+    (['rect','ellipse','polygon','polyline','cloud','line','arrow','freehand'].includes(a.type)
+      ? '<div class="row"><label>虛線</label><input id="prop-dashed" type="checkbox" ' + (a.dashed ? 'checked' : '') + '></div>' : '') +
     (['rect', 'ellipse', 'polygon', 'cloud', 'arrow'].includes(a.type)
       ? '<div class="row"><label>填滿</label><input id="prop-fill-on" type="checkbox" ' + (a.fill ? 'checked' : '') + '>' +
         '<input id="prop-fill-color" type="color" value="' + (a.fill || '#ffee58') + '" title="填滿色"></div>' +
@@ -2082,8 +2166,10 @@ function updateProps() {
       ? '<div class="row"><label>標註樣式</label><select id="prop-callout-style">' +
         window.CalloutCore.STYLES.map(st => '<option value="' + st.name + '"' +
           ((a.styleName || '紅色') === st.name ? ' selected' : '') + '>' + st.name + '</option>').join('') +
-        '</select></div>' +
-        '<div class="row"><label>字型</label><select id="prop-font">' +
+        '</select></div>'
+      : '') +
+    (isText
+      ? '<div class="row"><label>字型</label><select id="prop-font">' +
         [['"Microsoft JhengHei","Noto Sans TC",sans-serif', '微軟正黑體'],
          ['"DFKai-SB","BiauKai",serif', '標楷體'],
          ['"PMingLiU","MingLiU",serif', '新細明體'],
@@ -2091,13 +2177,19 @@ function updateProps() {
           .map(([v, t]) => '<option value="' + escapeAttr(v) + '"' +
             ((a.fontFamily || '') === v ? ' selected' : '') + '>' + t + '</option>').join('') +
         '</select></div>' +
-        '<div class="row"><label>斜體</label><input id="prop-italic" type="checkbox" ' + (a.italic ? 'checked' : '') + '></div>'
-      : (isText
-        ? '<div class="row"><label>斜體</label><input id="prop-italic" type="checkbox" ' + (a.italic ? 'checked' : '') + '></div>' +
-          '<div class="row"><label>底線</label><input id="prop-underline" type="checkbox" ' + (a.underline ? 'checked' : '') + '></div>' +
-          '<div class="row"><label>邊框</label><input id="prop-border-on" type="checkbox" ' + (/^[#][0-9a-f]{6}$/i.test(a.borderColor || '') ? 'checked' : '') + '>' +
-          '<input id="prop-border-color" type="color" value="' + (/^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : '#333333') + '" title="邊框色"></div>'
-        : '')) +
+        (['callout','note','placeholder'].includes(a.type)
+          ? '<div class="row"><label>文字色</label><input id="prop-textcolor" type="color" value="' +
+            (/^#[0-9a-f]{6}$/i.test(a.textColor || (a.richText && a.richText.color) || '') ? (a.textColor || a.richText.color) : '#333333') + '"></div>' : '') +
+        '<div class="row"><label>斜體</label><input id="prop-italic" type="checkbox" ' + (a.italic ? 'checked' : '') + '></div>' +
+        '<div class="row"><label>底線</label><input id="prop-underline" type="checkbox" ' + (a.underline ? 'checked' : '') + '></div>' +
+        '<div class="row"><label>邊框</label><input id="prop-border-on" type="checkbox" ' +
+          ((/^[#][0-9a-f]{6}$/i.test(a.borderColor || '') ||
+            (['callout','note','stamp','placeholder'].includes(a.type) && a.borderColor !== 'none')) ? 'checked' : '') + '>' +
+        '<input id="prop-border-color" type="color" value="' +
+          (/^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor
+            : a.type === 'note' ? '#d9b310'
+            : /^#[0-9a-f]{6}$/i.test(a.color || '') ? a.color : '#333333') + '" title="邊框色"></div>'
+      : '') +
     (hasSize ? '<div class="row"><label>字級</label><input id="prop-size" type="number" min="6" max="96" value="' + (a.size || a.fontSize || 14) + '"></div>' +
     '<div class="row"><label>粗體</label><input id="prop-bold" type="checkbox" ' + (a.bold ? 'checked' : '') + '></div>' +
     '<div class="row"><label>對齊</label><select id="prop-align">' +
@@ -2115,10 +2207,6 @@ function updateProps() {
       drawOverlay(); updateProps();
       status('標註樣式已套用：' + st.name);
     });
-    $('#prop-font').addEventListener('change', e => { a.fontFamily = e.target.value; drawOverlay(); });
-    $('#prop-italic').addEventListener('change', e => { a.italic = e.target.checked; drawOverlay(); });
-    if ($('#prop-text')) $('#prop-text').addEventListener('input', e => { a.text = e.target.value; drawOverlay(); });
-    if ($('#prop-color')) $('#prop-color').addEventListener('input', e => { a.color = e.target.value; drawOverlay(); });
   }
   let propHistoryPushed = false;
   const applyPropsNow = (e) => {
@@ -2138,6 +2226,49 @@ function updateProps() {
         parseInt($('#prop-fill-opacity-num').value, 10) || 0)) / 100;
     }
     if ($('#prop-arrow-style')) a.arrowStyle = $('#prop-arrow-style').value;
+    if ($('#prop-dashed')) a.dashed = $('#prop-dashed').checked;
+    if ($('#prop-font')) a.fontFamily = $('#prop-font').value;
+    if (e && e.target && e.target.id === 'prop-textcolor') a.textColor = e.target.value;
+    if (e && e.target && e.target.id === 'prop-rotation')
+      a.rotation = ((parseFloat(e.target.value) || 0) % 360 + 360) % 360;
+    if (e && e.target && e.target.id === 'prop-targetpage') {
+      a.targetPage = Math.max(0, Math.min(pages.length - 1,
+        (parseInt(e.target.value, 10) || 1) - 1));
+      a.url = ''; if ($('#prop-url')) $('#prop-url').value = '';
+    }
+    if ($('#prop-measure-closed')) a.closed = $('#prop-measure-closed').checked;
+    if (a.type === 'barcode' && $('#prop-bc-format')) {
+      a.showText = $('#prop-bc-show').checked;
+      try {
+        const enc = window.BarcodeCore.encode($('#prop-bc-format').value, a.text || '');
+        a.format = $('#prop-bc-format').value;
+        a.modules = enc.kind === 'linear' ? enc.modules : undefined;
+      } catch (err) { status('條碼內容不合法：' + err.message); }
+    }
+    if (e && e.target && /^prop-geo-/.test(e.target.id)) {
+      // #92 位置/尺寸數值：以 bbox 為準平移/縮放點位與框
+      const bb = a.type === 'callout' ? { x: a.x, y: a.y, w: a.w, h: a.h } : annBBox(a);
+      const nx = parseFloat($('#prop-geo-x').value), ny = parseFloat($('#prop-geo-y').value);
+      const nw = Math.max(1, parseFloat(($('#prop-geo-w') || {}).value) || bb.w);
+      const nh = Math.max(1, parseFloat(($('#prop-geo-h') || {}).value) || bb.h);
+      const sx = bb.w ? nw / bb.w : 1, sy = bb.h ? nh / bb.h : 1;
+      const mapX = v => (isFinite(nx) ? nx : bb.x) + (v - bb.x) * sx;
+      const mapY = v => (isFinite(ny) ? ny : bb.y) + (v - bb.y) * sy;
+      if (a.points) a.points = a.points.map(q => [mapX(q[0]), mapY(q[1])]);
+      if (a.rects) a.rects = a.rects.map(r => ({ x: mapX(r.x), y: mapY(r.y),
+        w: r.w * sx, h: r.h * sy }));
+      if (a.x != null && !(a.points && !['callout','cloud'].includes(a.type))) a.x = mapX(a.x);
+      if (a.type === 'text' || a.type === 'typewriter') {
+        if (isFinite(ny)) a.yTop = ny + bb.h * sy;
+        if (a.w) a.w = nw;
+      } else {
+        if (a.y != null && !(a.points && !['callout','cloud'].includes(a.type))) a.y = mapY(a.y);
+        if (a.w != null) a.w = a.w * sx;
+        if (a.h != null) a.h = a.h * sy;
+      }
+      if (a.eraseRect) a.eraseRect = { x: mapX(a.eraseRect.x), y: mapY(a.eraseRect.y),
+        w: a.eraseRect.w * sx, h: a.eraseRect.h * sy };
+    }
     if ($('#prop-blend')) a.blendMode = $('#prop-blend').value;
     if ($('#prop-size')) { a.size = parseFloat($('#prop-size').value) || 14;
       if (isField) a.fontSize = a.size; }
@@ -2722,10 +2853,17 @@ function bindOverlay() {
         else status('便利貼已新增（偏好設定為不自動開啟內容，雙擊或右鍵編輯）');
         break;
       }
-      case 'callout':
+      case 'callout': {
+        const hit = hitCalloutBox(current, px, py);
+        if (hit) { // #91 點既有標註原地編輯，不新增疊框
+          selectedId = hit.id; multiSel.clear(); drawOverlay(); updateProps();
+          inlineEditAnn(current, hit, { clientX: e.clientX, clientY: e.clientY });
+          break;
+        }
         drag = { kind: 'callout-target', target: [px, py] };
         status('標註（' + calloutStyleName + '）：先點了目標位置，現在拖曳畫出文字框');
         break;
+      }
       case 'stamp': {
         const st = stampText();
         addAnn({ type: 'stamp', text: st.text || '', dataUrl: st.dataUrl, x: px - 75, y: py - 28, w: 150, h: 56,
@@ -5946,7 +6084,8 @@ window.AppBridge = {
   opts, addAnnToPage: (ann, i) => addAnn(ann, i),
   addAnnNoHistory: (ann, i) => addAnn(ann, i, { noHistory: true }),
   snapshotState: () => snapshot(), restoreState: (j) => restore(j),
-  altCreateAnn, altClickAnn, drawAnnsToCanvas, viewToPdfAlt, hitTestPage,
+  altCreateAnn, altClickAnn, drawAnnsToCanvas, viewToPdfAlt, hitTestPage, hitCalloutBox,
+  get calloutStyleName() { return calloutStyleName; },
   editTextAt, inlineEditAt, inlineNewText, inlineCoverAt, inlineEditAnn, pdfToViewAlt, createFieldFlow, textModal, stampText, annBBox, translateAnn,
   get pendingPlace() { return pendingPlace; },
   get splitOrient() { return splitOrient; },

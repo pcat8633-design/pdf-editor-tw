@@ -211,46 +211,92 @@
   document.addEventListener('click', closeMenu);
   const TEXT_ANN = ['text','typewriter','textblock','cover','callout','note','stamp','placeholder','proof'];
   function annMenuItems(a, editCtx) {
-    const page = B.pages && B.pages[B.current];
+    // #92 逐功能補齊：以註解實際所在頁為準（雙頁右頁/連續捲動不再複製到目前頁）
+    const pageIdx = editCtx && editCtx.pageIdx != null ? editCtx.pageIdx
+      : (B.pages || []).findIndex(pg => (pg.anns || []).includes(a));
+    const page = B.pages && B.pages[pageIdx >= 0 ? pageIdx : B.current];
+    const redraw = () => { B.drawOverlay();
+      if (window.ScrollView) window.ScrollView.refreshAnns(); drawHandles(); };
     const moveZ = dir => () => {
+      if (!page) return;
       B.pushHistory();
       const i = page.anns.indexOf(a);
+      if (i < 0) return;
       page.anns.splice(i, 1);
       if (dir === 'top') page.anns.push(a);
       else if (dir === 'bottom') page.anns.unshift(a);
       else if (dir === 'up') page.anns.splice(Math.min(page.anns.length, i + 1), 0, a);
       else page.anns.splice(Math.max(0, i - 1), 0, a);
-      B.drawOverlay();
+      redraw(); B.buildAnnotList();
     };
+    const focusProp = id => () => { B.updateProps();
+      const el = document.getElementById(id);
+      if (el) { el.focus(); if (el.select) el.select(); } };
     const items = [
       ...(TEXT_ANN.includes(a.type)
         ? [{ label: '編輯文字', fn: () => B.inlineEditAnn &&
-            B.inlineEditAnn(editCtx && editCtx.pageIdx != null ? editCtx.pageIdx : B.current, a, editCtx || {}) }, '-']
+            B.inlineEditAnn(pageIdx >= 0 ? pageIdx : B.current, a, editCtx || {}) }, '-']
         : []),
-      { label: '複製', fn: () => { B.pushHistory(); const c = duplicate(a, 14, -14); page.anns.push(c); B.selectedId = c.id; B.multiSel.clear(); B.multiSel.add(c.id); B.drawOverlay(); B.buildAnnotList(); } },
+      { label: '複製', fn: () => { if (!page) return; B.pushHistory();
+          const c = duplicate(a, 14, -14); page.anns.push(c);
+          B.selectedId = c.id; B.multiSel.clear(); B.multiSel.add(c.id);
+          redraw(); B.buildAnnotList(); B.updateProps(); } },
       { label: '刪除', fn: () => B.deleteSelected() },
       { label: '屬性（右側面板）', fn: () => B.updateProps() },
+      '-',
+      { label: '複製樣式', fn: () => B.actions.copyStyle && B.actions.copyStyle() },
+      { label: '套用樣式', fn: () => B.actions.pasteStyle && B.actions.pasteStyle() },
+      ...((a.points || ['image','signature','imageedit','stamp'].includes(a.type))
+        ? [{ label: '旋轉 15°', fn: () => B.actions.rotateAnn && B.actions.rotateAnn() }] : []),
+      ...((a.points || a.rects)
+        ? [{ label: '水平翻轉', fn: () => B.actions.flipAnn && B.actions.flipAnn() }] : []),
       '-',
       { label: '移到最上層', fn: moveZ('top') },
       { label: '上移一層', fn: moveZ('up') },
       { label: '下移一層', fn: moveZ('down') },
       { label: '移到最下層', fn: moveZ('bottom') }
     ];
-    if (a.type === 'image' || a.type === 'imageedit' || a.type === 'signature') {
+    if (a.type === 'callout')
+      items.push('-', { label: '標註樣式庫…', fn: () => B.actions.calloutStyles && B.actions.calloutStyles() });
+    if (a.type === 'link') {
       items.push('-',
+        a.url
+          ? { label: '開啟連結', fn: () => window.api.openExternal(a.url) }
+          : { label: '跳到第 ' + ((a.targetPage || 0) + 1) + ' 頁',
+              fn: () => B.goPage(a.targetPage || 0) },
+        { label: '編輯連結目標', fn: focusProp(a.url ? 'prop-url' : 'prop-targetpage') });
+    }
+    if (a.type === 'attachment')
+      items.push('-', { label: '另存附件…', fn: async () => {
+          if (!a.fileDataUrl) { B.status('此附件無可另存資料'); return; }
+          const bytes = Uint8Array.from(atob(a.fileDataUrl.split(',')[1]),
+            c => c.charCodeAt(0));
+          await window.api.saveFile(bytes, a.fileName || '附件');
+        } });
+    if (a.type === 'barcode')
+      items.push('-', { label: '編輯條碼內容', fn: focusProp('prop-text') });
+    if (a.type === 'formfield')
+      items.push('-', { label: '編輯欄位屬性', fn: focusProp('prop-fname') });
+    if (a.type === 'measure')
+      items.push('-', { label: '編輯測量標籤', fn: focusProp('prop-text') });
+    if (['image','imageedit','signature','stamp'].includes(a.type)) {
+      items.push('-',
+        ...(a.dataUrl && window.ImageEditor
+          ? [{ label: '編輯圖片…', fn: () => window.ImageEditor.open(a, redraw) }] : []),
         { label: '取代圖片…', fn: async () => {
             const f = await window.api.openImage();
             if (!f) return;
             B.pushHistory();
-            a.dataUrl = f.dataUrl; // openImage 回傳 dataUrl（舊寫法用不存在的 f.base64/f.mime）
-            B.drawOverlay();
+            a.dataUrl = f.dataUrl;
+            if (a.type === 'stamp') a.text = '';
+            redraw();
           } },
         { label: '擷取/另存圖片…', fn: async () => {
             if (!a.dataUrl) { B.status('此圖片無可擷取資料'); return; }
             const bytes = Uint8Array.from(atob(a.dataUrl.split(',')[1]), c => c.charCodeAt(0));
-            await window.api.saveFile(bytes, '擷取圖片.png'); // saveFile(bytes, defaultName)
+            await window.api.saveFile(bytes, '擷取圖片.png');
           } },
-        { label: '裁切（縮小顯示範圍）', fn: () => { B.pushHistory(); a.w *= 0.8; a.h *= 0.8; B.drawOverlay(); drawHandles(); B.status('已裁切顯示範圍，可用控制點再調整'); } });
+        { label: '裁切（縮小顯示範圍）', fn: () => { B.pushHistory(); a.w *= 0.8; a.h *= 0.8; redraw(); B.status('已裁切顯示範圍，可用控制點再調整'); } });
     }
     return items;
   }
@@ -373,7 +419,8 @@
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && a) {
       e.preventDefault();
-      annMenuItems(a)[0].fn();
+      const copyItem = annMenuItems(a).find(it => it.label === '複製');
+      if (copyItem) copyItem.fn();
       return;
     }
     if (a && e.key.startsWith('Arrow')) {
