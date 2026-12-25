@@ -17,8 +17,8 @@
     "withGlobalTauri": true
   },
   "build": {
-    "beforeBuildCommand": "node ../scripts/prepare-tauri-frontend.js",
-    "beforeDevCommand": "node ../scripts/prepare-tauri-frontend.js",
+    "beforeBuildCommand": "node scripts/prepare-tauri-frontend.js",
+    "beforeDevCommand": "node scripts/prepare-tauri-frontend.js",
     "frontendDist": "../dist-tauri"
   },
   "bundle": {
