@@ -1751,7 +1751,7 @@ function buildThumbs() {
     '<button id="thumb-rot-cw" title="目前頁順時針旋轉 90 度">↻</button></div>';
   box.querySelector('#thumb-smaller').addEventListener('click', () => setThumbSize(thumbSize - 20));
   box.querySelector('#thumb-bigger').addEventListener('click', () => setThumbSize(thumbSize + 20));
-  box.querySelector('#thumb-size').addEventListener('change', e => setThumbSize(Number(e.target.value)));
+  box.querySelector('#thumb-size').addEventListener('input', e => setThumbSize(Number(e.target.value)));
   box.querySelector('#thumb-rot-cw').addEventListener('click', () => actions.rotate());
   box.querySelector('#thumb-rot-ccw').addEventListener('click', () => actions.rotateCCW());
   if (!box.dataset.wheelBound) {
@@ -4266,6 +4266,15 @@ function defaultSaveName(suffix) {
 let coverWarned = false;
 async function saveAs(onlyIndices, defaultName, extraOpts, transform) {
   if (!pages.length) { status('請先開啟 PDF'); return null; }
+  const redactCount = pages.reduce((n, pg) => n + (pg.anns || []).filter(a => a.type === 'redact').length, 0);
+  if (redactCount) {
+    const okRedact = await showModal('⚠️ 遮蔽尚未套用，文字仍可被擷取',
+      '<p>這份文件有 ' + redactCount + ' 個「標記遮蔽」黑框，但還沒有套用。</p>' +
+      '<p><b>直接存檔的話，黑框下面的原文仍然存在，別人用複製/搜尋就能讀出來。</b></p>' +
+      '<p>建議先按「取消存檔」，到「保護 → 套用遮蔽」永久移除後再存檔。</p>',
+      '我了解風險，仍要存檔');
+    if (!okRedact) { status('已取消存檔：請先套用遮蔽'); return null; }
+  }
   if ((!store.prefs || store.prefs.warnCoverText !== false) && !coverWarned && pages.some(pg => (pg.anns || []).some(a => a.type === 'cover' || a.type === 'textblock'))) {
     coverWarned = true;
     const okWarn = await showModal('編輯文字將真改寫',
@@ -6600,7 +6609,7 @@ Object.assign(actions, {
     status('偏好設定已儲存');
   },
   about: async () => {
-    await showModal('關於繁中 PDF 編輯器 v12.10.1',
+    await showModal('關於繁中 PDF 編輯器 v12.10.2',
       '<p>原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +
       'OCR 使用開源 Tesseract（繁中+英文），準確率可能低於商業引擎。AI 助理依需求不做。</p>');

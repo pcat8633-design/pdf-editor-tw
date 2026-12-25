@@ -428,7 +428,7 @@ app.whenReady().then(async () => {
     h2hidden: document.querySelector('#page-holder2').hidden }))()`);
   check('封面單獨後 2、3 頁並排', vm.second === 2 && !vm.h2hidden, JSON.stringify(vm));
   await clickSel('#btn-cover-alone'); // 關閉
-  await clickSel('#btn-twopage'); // 回單頁
+  await clickSel('#btn-singlepage'); // 回單頁（四模式分開按鈕）
   await sleep(600);
   check('回單頁', await js(`window.AppBridge.viewMode`) === 'single');
 
@@ -684,8 +684,12 @@ app.whenReady().then(async () => {
   check('圖片編輯器套用回傳', await js(`!!window.__ieResult`));
 
   /* ===== 存檔重開驗證各模式編輯 ===== */
-  await js(`window.AppBridge.saveAs()`);
-  await sleep(1500);
+  await js(`window.__saveP = window.AppBridge.saveAs(); true`);
+  for (let i = 0; i < 20; i++) { await sleep(400);
+    const modal = await js(`!document.querySelector('#modal-back').hidden`);
+    if (modal) await js(`document.querySelector('#modal-ok').click()`);
+    if (savedPdf) break; }
+  await sleep(800);
   check('存檔產生 PDF', !!savedPdf && savedPdf.length > 1000,
     savedPdf ? savedPdf.length + ' bytes' : 'none');
   if (savedPdf) {

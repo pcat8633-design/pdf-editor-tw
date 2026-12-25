@@ -16,3 +16,9 @@ assets/sRGB.icc
 test/fixtures/ocr-chinese.png
 test/fixtures/sample.pdf
 test/fixtures/signed-sample.pdf
+
+# 圖示以 .b64 入版控（scripts/materialize-icons.js 還原 icon.png/icon.ico，CI 建置需要）
+# vendor/llama.cpp 二進位由 fetch-llama-server.js 下載驗證，不進版控（manifest/NOTICE 進版控）
+vendor/llama.cpp/*.dll
+vendor/llama.cpp/*.exe
+vendor/llama.cpp/LICENSE-LLVM-OpenMP

@@ -545,23 +545,35 @@ async function downloadModel(opts) {
       : (contentLength > 0 ? contentLength + (append ? resumedFrom : 0) : null);
 
     const out = fs.createWriteStream(part, { flags: append ? 'a' : 'w' });
+    let outError = null;
+    out.on('error', e => { outError = e; });
     try {
       for await (const chunk of res.body) {
         if (controller.signal.aborted) throw cancelledError(id);
+        if (outError) throw outError;
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         state.received += buf.length;
-        if (!out.write(buf)) await new Promise(r => out.once('drain', r));
+        if (!out.write(buf)) await new Promise((resolve, reject) => {
+          out.once('drain', resolve);
+          out.once('error', reject);
+        });
         emitProgress(false);
       }
     } catch (e) {
-      out.destroy();
+      /* 取消/中斷：先等已寫入資料落盤再丟錯，直接 destroy 會讓
+         pending write 以 ERR_STREAM_DESTROYED 未處理事件崩潰整個程序。 */
+      await new Promise(resolve => {
+        if (out.destroyed || out.closed) return resolve();
+        out.once('close', resolve);
+        out.end();
+      });
       if (controller.signal.aborted || (e && e.code === 'cancelled'))
         throw cancelledError(id);
       throw new Error(redactToken('下載中斷（已保留 .part 檔，可續傳）：' +
         LlmCore.normalizeError(e), opts.token));
     }
     await new Promise((resolve, reject) => {
-      out.end(err => err ? reject(err) : resolve());
+      out.end(err => (err || outError) ? reject(err || outError) : resolve());
     });
 
     const finalSize = fs.statSync(part).size;
@@ -905,23 +917,34 @@ async function installLlamaRuntime(opts) {
     if (len > 0) state.total = len;
     const hash = crypto.createHash('sha256');
     const out = fs.createWriteStream(zipPart, { flags: 'w' });
+    let outError = null;
+    out.on('error', e => { outError = e; });
     try {
       for await (const chunk of res.body) {
         if (controller.signal.aborted) throw new Error('llama-server 下載已取消。');
+        if (outError) throw outError;
         const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         hash.update(b);
         state.received += b.length;
-        if (!out.write(b)) await new Promise(r => out.once('drain', r));
+        if (!out.write(b)) await new Promise((resolve, reject) => {
+          out.once('drain', resolve);
+          out.once('error', reject);
+        });
         emit(false);
       }
     } catch (e) {
-      out.destroy();
+      await new Promise(resolve => {
+        if (out.destroyed || out.closed) return resolve();
+        out.once('close', resolve);
+        out.end();
+      });
       try { fs.unlinkSync(zipPart); } catch (err) { /* ignore */ }
       if (controller.signal.aborted) throw new Error('llama-server 下載已取消。');
       throw new Error('下載 llama-server 中斷：' + LlmCore.normalizeError(e) +
         '。請確認網路後再按一次下載。');
     }
-    await new Promise((resolve, reject) => out.end(err => err ? reject(err) : resolve()));
+    await new Promise((resolve, reject) =>
+      out.end(err => (err || outError) ? reject(err || outError) : resolve()));
     const actualSha = hash.digest('hex');
     if (actualSha !== expectedSha) {
       try { fs.unlinkSync(zipPart); } catch (e) { /* ignore */ }

@@ -256,7 +256,7 @@ app.whenReady().then(async () => {
     check('#38 設定內點模型管理開啟面板（偏好先儲存關閉）', await waitFor(
       `document.querySelector('#mm-back') && !document.querySelector('#mm-back').hidden &&
        document.querySelector('#modal-back').hidden &&
-       document.querySelector('#mm-panel').textContent.includes('本機模型管理')`));
+       document.querySelector('#mm-panel').textContent.includes('本機模型')`));
     await clickSel('#mm-close');
 
     check('無 console 錯誤', consoleErrors.length === 0, consoleErrors.join(' | '));

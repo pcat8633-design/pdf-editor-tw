@@ -280,7 +280,7 @@ app.whenReady().then(async () => {
   await js(`(() => { window.AppBridge.store.prefs =
     Object.assign({}, window.AppBridge.store.prefs,
       { llmEngine: 'ollama', ollamaModel: 'mock-model', llmOllamaModel: 'mock-model' });
-    window.V10UI.openAiPane(); })()`);
+    window.V10UI.openAiPane(); document.querySelector('[data-ai-tab="chat"]')?.click(); })()`);
   await sleep(400);
   check('AI對話面板存在', await js(`!!document.querySelector('#ai-chat-input')`));
   await js(`(() => { const i = document.querySelector('#ai-chat-input');

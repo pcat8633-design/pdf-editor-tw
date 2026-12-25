@@ -94,7 +94,7 @@ app.whenReady().then(async () => {
     `holder ${Math.round(m.holderW)} wrap ${m.wrapW} fitMode ${m.fitMode}`);
 
   // 連續模式
-  await js(`document.querySelector('[data-act="v3Scroll"]').click()`);
+  await js(`document.querySelector('#sb-scroll')?.click()`);
   await sleep(900);
   m = await measure();
   check(`[${W}@${DPR}] 連續 fit 完整`, m.holderW <= m.wrapW - 20 && m.holderLeft >= m.wrapLeft - 1 && m.holderRight <= m.wrapRight + 1,

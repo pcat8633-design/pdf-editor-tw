@@ -115,7 +115,7 @@ app.whenReady().then(async () => {
 
   /* --- #82 檢視模式任意順序（頂部+底部按鈕） --- */
   const modeState = () => js(`(()=>({vm:window.AppBridge.viewMode,
-    scroll:!!document.querySelector('#scroll-view'),
+    scroll:(window.AppBridge.viewMode==='scroll'||window.AppBridge.viewMode==='two-scroll'||!!window.AppBridge.splitContinuous),
     sbSingle:document.getElementById('sb-single').classList.contains('active'),
     sbTwo:document.getElementById('sb-two').classList.contains('active'),
     sbScroll:document.getElementById('sb-scroll').classList.contains('active')}))()`);
@@ -146,10 +146,13 @@ app.whenReady().then(async () => {
   ok(m.vm === 'split' && !m.scroll, '單頁 -> 分割');
   await click('#sb-scroll');
   m = await modeState();
-  ok(m.vm === 'scroll' && m.scroll, '分割 -> 連續');
+  ok(m.vm === 'split' && m.scroll, '分割+連續（不離開分割）');
   await click('#btn-split');
   m = await modeState();
-  ok(m.vm === 'split' && !m.scroll, '連續 -> 分割');
+  ok(m.vm === 'split' && m.scroll, '分割+連續按分割仍保留');
+  await click('#sb-scroll');
+  m = await modeState();
+  ok(m.vm === 'split' && !m.scroll, '再按連續只關連續保留分割');
   await click('#sb-two');
   m = await modeState();
   ok(m.vm === 'two' && !m.scroll, '分割 -> 雙頁');

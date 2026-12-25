@@ -94,8 +94,8 @@
       if (maxWidth && rich.align === 'right') lx = x + Math.max(0, maxWidth - font.widthOfTextAtSize(line, size));
       var o = { x: lx, y: yTop - size - i * lh, size: size, font: font, color: hexToRgb(PDFLib, colorHex), opacity: rich.opacity == null ? 1 : rich.opacity };
       if (rich.italic) o.xSkew = PDFLib.degrees ? PDFLib.degrees(12) : 12;
+      if (rich.bold) { o.borderWidth = Math.max(0.4, size * 0.045); o.borderColor = o.color; o.borderOpacity = o.opacity; }
       page.drawText(line, o);
-      if (rich.bold) { o.x += Math.max(0.4, size * 0.03); page.drawText(line, o); }
       if (rich.underline) {
         var uw = font.widthOfTextAtSize(line, size);
         page.drawLine({ start: { x: lx, y: o.y - size * 0.12 }, end: { x: lx + uw, y: o.y - size * 0.12 },
@@ -641,7 +641,8 @@
         lines.forEach(function (line, li) {
           var tw = font.widthOfTextAtSize(line, size);
           var o2 = { x: ann.x + (ann.w - tw) / 2, y: ann.y + ann.h / 2 + (lines.length - 1 - li) * size * 1.25 - size * 0.36, size: size, font: font, color: color, opacity: op };
-          page.drawText(line, o2); o2.x += 0.5; page.drawText(line, o2);
+          o2.borderWidth = Math.max(0.5, size * 0.045); o2.borderColor = color; o2.borderOpacity = op;
+          page.drawText(line, o2);
         });
         break;
       }

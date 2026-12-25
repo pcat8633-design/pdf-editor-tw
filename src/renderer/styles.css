@@ -781,6 +781,10 @@ body.rb-fit-3{--rb-icon-lg:18px;--rb-lg-minw:36px}
 body.rb-fit-3 .panel .rb-lg .rb-label{display:none}
 body.rb-fit-3 .rb-ctl-grid{grid-template-rows:repeat(3,auto)}
 body.rb-fit-3 .rb-ctl-grid select{max-width:76px}
+/* 使用者選大圖示優先：自動收納不把大圖示壓回小尺寸（改收標籤/群組） */
+body.ribbon-icon-large.rb-fit-1{--rb-icon-lg:40px}
+body.ribbon-icon-large.rb-fit-2{--rb-icon-lg:36px}
+body.ribbon-icon-large.rb-fit-3{--rb-icon-lg:32px}
 .panel{overflow-y:hidden}
 .group-body{min-height:0;overflow:hidden}
 
