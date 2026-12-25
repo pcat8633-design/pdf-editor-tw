@@ -37,12 +37,12 @@ for (const name of fs.readdirSync(rendererDir)) {
   if (!fs.statSync(src).isFile()) continue;
   if (name === 'index.html' || name === 'app.js') {
     let text = fs.readFileSync(src, 'utf8');
-    text = text.split('../../node_modules/').join('node_modules/');
+    text = text.split('../../node_modules/').join('vendor-libs/');
     text = text.replace(/\.\.\/([a-z0-9\-]+\.js)/g, 'lib/$1');
     /* app.js 在 dist 根目錄，pdfjs 路徑需往上一層 */
     if (name === 'app.js')
-      text = text.split("'node_modules/").join("'./node_modules/")
-                 .split('new URL(\'node_modules/').join('new URL(\'./node_modules/');
+      text = text.split("'node_modules/").join("'./vendor-libs/")
+                 .split('new URL(\'vendor-libs/').join('new URL(\'./vendor-libs/');
     fs.writeFileSync(path.join(out, name), text);
   } else {
     fs.copyFileSync(src, path.join(out, name));
@@ -75,11 +75,11 @@ const nmFiles = [
   'tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js'
 ];
 for (const rel of nmFiles)
-  copyFile(path.join(root, 'node_modules', rel), path.join(out, 'node_modules', rel));
+  copyFile(path.join(root, 'node_modules', rel), path.join(out, 'vendor-libs', rel));
 copyDir(path.join(root, 'node_modules', 'pdfjs-dist', 'cmaps'),
-  path.join(out, 'node_modules', 'pdfjs-dist', 'cmaps'));
+  path.join(out, 'vendor-libs', 'pdfjs-dist', 'cmaps'));
 copyDir(path.join(root, 'node_modules', 'pdfjs-dist', 'standard_fonts'),
-  path.join(out, 'node_modules', 'pdfjs-dist', 'standard_fonts'));
+  path.join(out, 'vendor-libs', 'pdfjs-dist', 'standard_fonts'));
 
 /* OCR 語言資料（best_int）：bridge 以 langPath 目錄讀取
    <lang>.traineddata.gz，平放於 @tesseract.js-data/ 下 */
@@ -87,7 +87,7 @@ for (const lang of ['chi_tra', 'eng']) {
   copyFile(
     path.join(root, 'node_modules', '@tesseract.js-data', lang,
       '4.0.0_best_int', lang + '.traineddata.gz'),
-    path.join(out, 'node_modules', '@tesseract.js-data', lang + '.traineddata.gz'));
+    path.join(out, 'vendor-libs', '@tesseract.js-data', lang + '.traineddata.gz'));
 }
 
 /* 字型 / ICC（bridge.js 以 fetch('assets/...') 讀取） */
