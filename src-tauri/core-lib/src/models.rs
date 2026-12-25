@@ -118,7 +118,9 @@ pub fn server_has_gpu_backend(server_path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// GPU 偵測（Windows PowerShell Win32_VideoController）；解析獨立供測試。
+/// GPU 偵測：VRAM 優先讀登錄檔 HardwareInformation.qwMemorySize（64 位元）；
+/// AdapterRAM 是 uint32，超過 4GB 截斷（RTX 5070 Ti 16GB 誤顯示 4GB），僅備援。
+pub const GPU_DETECT_SCRIPT: &str = r#"$cls='HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'; $regs=@(Get-ChildItem $cls -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue }); Get-CimInstance Win32_VideoController | ForEach-Object { $n=$_.Name; $qw=($regs | Where-Object { $_.DriverDesc -eq $n } | Select-Object -First 1).'HardwareInformation.qwMemorySize'; $v=if($qw -gt 0){[uint64]$qw}else{[uint64]$_.AdapterRAM}; $n+'|'+$v }"#;
 pub fn parse_gpu_list(text: &str) -> Value {
     let mut out: Vec<Value> = Vec::new();
     for line in text.lines() {
@@ -145,7 +147,7 @@ pub fn detect_gpus() -> Value {
     {
         let mut cmd = Command::new("powershell.exe");
         cmd.args(["-NoProfile", "-NonInteractive", "-Command",
-            "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + '|' + $_.AdapterRAM }"]);
+            GPU_DETECT_SCRIPT]);
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000);
@@ -2325,6 +2327,13 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
+
+    #[test]
+    fn gpu_vram_16gb_not_truncated() {
+        let g = parse_gpu_list("NVIDIA GeForce RTX 5070 Ti|17179869184");
+        assert_eq!(g[0]["vramBytes"], json!(17179869184u64));
+        assert!(GPU_DETECT_SCRIPT.contains("qwMemorySize"));
+    }
 
     /// mock HTTP server：依序處理 requests 次連線，handler 收到
     /// (請求文字) 回傳完整 HTTP 回應字串；回傳 base URL 與請求紀錄。

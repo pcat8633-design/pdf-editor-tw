@@ -616,9 +616,12 @@ function buildLlamaArgs(modelPath, port, mmprojPath, deviceOpts) {
 }
 
 /* ---------- GPU 偵測與裝置解析 ----------
-   Windows: PowerShell Get-CimInstance Win32_VideoController（名稱/VRAM）；
+   Windows: 名稱取 Win32_VideoController，VRAM 優先讀登錄檔
+   HardwareInformation.qwMemorySize（64 位元）；AdapterRAM 是 uint32，
+   超過 4GB 會截斷（RTX 5070 Ti 16GB 誤顯示 4GB），僅作備援。
    解析函式獨立供測試。Vulkan 裝置序號以偵測清單順序對映（多數機器
    與 Vulkan 列舉一致；不一致時使用者可在清單改選）。 */
+const GPU_DETECT_SCRIPT = "$cls='HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'; $regs=@(Get-ChildItem $cls -ErrorAction SilentlyContinue | ForEach-Object { Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue }); Get-CimInstance Win32_VideoController | ForEach-Object { $n=$_.Name; $qw=($regs | Where-Object { $_.DriverDesc -eq $n } | Select-Object -First 1).'HardwareInformation.qwMemorySize'; $v=if($qw -gt 0){[uint64]$qw}else{[uint64]$_.AdapterRAM}; $n+'|'+$v }";
 function parseGpuList(text) {
   const out = [];
   for (const line of String(text || '').split(/\r?\n/)) {
@@ -638,8 +641,7 @@ function detectGpus(opts) {
   const platform = opts.platform || process.platform;
   const run = opts.execFileImpl || execFile;
   if (platform !== 'win32') return Promise.resolve([]);
-  const script = "Get-CimInstance Win32_VideoController | " +
-    "ForEach-Object { $_.Name + '|' + $_.AdapterRAM }";
+  const script = GPU_DETECT_SCRIPT;
   return new Promise(resolve => {
     try {
       run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
@@ -1494,7 +1496,7 @@ module.exports = {
   hfSearch, hfFiles, downloadModel, cancelDownload, listActiveDownloads,
   listLocalModels, detectLlamaServer, probeOllama, ollamaPull,
   LLAMA_RUNTIME, LLAMA_RUNTIME_VULKAN, runtimeSpec, serverHasGpuBackend,
-  parseGpuList, detectGpus, resolveDevice,
+  parseGpuList, detectGpus, resolveDevice, GPU_DETECT_SCRIPT,
   llamaRuntimeDir, llamaRuntimeServerPath, llamaRuntimeInfo,
   bundledLlamaDirs, bundledLlamaServerPath, findFreePort, isPortInUseLog,
   installLlamaRuntime, extractRuntimeZip, isRuntimeEntry, buildLlamaArgs,

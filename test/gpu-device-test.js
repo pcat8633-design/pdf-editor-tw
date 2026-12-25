@@ -13,6 +13,11 @@ ok('parseGpuList 多 GPU + 過濾虛擬顯示', () => {
   assert.strictEqual(g[1].name, 'Intel(R) UHD Graphics');
   assert.strictEqual(g[0].vramBytes, 8589934592);
 });
+ok('VRAM 16GB 不截斷（qwMemorySize 優先於 AdapterRAM）', () => {
+  const g = M.parseGpuList('NVIDIA GeForce RTX 5070 Ti|17179869184');
+  assert.strictEqual(g[0].vramBytes, 17179869184);
+  assert.ok(M.GPU_DETECT_SCRIPT.includes('qwMemorySize'));
+});
 ok('resolveDevice 預設 auto 有 GPU 用 GPU', () => {
   const d = M.resolveDevice({}, [{ name: 'A' }, { name: 'B' }]);
   assert.deepStrictEqual([d.device, d.gpuIndex, d.gpuLayers], ['gpu', 0, 999]);
