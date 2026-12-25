@@ -104,41 +104,40 @@ function bmNormalize(bms) { // 修正層級跳躍：depth 至多比前一個多 
     prev = b.depth; return b;
   });
 }
-function bmIndent(bms, i) { // 連同子樹右移一層；第一個或已比前一個深一層則不動
-  var out = bmList(bms);
-  if (i <= 0 || i >= out.length) return { bookmarks: out, changed: false };
-  if ((out[i].depth || 0) > (out[i - 1].depth || 0)) return { bookmarks: out, changed: false };
-  var end = bmSubtreeEnd(out, i);
-  for (var j = i; j < end; j++) out[j].depth = (out[j].depth || 0) + 1;
-  return { bookmarks: bmNormalize(out), changed: true };
+/* 書籤樹操作：升層／降層／拖曳都以整棵子樹為單位搬移。
+   用樹狀結構而非只改 depth 數字，避免升層時後續同層兄弟被誤掛成子層
+   （截圖情境：Safety 下 Flying/Preflight 升層後，Environment/Warnings
+   應留在 Safety 下，不可變成 Preflight 的子書籤）。 */
+function bmTree(bms) {
+  var roots = [], stack = [];
+  var nodes = bms.map(function (bm, i) {
+    return { bm: bm, index: i, children: [], parent: null, pos: -1 };
+  });
+  nodes.forEach(function (n) {
+    var d = n.bm.depth || 0;
+    while (stack.length && (stack[stack.length - 1].bm.depth || 0) >= d) stack.pop();
+    if (stack.length) { n.parent = stack[stack.length - 1]; n.parent.children.push(n); }
+    else roots.push(n);
+    stack.push(n);
+  });
+  return { roots: roots, nodes: nodes };
 }
-function bmOutdent(bms, i) { // 連同子樹左移一層
-  var out = bmList(bms);
-  if (i < 0 || i >= out.length || !(out[i].depth > 0)) return { bookmarks: out, changed: false };
-  var end = bmSubtreeEnd(out, i);
-  for (var j = i; j < end; j++) out[j].depth = Math.max(0, (out[j].depth || 0) - 1);
-  return { bookmarks: bmNormalize(out), changed: true };
+function bmFlatten(roots) {
+  var out = [];
+  (function walk(list, depth) {
+    list.forEach(function (n) {
+      n.bm.depth = depth; n.pos = out.length; out.push(n.bm);
+      walk(n.children, depth + 1);
+    });
+  })(roots, 0);
+  return out;
 }
-/* 拖曳：把 i 的子樹移到 target 的 before/after（同層）或 child（成為子層）。
-   回傳新清單與被拖書籤的新 index；拖到自己子樹內拒絕。 */
-function bmMove(bms, i, target, where) {
-  var out = bmList(bms);
-  if (i < 0 || target < 0 || i >= out.length || target >= out.length)
-    return { bookmarks: out, index: i, changed: false };
-  var end = bmSubtreeEnd(out, i);
-  if (target >= i && target < end) return { bookmarks: out, index: i, changed: false };
-  var sub = out.splice(i, end - i);
-  var t = target > i ? target - sub.length : target;
-  var insertAt, baseDepth;
-  if (where === 'child') { insertAt = bmSubtreeEnd(out, t); baseDepth = (out[t].depth || 0) + 1; out[t].collapsed = false; }
-  else if (where === 'after') { insertAt = bmSubtreeEnd(out, t); baseDepth = out[t].depth || 0; }
-  else { insertAt = t; baseDepth = out[t].depth || 0; }
-  var delta = baseDepth - (sub[0].depth || 0);
-  sub.forEach(function (b) { b.depth = Math.max(0, (b.depth || 0) + delta); });
-  out.splice.apply(out, [insertAt, 0].concat(sub));
-  return { bookmarks: bmNormalize(out), index: insertAt, changed: true };
+function bmDetach(roots, node) {
+  var list = node.parent ? node.parent.children : roots;
+  var at = list.indexOf(node);
+  if (at >= 0) list.splice(at, 1);
+  node.parent = null;
 }
-
 function bmRoots(bms, indices) {
   var picked = {};
   (indices || []).forEach(function (i) { if (i >= 0 && i < bms.length) picked[i] = true; });
@@ -147,46 +146,125 @@ function bmRoots(bms, indices) {
   });
 }
 function bmIndentMany(bms, indices) {
-  var out=bmList(bms), roots=bmRoots(out,indices), changed=false, inSub={};
-  roots.forEach(function(i){ for(var j=i;j<bmSubtreeEnd(out,i);j++) inSub[j]=true; });
-  if(roots.some(function(i){return i<=0||(out[i].depth||0)>(out[i-1].depth||0)+(inSub[i-1]?1:0);}))
-    return {bookmarks:out,changed:false,indices:roots};
-  roots.forEach(function(i){
-    for(var j=i;j<bmSubtreeEnd(out,i);j++){out[j].depth=(out[j].depth||0)+1;changed=true;}
+  var out = bmList(bms), rootIdx = bmRoots(out, indices);
+  if (!rootIdx.length) return { bookmarks: out, changed: false, indices: [] };
+  var tree = bmTree(out), nodes = rootIdx.map(function (i) { return tree.nodes[i]; });
+  var selected = {};
+  nodes.forEach(function (n) { selected[n.index] = true; });
+  // 連續複選的同層兄弟一起降到前一個未選兄弟之下；每組第一個必須有前兄弟。
+  var groups = [];
+  nodes.forEach(function (n) {
+    var sibs = n.parent ? n.parent.children : tree.roots;
+    var at = sibs.indexOf(n), prev = at > 0 ? sibs[at - 1] : null;
+    if (prev && selected[prev.index] && groups.length &&
+        groups[groups.length - 1].nodes.indexOf(prev) >= 0) {
+      groups[groups.length - 1].nodes.push(n);
+    } else if (prev && !selected[prev.index]) {
+      groups.push({ anchor: prev, nodes: [n] });
+    } else {
+      groups.push({ anchor: null, nodes: [n] });
+    }
   });
-  return {bookmarks:bmNormalize(out),changed:changed,indices:roots};
+  if (groups.some(function (g) { return !g.anchor; }))
+    return { bookmarks: out, changed: false, indices: rootIdx };
+  nodes.forEach(function (n) { bmDetach(tree.roots, n); });
+  groups.forEach(function (g) {
+    g.nodes.forEach(function (n) { n.parent = g.anchor; g.anchor.children.push(n); });
+    g.anchor.bm.collapsed = false;
+  });
+  var flat = bmFlatten(tree.roots);
+  return { bookmarks: flat, changed: true,
+    indices: nodes.map(function (n) { return n.pos; }) };
 }
 function bmOutdentMany(bms, indices) {
-  var out=bmList(bms), roots=bmRoots(out,indices), changed=false;
-  if(roots.some(function(i){return !(out[i].depth>0);}))return{bookmarks:out,changed:false,indices:roots};
-  roots.forEach(function(i){
-    for(var j=i;j<bmSubtreeEnd(out,i);j++){out[j].depth=Math.max(0,(out[j].depth||0)-1);changed=true;} });
-  return {bookmarks:bmNormalize(out),changed:changed,indices:roots};
+  var out = bmList(bms), rootIdx = bmRoots(out, indices);
+  if (!rootIdx.length) return { bookmarks: out, changed: false, indices: [] };
+  var tree = bmTree(out), nodes = rootIdx.map(function (i) { return tree.nodes[i]; });
+  if (nodes.some(function (n) { return !n.parent; }))
+    return { bookmarks: out, changed: false, indices: rootIdx };
+  // 先記下各自的父層，整棵抽出後插到父層之後（成為父層的下一個兄弟）；
+  // 原本留在父層下的後續兄弟不跟著走、也不被誤掛。
+  var parents = nodes.map(function (n) { return n.parent; });
+  nodes.forEach(function (n) { bmDetach(tree.roots, n); });
+  var insertedAfter = {};
+  nodes.forEach(function (n, k) {
+    var parent = parents[k];
+    var list = parent.parent ? parent.parent.children : tree.roots;
+    var key = parent.index;
+    var offset = insertedAfter[key] || 0;
+    list.splice(list.indexOf(parent) + 1 + offset, 0, n);
+    n.parent = parent.parent;
+    insertedAfter[key] = offset + 1;
+  });
+  var flat = bmFlatten(tree.roots);
+  return { bookmarks: flat, changed: true,
+    indices: nodes.map(function (n) { return n.pos; }) };
+}
+function bmMoveMany(bms, indices, target, where, desiredDepth) {
+  var out = bmList(bms), rootIdx = bmRoots(out, indices);
+  if (!rootIdx.length || target < 0 || target >= out.length)
+    return { bookmarks: out, changed: false, indices: rootIdx };
+  var tree = bmTree(out), nodes = rootIdx.map(function (i) { return tree.nodes[i]; });
+  var targetNode = tree.nodes[target];
+  // 不可拖到自己或自己子樹裡面。
+  for (var p = targetNode; p; p = p.parent)
+    if (nodes.indexOf(p) >= 0) return { bookmarks: out, changed: false, indices: rootIdx };
+  nodes.forEach(function (n) { bmDetach(tree.roots, n); });
+  if (where === 'child') {
+    nodes.forEach(function (n) { n.parent = targetNode; targetNode.children.push(n); });
+    targetNode.bm.collapsed = false;
+  } else if (desiredDepth != null && isFinite(desiredDepth)) {
+    // 左右拖曳指定層級：往左升層、往右降層，整棵子樹一起搬。
+    // 目標層級比落點淺時，插到該層祖先的前/後，未拖的兄弟留在原父層下。
+    var anchor = targetNode, anchorDepth = 0;
+    for (var q = targetNode.parent; q; q = q.parent) anchorDepth++;
+    if (desiredDepth > anchorDepth) {
+      nodes.forEach(function (n, k) {
+        n.parent = targetNode;
+        if (where === 'after') targetNode.children.push(n);
+        else targetNode.children.splice(k, 0, n);
+      });
+      targetNode.bm.collapsed = false;
+    } else {
+      while (anchorDepth > Math.max(0, desiredDepth) && anchor.parent) {
+        anchor = anchor.parent; anchorDepth--;
+      }
+      var alist = anchor.parent ? anchor.parent.children : tree.roots;
+      var aat = alist.indexOf(anchor) + (where === 'after' ? 1 : 0);
+      nodes.forEach(function (n, k) {
+        alist.splice(aat + k, 0, n); n.parent = anchor.parent;
+      });
+    }
+  } else {
+    var list = targetNode.parent ? targetNode.parent.children : tree.roots;
+    var at = list.indexOf(targetNode) + (where === 'after' ? 1 : 0);
+    nodes.forEach(function (n, k) {
+      list.splice(at + k, 0, n); n.parent = targetNode.parent;
+    });
+  }
+  var flat = bmFlatten(tree.roots);
+  return { bookmarks: flat, changed: true, index: nodes[0].pos,
+    indices: nodes.map(function (n) { return n.pos; }) };
+}
+function bmIndent(bms, i) {
+  var r = bmIndentMany(bms, [i]);
+  return { bookmarks: r.bookmarks, changed: r.changed, index: r.indices[0] };
+}
+function bmOutdent(bms, i) {
+  var r = bmOutdentMany(bms, [i]);
+  return { bookmarks: r.bookmarks, changed: r.changed, index: r.indices[0] };
+}
+/* 拖曳：把 i 的整棵子樹移到 target 的 before/after（同層）或 child（成為子層）。 */
+function bmMove(bms, i, target, where) {
+  var r = bmMoveMany(bms, [i], target, where);
+  return { bookmarks: r.bookmarks, changed: r.changed,
+    index: r.indices.length ? r.indices[0] : i };
 }
 function bmDeleteMany(bms, indices) {
   var out=bmList(bms), roots=bmRoots(out,indices), drop={};
   roots.forEach(function(i){for(var j=i;j<bmSubtreeEnd(out,i);j++)drop[j]=true;});
   var kept=out.filter(function(_,i){return !drop[i];});
   return {bookmarks:bmNormalize(kept),changed:roots.length>0,removed:Object.keys(drop).length,indices:[]};
-}
-function bmMoveMany(bms, indices, target, where) {
-  var out=bmList(bms), roots=bmRoots(out,indices);
-  if(!roots.length||target<0||target>=out.length)return{bookmarks:out,changed:false,indices:roots};
-  var drop={}, groups=[];
-  roots.forEach(function(i){var g=out.slice(i,bmSubtreeEnd(out,i));groups.push(g);
-    for(var j=i;j<bmSubtreeEnd(out,i);j++)drop[j]=true;});
-  if(drop[target])return{bookmarks:out,changed:false,indices:roots};
-  var targetBm=out[target], kept=out.filter(function(_,i){return !drop[i];}), t=kept.indexOf(targetBm);
-  var insertAt, baseDepth;
-  if(where==='child'){insertAt=bmSubtreeEnd(kept,t);baseDepth=(kept[t].depth||0)+1;kept[t].collapsed=false;}
-  else if(where==='after'){insertAt=bmSubtreeEnd(kept,t);baseDepth=kept[t].depth||0;}
-  else{insertAt=t;baseDepth=kept[t].depth||0;}
-  var moved=[]; groups.forEach(function(g){moved=moved.concat(g);});
-  var delta=baseDepth-(moved[0].depth||0);
-  moved.forEach(function(b){b.depth=Math.max(0,(b.depth||0)+delta);});
-  kept.splice.apply(kept,[insertAt,0].concat(moved));
-  var newIndices=[],pos=insertAt; groups.forEach(function(g){newIndices.push(pos);pos+=g.length;});
-  return {bookmarks:bmNormalize(kept),changed:true,index:insertAt,indices:newIndices};
 }
 function bmSetZoom(bms, zoom) {
   return bmList(bms).map(function (b) {

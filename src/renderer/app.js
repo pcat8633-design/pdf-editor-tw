@@ -37,6 +37,7 @@ let styleClipboard = null, measureScale = null; // {unitPerPt, unit}
 let selectedBookmark = -1;
 let selectedBookmarks = new Set();
 let bookmarkAnchor = -1;
+let bookmarkDrag = null; // {x, depth} 拖曳起點，左右位移決定升/降層
 let lastHighlight = null; // {rects, cls, page} 縮放後重繪高亮用
 let lastRenderedKey = null;
 let zoomPreview = null;   // Ctrl+滾輪預覽狀態（錨點/目標倍率）
@@ -761,9 +762,8 @@ async function altCreateAnn(pageIdx, kind, data) {
 async function altClickAnn(pageIdx, px, py, ctx) {
   const o = opts();
   if (pendingPlace) {
-    const ann = addAnn({ type: pendingPlace.type, dataUrl: pendingPlace.dataUrl,
-      x: px - pendingPlace.w / 2, y: py - pendingPlace.h / 2,
-      w: pendingPlace.w, h: pendingPlace.h }, pageIdx);
+    const fitP = clampPlacedInPage(pendingPlace.w, pendingPlace.h, pageDimsOf(pageIdx), px, py);
+    const ann = addAnn({ type: pendingPlace.type, dataUrl: pendingPlace.dataUrl, ...fitP }, pageIdx);
     pendingPlace = null;
     selectPlacedImage(ann);
     status('已放上第 ' + (pageIdx + 1) + ' 頁：拖曳移動，拉四角/四邊控制點調整大小（Shift+角點等比例）');
@@ -1409,20 +1409,13 @@ function drawAnn(ctx, a) {
       break;
     }
     case 'cloud': {
-      if (a.fill) { ctx.fillStyle = a.fill; poly(rectPts(), true, fillAlpha); ctx.fillStyle = a.color || '#d32f2f'; }
-      const corners = rectPts().concat([rectPts()[0]]);
-      for (let s = 0; s < 4; s++) {
-        const p0 = corners[s], p1 = corners[s + 1];
-        const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
-        const n = Math.max(2, Math.round(len / 14));
-        const nx = -(p1[1] - p0[1]) / (len || 1), ny = (p1[0] - p0[0]) / (len || 1);
-        let prev = p0;
-        for (let k = 1; k <= n; k++) {
-          const t = k / n, bump = k % 2 ? 4 : 0;
-          const cur = [p0[0] + (p1[0] - p0[0]) * t + nx * bump, p0[1] + (p1[1] - p0[1]) * t + ny * bump];
-          lineSeg(prev, cur); prev = cur;
-        }
-      }
+      // 雲朵邊框用平滑小弧（與標註雲朵共用 cloudPoints），不要直線鋸齒：
+      // 放大檢視時舊版 alternate bump 會變成巨大尖銳鋸齒（wang 截圖 ae017295）
+      const cloudPts = window.CalloutCore
+        ? window.CalloutCore.cloudPoints(a.x, a.y, a.w, a.h, 7) : rectPts();
+      if (a.fill) { ctx.fillStyle = a.fill; poly(cloudPts, true, fillAlpha); ctx.fillStyle = a.color || '#d32f2f'; }
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      poly(cloudPts, false);
       break;
     }
     case 'line': case 'arrow': {
@@ -1870,7 +1863,7 @@ function renderOutline() {
     div.dataset.bmIndex = i;
     div.tabIndex = 0;
     div.draggable = true;
-    div.title = '拖曳：上緣=移到前面、中間=成為子書籤、下緣=移到後面；Tab/Shift+Tab 改層級';
+    div.title = '拖曳：上下改順序、往左升層、往右降層（整棵子樹一起搬）；上緣=移到前面、中間=成為子書籤、下緣=移到後面；Tab/Shift+Tab 改層級';
     div.style.paddingLeft = (10 + depth * 16) + 'px';
     const toggle = document.createElement('span');
     toggle.className = 'bm-toggle';
@@ -1924,10 +1917,16 @@ function renderOutline() {
         if (el) el.focus();
       }
     });
-    // #66 拖曳改順序與層級（子樹一起搬）
+    // #66 拖曳改順序與層級（整棵子樹一起搬；左右位移升/降層）
+    const dragDepth = e => {
+      if (!bookmarkDrag || !isFinite(e.clientX) || !isFinite(bookmarkDrag.x)) return null;
+      const steps = Math.round((e.clientX - bookmarkDrag.x) / 24);
+      return steps ? Math.max(0, bookmarkDrag.depth + steps) : null;
+    };
     div.addEventListener('dragstart', e => {
       if (!selectedBookmarks.has(i)) { selectedBookmarks = new Set([i]); }
       selectedBookmark = i; bookmarkAnchor = i;
+      bookmarkDrag = { x: e.clientX, depth: bm.depth || 0 };
       e.dataTransfer.setData('text/plain', JSON.stringify([...selectedBookmarks]));
       e.dataTransfer.effectAllowed = 'move';
     });
@@ -1937,19 +1936,28 @@ function renderOutline() {
       div.classList.toggle('bm-drop-before', y < 0.3);
       div.classList.toggle('bm-drop-child', y >= 0.3 && y <= 0.7);
       div.classList.toggle('bm-drop-after', y > 0.7);
+      const dd = dragDepth(e);
+      if (dd != null) div.dataset.bmDropDepth = dd; else delete div.dataset.bmDropDepth;
     });
-    div.addEventListener('dragleave', () =>
-      div.classList.remove('bm-drop-before', 'bm-drop-child', 'bm-drop-after'));
+    div.addEventListener('dragleave', () => {
+      div.classList.remove('bm-drop-before', 'bm-drop-child', 'bm-drop-after');
+      delete div.dataset.bmDropDepth;
+    });
+    div.addEventListener('dragend', () => { bookmarkDrag = null; });
     div.addEventListener('drop', e => {
       e.preventDefault();
       let from; try { from = JSON.parse(e.dataTransfer.getData('text/plain')); } catch (_) { from = [parseInt(e.dataTransfer.getData('text/plain'),10)]; }
       if (!Array.isArray(from)) from = [from];
       const r = div.getBoundingClientRect(), y = (e.clientY - r.top) / r.height;
       const where = y < 0.3 ? 'before' : (y > 0.7 ? 'after' : 'child');
+      const desiredDepth = where === 'child' ? null : dragDepth(e);
       div.classList.remove('bm-drop-before', 'bm-drop-child', 'bm-drop-after');
+      delete div.dataset.bmDropDepth;
+      bookmarkDrag = null;
       if (!from.length || from.some(isNaN)) return;
-      applyBookmarkChange(V6Core.bmMoveMany(bms, from, i, where),
-        from.length + ' 個書籤' + (where === 'child' ? '已成為子書籤' : '順序已調整'));
+      applyBookmarkChange(V6Core.bmMoveMany(bms, from, i, where, desiredDepth),
+        from.length + ' 個書籤' + (where === 'child' ? '已成為子書籤'
+          : desiredDepth != null ? '已移到第 ' + (desiredDepth + 1) + ' 層' : '順序已調整'));
     });
     box.appendChild(div);
   });
@@ -3193,8 +3201,8 @@ function bindOverlay() {
     lastTextClick = { t: nowMs, x: vx, y: vy, count: clickCount };
     if (pendingPlace) {
       const placedType = pendingPlace.type;
-      const ann = addAnn({ type: pendingPlace.type, dataUrl: pendingPlace.dataUrl,
-        x: px - pendingPlace.w / 2, y: py - pendingPlace.h / 2, w: pendingPlace.w, h: pendingPlace.h });
+      const fitP = clampPlacedInPage(pendingPlace.w, pendingPlace.h, pageDimsOf(current), px, py);
+      const ann = addAnn({ type: pendingPlace.type, dataUrl: pendingPlace.dataUrl, ...fitP });
       pendingPlace = null;
       selectPlacedImage(ann);
       status((placedType === 'signature' ? '簽名已放上' : '圖片已放上') +
@@ -3451,23 +3459,14 @@ function bindOverlay() {
   });
 }
 async function finishSnapshot(out, label) {
+  // 快照完直接複製到剪貼簿，不跳儲存對話框（wang 2026-12-25）
   const dataUrl = out.toDataURL('image/png');
-  let copied = false, copyErr = '';
-  try { await window.api.clipboardImage(dataUrl); copied = true; }
-  catch (e) { copyErr = (e && e.message) || String(e); }
-  // 剪貼簿失敗（舊版 Tauri fetch(data:) Failed to fetch）不得讓快照整件失敗：
-  // 明說原因，仍提供存 PNG。
-  const ok = await showModal('快照完成',
-    (copied
-      ? '<p>' + label + '已複製到剪貼簿，可貼到其他程式。</p>'
-      : '<p>複製到剪貼簿失敗：' + esc(copyErr) + '</p><p class="hint">快照圖片本身已產生，可按確定存成 PNG 檔。</p>') +
-    '<p class="hint">按確定另外存成 PNG 檔，取消則' + (copied ? '只複製' : '不儲存') + '。</p>');
-  if (ok) {
-    const saved = await window.api.saveFile(dataUrlToBytes(dataUrl),
-      '快照-第' + (current + 1) + '頁.png');
-    status(saved ? '快照已儲存：' + saved
-      : copied ? '已取消儲存（剪貼簿仍有圖片）' : '已取消儲存');
-  } else status(copied ? '快照已複製到剪貼簿' : '快照未複製也未儲存');
+  try {
+    await window.api.clipboardImage(dataUrl);
+    status(label + '快照已複製到剪貼簿，可直接貼上（Ctrl+V）');
+  } catch (e) {
+    status('快照複製到剪貼簿失敗：' + ((e && e.message) || String(e)));
+  }
 }
 function compositeAnns(canvas, pageIdx, renderScale) {
   const annCanvas = document.createElement('canvas');
@@ -3481,11 +3480,20 @@ function compositeAnns(canvas, pageIdx, renderScale) {
   return canvas;
 }
 async function snapshotRect(rect) {
-  const { canvas } = await renderPageToCanvas(curPage(), scale * 2);
-  compositeAnns(canvas, current, scale * 2);
+  // 固定 2 倍解析度（與整頁快照一致），不要用目前縮放倍率：
+  // 放大檢視時舊版 scale*2 會產出巨大圖片，貼上後看起來被放大裁切
+  const renderScale = 2;
+  const { canvas } = await renderPageToCanvas(curPage(), renderScale);
+  compositeAnns(canvas, current, renderScale);
+  const ratio = renderScale / Math.max(scale, 0.01);
   const c1 = pdfToView(rect.x, rect.y + rect.h), c2 = pdfToView(rect.x + rect.w, rect.y);
-  const sx = Math.min(c1[0], c2[0]) * 2, sy = Math.min(c1[1], c2[1]) * 2;
-  const sw = Math.abs(c2[0] - c1[0]) * 2, sh = Math.abs(c2[1] - c1[1]) * 2;
+  let sx = Math.min(c1[0], c2[0]) * ratio, sy = Math.min(c1[1], c2[1]) * ratio;
+  let sw = Math.abs(c2[0] - c1[0]) * ratio, sh = Math.abs(c2[1] - c1[1]) * ratio;
+  // 夾限到頁面範圍：框選超出頁面時不要讓 drawImage 拉伸/裁掉內容
+  const cx0 = Math.max(0, sx), cy0 = Math.max(0, sy);
+  const cx1 = Math.min(canvas.width, sx + sw), cy1 = Math.min(canvas.height, sy + sh);
+  if (cx1 - cx0 < 1 || cy1 - cy0 < 1) { status('快照範圍不在頁面內'); return; }
+  sx = cx0; sy = cy0; sw = cx1 - cx0; sh = cy1 - cy0;
   const out = document.createElement('canvas');
   out.width = Math.max(1, Math.round(sw)); out.height = Math.max(1, Math.round(sh));
   out.getContext('2d').drawImage(canvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
@@ -4890,6 +4898,61 @@ async function createFromImages() {
   fitWidth();
   status('已從 ' + files.length + ' 張圖片建立 PDF，可用 OCR 辨識文字');
 }
+/* ---------- 頁面尺寸選擇（新建空白檔 / 新增空白頁共用） ---------- */
+async function askPageSize(title, opts) {
+  opts = opts || {};
+  const sizes = (window.V8Core && window.V8Core.PAGE_SIZES) ||
+    [{ kind: 'a4', label: 'A4（210×297mm）', w: 595, h: 842 }];
+  const def = opts.defaultKind || (store.prefs && store.prefs.newPageSize) || 'a4';
+  const options = sizes.map(z =>
+    '<option value="' + z.kind + '"' + (z.kind === def ? ' selected' : '') + '>' + z.label + '</option>').join('') +
+    (opts.allowSame ? '<option value="same"' + (def === 'same' ? ' selected' : '') + '>與目前頁相同</option>' : '') +
+    '<option value="custom">自訂尺寸…</option>';
+  const ok = await showModal(title,
+    '<div class="row"><label>紙張尺寸</label><select id="ps-kind">' + options + '</select></div>' +
+    '<div class="row"><label>方向</label><select id="ps-orient">' +
+    '<option value="portrait">直向</option><option value="landscape">橫向</option></select></div>' +
+    '<div class="row"><label>自訂寬（mm）</label><input id="ps-w" type="number" value="210" min="10" max="2000" step="1"></div>' +
+    '<div class="row"><label>自訂高（mm）</label><input id="ps-h" type="number" value="297" min="10" max="2000" step="1"></div>' +
+    (opts.askCount
+      ? '<div class="row"><label>頁數</label><input id="ps-count" type="number" value="1" min="1" max="500" step="1"></div>' : '') +
+    '<p class="hint">自訂寬高只在選「自訂尺寸」時使用（10–2000mm）。</p>');
+  if (!ok) return null;
+  const kind = $('#ps-kind').value;
+  let w, h, label;
+  if (kind === 'custom') {
+    const mmW = Math.max(10, Math.min(2000, parseFloat($('#ps-w').value) || 210));
+    const mmH = Math.max(10, Math.min(2000, parseFloat($('#ps-h').value) || 297));
+    w = Math.round(mmW * 72 / 25.4); h = Math.round(mmH * 72 / 25.4);
+    label = '自訂 ' + mmW + '×' + mmH + 'mm';
+  } else if (kind === 'same' && pages.length) {
+    const vs = pageViewSize(pages[Math.max(0, Math.min(pages.length - 1,
+      opts.at != null ? opts.at : current))]);
+    w = vs.baseW; h = vs.baseH; label = '與目前頁相同';
+  } else {
+    const z = sizes.find(x => x.kind === kind) || sizes[1] || sizes[0];
+    w = z.w; h = z.h; label = z.label;
+  }
+  if ($('#ps-orient').value === 'landscape' && kind !== 'same' && w < h) { const t = w; w = h; h = t; }
+  if ($('#ps-orient').value === 'portrait' && kind !== 'same' && kind !== 'custom' && w > h) { const t = w; w = h; h = t; }
+  const count = opts.askCount
+    ? Math.max(1, Math.min(500, parseInt($('#ps-count').value, 10) || 1)) : 1;
+  return { w, h, label, count };
+}
+async function createBlankDocument() {
+  const sz = await askPageSize('建立空白檔', { askCount: true });
+  if (!sz) return;
+  const newPages = Array.from({ length: sz.count }, () =>
+    ({ id: uid++, src: -1, srcIndex: -1, blank: true, w: sz.w, h: sz.h, rot: 0, anns: [] }));
+  saveDocState();
+  docs.push({ name: '空白文件.pdf', sources: [], pages: newPages, current: 0,
+    formValues: {}, metadata: { title: '空白文件', author: '' }, extras: freshExtras(),
+    undoStack: [], redoStack: [], scale: 1.2 });
+  activeDoc = -1;
+  await switchDoc(docs.length - 1);
+  fitWidth();
+  status('已建立空白檔（' + sz.label + '，共 ' + sz.count + ' 頁），可直接加文字/標註，存檔時另存新檔');
+}
 async function createFromText() {
   const ok = await showModal('從文字建立 PDF',
     '<p class="hint">貼上文字，或按取消後用「合併多檔建立」選 .txt 檔。</p>' +
@@ -4997,6 +5060,29 @@ async function calloutStylesFlow() {
   });
   await p;
 }
+function pageDimsOf(pi) {
+  const page = pages[pi];
+  if (!page) return curDims || { w: 595, h: 842 };
+  return (page.blank || page.imageDataUrl ? { w: page.w, h: page.h }
+    : (sources[page.src] && sources[page.src].dims[page.srcIndex])) ||
+    curDims || { w: 595, h: 842 };
+}
+/* 圖片完整落在頁面內：寬高都限 80% 頁面、等比例縮小，位置夾限不超出頁邊。
+   整頁快照貼上時舊版只限寬 320、高不設限且中心貼上，上下超出頁面被裁切。 */
+function fitImageInPage(nw, nh, dims, cx, cy) {
+  nw = nw || 320; nh = nh || 240;
+  const scaleF = Math.min(320 / nw, (dims.w * 0.8) / nw, (dims.h * 0.8) / nh, 1);
+  const w = Math.max(1, nw * scaleF), h = Math.max(1, nh * scaleF);
+  const x = Math.max(0, Math.min(Math.max(0, dims.w - w), cx - w / 2));
+  const y = Math.max(0, Math.min(Math.max(0, dims.h - h), cy - h / 2));
+  return { x, y, w, h };
+}
+function clampPlacedInPage(w, h, dims, cx, cy) {
+  const scaleF = Math.min(1, dims.w / w, dims.h / h);
+  const ww = w * scaleF, hh = h * scaleF;
+  return { x: Math.max(0, Math.min(Math.max(0, dims.w - ww), cx - ww / 2)),
+    y: Math.max(0, Math.min(Math.max(0, dims.h - hh), cy - hh / 2)), w: ww, h: hh };
+}
 async function pasteClipboardAt(pageIdx, px, py) {
   if (!pages.length) { status('請先開啟 PDF'); return null; }
   const clip = await window.api.clipboardRead().catch(() => null);
@@ -5023,9 +5109,8 @@ async function pasteClipboardAt(pageIdx, px, py) {
     const ann = await new Promise(resolve => {
       const el = new Image();
       el.onload = () => {
-        const w = Math.min(320, dims.w * 0.8, el.naturalWidth || 320);
-        const h = w * (el.naturalHeight || 240) / (el.naturalWidth || 320);
-        resolve(addAnn({ type: 'image', dataUrl: clip.imageDataUrl, x: cx - w / 2, y: cy - h / 2, w, h }, pi));
+        const fit = fitImageInPage(el.naturalWidth, el.naturalHeight, dims, cx, cy);
+        resolve(addAnn({ type: 'image', dataUrl: clip.imageDataUrl, ...fit }, pi));
       };
       el.onerror = () => resolve(null);
       el.src = clip.imageDataUrl;
@@ -5086,6 +5171,7 @@ const actions = {
     metadata.keywords = $('#prop-kw').value;
     status('文件屬性已更新，另存新檔時生效');
   },
+  createBlank: createBlankDocument,
   createImages: createFromImages,
   imagesToPdf: createFromImages,
   createText: createFromText,
@@ -5735,12 +5821,47 @@ Object.assign(actions, {
     pageOp(() => idx.forEach(i => { pages[i].rot = ((pages[i].rot || 0) + 90) % 360; }),
       '已旋轉 ' + idx.length + ' 頁');
   },
-  blank: () => pageOp(() => {
-    const vs = pageViewSize(curPage());
-    const sz = window.V8Core.blankPageSize(store.prefs.newPageSize, vs.baseW, vs.baseH);
-    pages.splice(current + 1, 0, { id: uid++, src: -1, srcIndex: -1, blank: true, w: sz.w, h: sz.h, rot: 0, anns: [] });
-    current += 1;
-  }, '已插入空白頁'),
+  /* 新增空白頁：at=插在此頁之後（縮圖右鍵傳該頁，省略=目前頁）；
+     kind 省略用偏好尺寸，'custom' 跳尺寸對話框，其餘為 PAGE_SIZES kind/'same' */
+  blank: async (at, kind) => {
+    if (!needDoc()) return;
+    const after = at == null ? current : Math.max(0, Math.min(pages.length - 1, at));
+    let sz;
+    if (kind === 'custom') {
+      sz = await askPageSize('新增空白頁', { allowSame: true, at: after, defaultKind: 'custom' });
+      if (!sz) return;
+    } else {
+      const vs = pageViewSize(pages[after]);
+      sz = window.V8Core.blankPageSize(kind || store.prefs.newPageSize, vs.baseW, vs.baseH);
+    }
+    pageOp(() => {
+      pages.splice(after + 1, 0, { id: uid++, src: -1, srcIndex: -1, blank: true, w: sz.w, h: sz.h, rot: 0, anns: [] });
+      current = after + 1;
+    }, '已在第 ' + (after + 1) + ' 頁後插入空白頁');
+  },
+  insertImageAt: async (at) => {
+    if (!needDoc()) return;
+    const after = at == null ? current : Math.max(0, Math.min(pages.length - 1, at));
+    const files = await window.api.openFiles({ title: '選擇圖片（可多選，每張一頁）', multi: true,
+      filters: [{ name: '圖片', extensions: ['png', 'jpg', 'jpeg'] }] });
+    if (!files || !files.length) return;
+    const newPages = await imagesToPages(files);
+    pushHistory();
+    pages.splice(after + 1, 0, ...newPages);
+    current = after + 1;
+    refreshAll(); buildAnnotList(); updateProps();
+    status('已在第 ' + (after + 1) + ' 頁後插入 ' + newPages.length + ' 張圖片頁面');
+  },
+  insertPdfAt: async (at) => {
+    if (!needDoc()) return;
+    const after = at == null ? current : Math.max(0, Math.min(pages.length - 1, at));
+    const files = await window.api.openPdf(true);
+    if (!files || !files.length) return;
+    await mergeDocuments(files, after + 1);
+    current = Math.min(pages.length - 1, after + 1);
+    refreshAll();
+    status('已在第 ' + (after + 1) + ' 頁後插入 PDF，目前共 ' + pages.length + ' 頁');
+  },
   delpage: () => {
     if (pages.length <= 1) { status('只剩一頁，不能再刪'); return; }
     pageOp(() => pages.splice(current, 1), '已刪除本頁');
@@ -6695,7 +6816,7 @@ Object.assign(actions, {
     status('偏好設定已儲存');
   },
   about: async () => {
-    await showModal('關於繁中 PDF 編輯器 v12.10.3',
+    await showModal('關於繁中 PDF 編輯器 v12.10.4',
       '<p>原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +
       'OCR 使用開源 Tesseract（繁中+英文），準確率可能低於商業引擎。AI 助理依需求不做。</p>');

@@ -100,15 +100,37 @@ app.whenReady().then(async () => {
   mouse2('mouseMove', 0.5, 0.2); await sleep(200);
   mouse2('mouseUp', 0.5, 0.2); await sleep(1200);
   ok(!!clipImage && clipImage.startsWith('data:image/png'), '快照 PNG 進剪貼簿');
-  await js(`document.getElementById('modal-cancel').click()`);
-  await sleep(300);
+  // 固定 2 倍解析度：框選 0.4*595 x 0.12*842 pt -> 約 476x202 px，不隨縮放放大裁切
+  const pngBuf = Buffer.from(clipImage.split(',')[1], 'base64');
+  const pngW = pngBuf.readUInt32BE(16), pngH = pngBuf.readUInt32BE(20);
+  ok(Math.abs(pngW - 476) <= 6 && Math.abs(pngH - 202) <= 6,
+    '快照尺寸固定2倍 ' + pngW + 'x' + pngH);
+  // 雲朵邊框平滑小弧而非鋸齒：相鄰取樣點步距小、無尖銳 alternate bump
+  const cloudStep = await js(`(()=>{const pts=window.CalloutCore.cloudPoints(0,0,200,100,7);
+    let m=0; for(let i=1;i<pts.length;i++) m=Math.max(m,Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]));
+    return {n:pts.length,maxStep:m}})()`);
+  ok(cloudStep.n > 60 && cloudStep.maxStep < 5, '雲朵平滑弧取樣 ' + JSON.stringify(cloudStep));
+  ok(await js(`document.getElementById('modal-back').hidden`),
+    '框選快照完不跳儲存對話框');
   // 整頁快照：選單項目 -> 剪貼簿收到整頁 PNG（尺寸為頁面 2 倍）
   clipImage = null;
   await js(`document.querySelector('.split-item[data-act="snapshotPage"]').click()`);
   await sleep(1500);
   ok(!!clipImage && clipImage.startsWith('data:image/png'), '整頁快照 PNG 進剪貼簿');
-  await js(`document.getElementById('modal-cancel').click()`);
-  await sleep(300);
+  ok(await js(`document.getElementById('modal-back').hidden`),
+    '整頁快照完不跳儲存對話框');
+  // 整頁快照貼回頁面：完整落在頁面內不裁切
+  clipRead = { hasImage: true, imageDataUrl: clipImage, text: '' };
+  await js(`window.AppBridge.actions.pasteClipboard()`);
+  await sleep(800);
+  const pasted = await js(`(() => {
+    const pg = window.AppBridge.pages[window.AppBridge.current];
+    const a = pg.anns.filter(x => x.type === 'image').pop();
+    return a ? { x: a.x, y: a.y, w: a.w, h: a.h } : null; })()`);
+  ok(pasted && pasted.x >= 0 && pasted.y >= 0 &&
+     pasted.x + pasted.w <= 596 && pasted.y + pasted.h <= 843 &&
+     Math.abs(pasted.w / pasted.h - 595 / 842) < 0.02,
+    '整頁快照貼上完整不裁切 ' + JSON.stringify(pasted));
   ok(errors.length === 0, 'console error 0' + (errors[0] ? ' ' + errors[0] : ''));
   console.log(`ui-snapshot-test: ${pass} pass, ${fail} fail`);
   app.exit(fail ? 1 : 0);

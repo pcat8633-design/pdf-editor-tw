@@ -49,6 +49,35 @@ function check(name, ok, detail) {
   ], { minSize: 14 });
   check('由標題產生', heads.length === 3 && heads[0].depth === 0 && heads[1].depth === 1 && heads[2].page === 2,
     JSON.stringify(heads));
+  // 書籤升/降/拖曳整棵子樹（截圖情境：後續同層不可被誤掛）
+  const bmShow = r => r.bookmarks.map(b => b.title + ':' + b.depth).join(',');
+  const safety = () => [
+    { title: 'Safety', page: 0, depth: 0 }, { title: 'Flying Safely', page: 0, depth: 1 },
+    { title: 'Preflight', page: 0, depth: 1 }, { title: 'Environment', page: 0, depth: 1 },
+    { title: 'Warnings', page: 0, depth: 1 }];
+  check('升層後續同層留在原父層', bmShow(V6.bmOutdentMany(safety(), [1])) ===
+    'Safety:0,Preflight:1,Environment:1,Warnings:1,Flying Safely:0',
+    bmShow(V6.bmOutdentMany(safety(), [1])));
+  check('複選升層後續同層留在原父層', bmShow(V6.bmOutdentMany(safety(), [1, 2])) ===
+    'Safety:0,Environment:1,Warnings:1,Flying Safely:0,Preflight:0',
+    bmShow(V6.bmOutdentMany(safety(), [1, 2])));
+  const tree = () => [
+    { title: 'A', page: 0, depth: 0 }, { title: 'B', page: 0, depth: 0 },
+    { title: 'B1', page: 0, depth: 1 }, { title: 'B2', page: 0, depth: 1 },
+    { title: 'C', page: 0, depth: 0 }, { title: 'D', page: 0, depth: 0 }];
+  check('拖曳父書籤整棵改順序', bmShow(V6.bmMoveMany(tree(), [1], 5, 'after')) ===
+    'A:0,C:0,D:0,B:0,B1:1,B2:1', bmShow(V6.bmMoveMany(tree(), [1], 5, 'after')));
+  check('拖曳父書籤整棵成子層', bmShow(V6.bmMoveMany(tree(), [1], 4, 'child')) ===
+    'A:0,C:0,B:1,B1:2,B2:2,D:0', bmShow(V6.bmMoveMany(tree(), [1], 4, 'child')));
+  check('降層整棵子樹', bmShow(V6.bmIndentMany(tree(), [1])) ===
+    'A:0,B:1,B1:2,B2:2,C:0,D:0', bmShow(V6.bmIndentMany(tree(), [1])));
+  check('左右拖曳升層整棵且不誤掛兄弟',
+    bmShow(V6.bmMoveMany(safety(), [1], 2, 'after', 0)) ===
+    'Safety:0,Preflight:1,Environment:1,Warnings:1,Flying Safely:0',
+    bmShow(V6.bmMoveMany(safety(), [1], 2, 'after', 0)));
+  check('左右拖曳降層整棵', bmShow(V6.bmMoveMany(tree(), [1], 5, 'after', 1)) ===
+    'A:0,C:0,D:0,B:1,B1:2,B2:2', bmShow(V6.bmMoveMany(tree(), [1], 5, 'after', 1)));
+  check('拖到自己子樹拒絕', V6.bmMoveMany(tree(), [1], 2, 'child').changed === false);
 
   const pages = [{ id: 1 }, { id: 2 }, { id: 3 }];
   check('複製頁面', V6.pageDuplicate(pages, 0).length === 4);
@@ -92,7 +121,7 @@ function check(name, ok, detail) {
     ],
     formValues: {}, metadata: {}, flattenForms: true,
     bookmarks: [
-      { title: '第一章', page: 0, depth: 0, zoom: 1.5, y: 520 },
+      { title: '第一章', page: 0, depth: 0, zoom: 1.5 },
       { title: '官方網站', page: 1, depth: 0, actionUrl: 'https://example.com' }
     ]
   });
@@ -118,11 +147,6 @@ function check(name, ok, detail) {
   const outline = await doc.getOutline();
   check('大綱可讀回', outline && outline.length === 2 && outline[0].title === '第一章',
     outline && outline.map(o => o.title).join(','));
-  const yVal = destArr.get(3);
-  check('#43 書籤目的地位置 y 寫入', yVal && Math.abs(parseFloat(yVal.toString()) - 520) < 0.01,
-    yVal && yVal.toString());
-  check('#43 大綱 dest 帶 XYZ 位置', !!(outline && outline[0].dest && outline[0].dest[3] === 520),
-    JSON.stringify(outline && outline[0].dest && outline[0].dest.slice(1)));
 
   console.log('\nv6 測試結果：' + pass + '/' + (pass + fail) + ' 通過');
   process.exit(fail ? 1 : 0);

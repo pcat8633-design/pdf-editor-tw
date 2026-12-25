@@ -93,6 +93,59 @@ app.whenReady().then(async () => {
   await sleep(200);
   bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title)`);
   check('複選一起刪除', bms.join(',')==='A', bms.join(','));
+  // 截圖情境：降層父書籤時，子層與孫層整棵子樹一起降；升層亦然且不誤傷後續同層。
+  await js(`window.AppBridge.extras.bookmarks=[
+    {title:'Safety',page:0,depth:0},{title:'Flying Safely',page:0,depth:0},
+    {title:'Preflight',page:0,depth:1},{title:'Checklist',page:0,depth:2},
+    {title:'Environment',page:0,depth:0},{title:'Warnings',page:0,depth:0}];
+    window.AppBridge.renderOutline();document.querySelector('[data-bm-index="1"]').click();`);
+  await sleep(200);
+  await js(`document.querySelector('[data-bm="indent"]').click()`);
+  await sleep(200);
+  bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title+':'+b.depth)`);
+  check('降層整棵子樹跟著降', bms.join(',')==='Safety:0,Flying Safely:1,Preflight:2,Checklist:3,Environment:0,Warnings:0', bms.join(','));
+  await js(`document.querySelector('[data-bm="outdent"]').click()`);
+  await sleep(200);
+  bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title+':'+b.depth)`);
+  check('升層整棵子樹跟著升且不誤傷同層', bms.join(',')==='Safety:0,Flying Safely:0,Preflight:1,Checklist:2,Environment:0,Warnings:0', bms.join(','));
+  // 截圖情境：Safety 下四個同層，Flying 升層後其餘三個留在 Safety 下
+  await js(`window.AppBridge.extras.bookmarks=[
+    {title:'Safety',page:0,depth:0},{title:'Flying Safely',page:0,depth:1},
+    {title:'Preflight',page:0,depth:1},{title:'Environment',page:0,depth:1},
+    {title:'Warnings',page:0,depth:1}];
+    window.AppBridge.renderOutline();document.querySelector('[data-bm-index="1"]').click();`);
+  await sleep(200);
+  await js(`document.querySelector('[data-bm="outdent"]').click()`);
+  await sleep(200);
+  bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title+':'+b.depth)`);
+  check('截圖升層不誤掛後續同層', bms.join(',')==='Safety:0,Preflight:1,Environment:1,Warnings:1,Flying Safely:0', bms.join(','));
+  await js(`document.querySelector('[data-side="outline"]').click()`); await sleep(300);
+  // 拖曳父書籤 B 到 D 後面：B1/B2 整棵跟著；再往左拖 Flying 升層
+  await js(`window.AppBridge.extras.bookmarks=[
+    {title:'A',page:0,depth:0},{title:'B',page:0,depth:0},{title:'B1',page:0,depth:1},
+    {title:'B2',page:0,depth:1},{title:'C',page:0,depth:0},{title:'D',page:0,depth:0}];
+    window.AppBridge.renderOutline();`);
+  await sleep(200);
+  await js(`(()=>{const from=document.querySelector('[data-bm-index="1"]');const to=document.querySelector('[data-bm-index="5"]');
+    const dt=new DataTransfer();const fr=from.getBoundingClientRect(),r=to.getBoundingClientRect();
+    from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt,clientX:fr.left+60,clientY:fr.top+5}));
+    to.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:dt,clientX:fr.left+60,clientY:r.bottom-2}));})()`);
+  await sleep(200);
+  bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title+':'+b.depth)`);
+  check('拖曳父書籤整棵改順序', bms.join(',')==='A:0,C:0,D:0,B:0,B1:1,B2:1', bms.join(','));
+  await js(`window.AppBridge.extras.bookmarks=[
+    {title:'Safety',page:0,depth:0},{title:'Flying Safely',page:0,depth:1},
+    {title:'Preflight',page:0,depth:1},{title:'Environment',page:0,depth:1},
+    {title:'Warnings',page:0,depth:1}];
+    window.AppBridge.renderOutline();`);
+  await sleep(200);
+  await js(`(()=>{const from=document.querySelector('[data-bm-index="1"]');const to=document.querySelector('[data-bm-index="2"]');
+    const dt=new DataTransfer();const fr=from.getBoundingClientRect(),r=to.getBoundingClientRect();
+    from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt,clientX:fr.left+80,clientY:fr.top+5}));
+    to.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:dt,clientX:fr.left+80-48,clientY:r.bottom-2}));})()`);
+  await sleep(200);
+  bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title+':'+b.depth)`);
+  check('往左拖曳升層不誤掛兄弟', bms.join(',')==='Safety:0,Preflight:1,Environment:1,Warnings:1,Flying Safely:0', bms.join(','));
   check('console error 0', errs.length === 0, errs[0] || '');
   const ok = results.every(Boolean);
   console.log('ui-bookmark: ' + (ok ? 'PASS' : 'FAIL') + ' ' + results.filter(Boolean).length + '/' + results.length);

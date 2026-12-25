@@ -157,7 +157,7 @@ app.whenReady().then(async () => {
     const prefLayout = await ev(`(() => {
       const modal = document.querySelector('#modal').getBoundingClientRect();
       const main = document.querySelector('.v8-prefs-main');
-      const model = document.querySelector('#pref-llmLlamaModel');
+      const model = document.querySelector('#pref-llmOllamaModel');
       model.value = 'gemma-4-E2B-it-Q3_K_M.gguf';
       const label = model.closest('.row').querySelector('label').getBoundingClientRect();
       const input = model.getBoundingClientRect();
@@ -194,6 +194,44 @@ app.whenReady().then(async () => {
       prefSmall.modalW <= prefSmall.vw && prefSmall.modalH <= prefSmall.vh &&
       prefSmall.mainScrollable && prefSmall.catsScrollable,
       JSON.stringify(prefSmall));
+    /* AI 分組整理：引擎欄位依選擇顯示、其餘分組、窄視窗右側不裁切 */
+    win.setSize(900, 700); await sleep(400);
+    await clickSel('[data-cat="ai"]');
+    const aiGroups = await ev(`(() => {
+      const page = document.querySelector('[data-page="ai"]');
+      const legends = [...page.querySelectorAll('.pref-group legend')].map(e => e.textContent);
+      const vis = id => { const r = document.querySelector(id).closest('.row');
+        return getComputedStyle(r).display !== 'none'; };
+      const modal = document.querySelector('#modal').getBoundingClientRect();
+      const main = document.querySelector('.v8-prefs-main');
+      return { legends, engine: document.querySelector('#pref-llmEngine').value,
+        llama: vis('#pref-llmLlamaModel'), ollama: vis('#pref-llmOllamaModel'),
+        api: vis('#pref-llmApiKey'), modalRight: modal.right, vw: window.innerWidth,
+        mainScrollW: main.scrollWidth, mainClientW: main.clientWidth,
+        mmSlot: !!document.querySelector('#mm-prefs-slot #mm-open-btn') };
+    })()`);
+    check('偏好 AI 分組（引擎/回答/搜尋/本機模型）',
+      JSON.stringify(aiGroups.legends) ===
+        JSON.stringify(['引擎', '回答設定', '上網搜尋（AI 查證用）', '本機模型']) &&
+      aiGroups.mmSlot, JSON.stringify(aiGroups));
+    check('偏好 AI 只顯示目前引擎欄位且右側不裁切',
+      (aiGroups.engine === 'llama' ? aiGroups.llama && !aiGroups.ollama && !aiGroups.api
+        : aiGroups.engine === 'ollama' ? aiGroups.ollama && !aiGroups.llama && !aiGroups.api
+        : aiGroups.api && !aiGroups.llama && !aiGroups.ollama) &&
+      aiGroups.modalRight <= aiGroups.vw + 1 &&
+      aiGroups.mainScrollW <= aiGroups.mainClientW + 1,
+      JSON.stringify(aiGroups));
+    await ev(`(() => { const s = document.querySelector('#pref-llmEngine');
+      s.value = 'api'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(300);
+    check('偏好 AI 切換引擎即時換欄位', await ev(`(() => {
+      const vis = id => getComputedStyle(
+        document.querySelector(id).closest('.row')).display !== 'none';
+      return vis('#pref-llmApiKey') && !vis('#pref-llmLlamaModel') &&
+        !vis('#pref-llmOllamaModel'); })()`));
+    await ev(`(() => { const s = document.querySelector('#pref-llmEngine');
+      s.value = 'llama'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await sleep(300);
     win.setSize(1500, 950); await sleep(500);
     await clickSel('[data-cat="general"]');
     await clickSel('#pref-author');

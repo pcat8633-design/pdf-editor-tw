@@ -8,8 +8,10 @@
   /* ================= 偏好設定 =================
      分類照手冊附錄偏好設定章節的分類方式（自己的措辭）；
      每類只放真的會生效的設定，沒有對應功能的類別標 note 誠實說明。 */
-  function S(key, label, type, def, options) {
-    return { key: key, label: label, type: type, def: def, options: options || null };
+  function S(key, label, type, def, options, meta) {
+    var o = { key: key, label: label, type: type, def: def, options: options || null };
+    if (meta) { o.group = meta.group || null; o.engine = meta.engine || null; }
+    return o;
   }
   var PREF_CATEGORIES = [
     { id: 'general', name: '一般', settings: [
@@ -131,7 +133,7 @@
       S('bookmarkZoom', '新增書籤目的地縮放', 'select', 'fit', [['fit', '符合頁面'], ['keep', '保持目前'], ['100', '100%']])
     ] },
     { id: 'pages', name: '頁面', settings: [
-      S('newPageSize', '新增空白頁尺寸', 'select', 'a4', [['a4', 'A4'], ['letter', 'Letter'], ['same', '與目前頁相同']])
+      S('newPageSize', '新增空白頁尺寸', 'select', 'a4', [['a4', 'A4（210×297mm）'], ['a3', 'A3（297×420mm）'], ['a5', 'A5（148×210mm）'], ['letter', 'Letter（216×279mm）'], ['legal', 'Legal（216×356mm）'], ['same', '與目前頁相同']])
     ] },
     { id: 'attachments', name: '附件', settings: [
       S('attachWarnSize', '附件大小警告（MB）', 'number', 20)
@@ -156,19 +158,19 @@
     { id: 'cloud', name: '雲端儲存', settings: [],
       note: '離線定位：不連 Drive/OneDrive/SharePoint 等外部帳號（已同意不做）。' },
     { id: 'ai', name: 'AI / LLM', settings: [
-      S('llmEngine', 'LLM 引擎', 'select', 'ollama', [['llama', '內建 llama.cpp（離線、內容不出本機）'], ['ollama', '本機 Ollama（離線、內容不出本機）'], ['api', 'OpenAI 相容 API（內容送往該服務）']]),
-      S('llmApiBaseUrl', 'API base URL', 'text', 'https://api.openai.com/v1'),
-      S('llmApiKey', 'API 金鑰（只存本機設定檔）', 'password', ''),
-      S('llmApiModel', 'API 模型名', 'text', ''),
-      S('llmOllamaUrl', 'Ollama 端點網址', 'text', 'http://localhost:11434'),
-      S('llmOllamaModel', 'Ollama 模型名（先 ollama pull 下載）', 'text', ''),
-      S('llmLlamaUrl', 'llama.cpp 端點網址（啟動後自動填）', 'text', 'http://localhost:8080/v1'),
-      S('llmLlamaModel', 'llama.cpp 模型名（啟動後自動填）', 'text', ''),
-      S('llmTargetLang', '總結/翻譯目標語言', 'select', 'zh-TW', [['zh-TW', '繁體中文（台灣用語）'], ['zh-CN', '簡體中文'], ['en', '英文'], ['ja', '日文'], ['ko', '韓文'], ['vi', '越南文'], ['th', '泰文'], ['id', '印尼文'], ['fr', '法文'], ['de', '德文'], ['es', '西班牙文']]),
-      S('llmChunkChars', '長文件每段字數上限', 'number', 6000),
-      S('llmStream', '串流輸出（邊產生邊顯示）', 'checkbox', true),
-      S('searchApiUrl', '上網搜尋 API URL（空白=免金鑰公開搜尋，可含 {q}）', 'text', ''),
-      S('searchApiKey', '搜尋 API 金鑰（只存本機）', 'password', '')
+      S('llmEngine', 'LLM 引擎', 'select', 'ollama', [['llama', '內建 llama.cpp（離線、內容不出本機）'], ['ollama', '本機 Ollama（離線、內容不出本機）'], ['api', 'OpenAI 相容 API（內容送往該服務）']], { group: '引擎' }),
+      S('llmLlamaModel', '目前模型（啟動後自動填）', 'text', '', null, { group: '引擎', engine: 'llama' }),
+      S('llmLlamaUrl', 'llama.cpp 端點網址（啟動後自動填）', 'text', 'http://localhost:8080/v1', null, { group: '引擎', engine: 'llama' }),
+      S('llmOllamaModel', 'Ollama 模型名（先 ollama pull 下載）', 'text', '', null, { group: '引擎', engine: 'ollama' }),
+      S('llmOllamaUrl', 'Ollama 端點網址', 'text', 'http://localhost:11434', null, { group: '引擎', engine: 'ollama' }),
+      S('llmApiBaseUrl', 'API base URL', 'text', 'https://api.openai.com/v1', null, { group: '引擎', engine: 'api' }),
+      S('llmApiModel', 'API 模型名', 'text', '', null, { group: '引擎', engine: 'api' }),
+      S('llmApiKey', 'API 金鑰（只存本機設定檔）', 'password', '', null, { group: '引擎', engine: 'api' }),
+      S('llmTargetLang', '總結/翻譯目標語言', 'select', 'zh-TW', [['zh-TW', '繁體中文（台灣用語）'], ['zh-CN', '簡體中文'], ['en', '英文'], ['ja', '日文'], ['ko', '韓文'], ['vi', '越南文'], ['th', '泰文'], ['id', '印尼文'], ['fr', '法文'], ['de', '德文'], ['es', '西班牙文']], { group: '回答設定' }),
+      S('llmChunkChars', '長文件每段字數上限', 'number', 6000, null, { group: '回答設定' }),
+      S('llmStream', '串流輸出（邊產生邊顯示）', 'checkbox', true, null, { group: '回答設定' }),
+      S('searchApiUrl', '搜尋 API URL（空白=免金鑰公開搜尋，可含 {q}）', 'text', '', null, { group: '上網搜尋（AI 查證用）' }),
+      S('searchApiKey', '搜尋 API 金鑰（只存本機）', 'password', '', null, { group: '上網搜尋（AI 查證用）' })
     ], note: '隱私：選 API 引擎時，文件內容會送到你填的服務；選內建 llama.cpp 或本機 Ollama 則內容不出本機。API 金鑰只存本機設定檔，匯出設定 JSON 時會自動排除金鑰。' },
     { id: 'advanced', name: '進階', settings: [
       S('enginePreferRust', '優先使用 Rust 核心（失敗自動 fallback JS）', 'checkbox', true),
@@ -726,10 +728,20 @@
     var dec = Math.max(0, Math.min(4, decimals == null ? 1 : decimals));
     return v.toFixed(dec);
   }
+  /* 常用紙張尺寸（pt；mm×72/25.4 四捨五入）。新建空白檔、縮圖右鍵新增空白頁、
+     偏好設定共用同一份，避免各處尺寸不一致。 */
+  var PAGE_SIZES = [
+    { kind: 'a3', label: 'A3（297×420mm）', w: 842, h: 1191 },
+    { kind: 'a4', label: 'A4（210×297mm）', w: 595, h: 842 },
+    { kind: 'a5', label: 'A5（148×210mm）', w: 420, h: 595 },
+    { kind: 'letter', label: 'Letter（216×279mm）', w: 612, h: 792 },
+    { kind: 'legal', label: 'Legal（216×356mm）', w: 612, h: 1008 }
+  ];
   function blankPageSize(kind, curW, curH) {
-    if (kind === 'letter') return { w: 612, h: 792 };
     if (kind === 'same' && curW && curH) return { w: curW, h: curH };
-    return { w: 595, h: 842 }; // A4
+    for (var i = 0; i < PAGE_SIZES.length; i++)
+      if (PAGE_SIZES[i].kind === kind) return { w: PAGE_SIZES[i].w, h: PAGE_SIZES[i].h };
+    return { w: 595, h: 842 }; // 預設 A4
   }
   function bookmarkZoomValue(kind, currentScale) {
     if (kind === '100') return 1;
@@ -756,7 +768,7 @@
     hexToRgbArr: hexToRgbArr, rgbArrToHex: rgbArrToHex,
     evalArithmetic: evalArithmetic, evalDocScript: evalDocScript,
     formatStampDate: formatStampDate, measureConvert: measureConvert,
-    blankPageSize: blankPageSize, bookmarkZoomValue: bookmarkZoomValue, clampNum: clampNum,
+    blankPageSize: blankPageSize, PAGE_SIZES: PAGE_SIZES, bookmarkZoomValue: bookmarkZoomValue, clampNum: clampNum,
     PASSWORD_POLICIES: PASSWORD_POLICIES, validatePasswordPolicy: validatePasswordPolicy
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

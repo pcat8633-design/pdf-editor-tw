@@ -58,17 +58,44 @@ const UNWIRED_PREFS = new Set([]);
 function prefInputHtml(s, val) {
   if (UNWIRED_PREFS.has(s.key)) s = Object.assign({}, s, { label: s.label + '（尚未接線，改了暫無效果）' });
   const id = 'pref-' + s.key;
+  const eng = s.engine ? ' data-engine="' + esc(s.engine) + '"' : '';
   if (s.type === 'checkbox')
-    return '<div class="row"><label>' + esc(s.label) + '</label>' +
+    return '<div class="row"' + eng + '><label>' + esc(s.label) + '</label>' +
       '<input id="' + id + '" type="checkbox"' + (val ? ' checked' : '') + '></div>';
   if (s.type === 'select')
-    return '<div class="row"><label>' + esc(s.label) + '</label><select id="' + id + '">' +
+    return '<div class="row"' + eng + '><label>' + esc(s.label) + '</label><select id="' + id + '">' +
       s.options.map(o => '<option value="' + esc(o[0]) + '"' +
         (String(val) === String(o[0]) ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') +
       '</select></div>';
   const type = s.type === 'color' ? 'color' : s.type === 'number' ? 'number' : s.type === 'password' ? 'password' : 'text';
-  return '<div class="row"><label>' + esc(s.label) + '</label>' +
+  return '<div class="row"' + eng + '><label>' + esc(s.label) + '</label>' +
     '<input id="' + id + '" type="' + type + '" value="' + B.escapeAttr(val == null ? '' : val) + '"></div>';
+}
+function prefSettingsHtml(c, p) {
+  if (!c.settings.length) return '<p class="hint">此類別目前沒有可調整的設定。</p>';
+  if (!c.settings.some(s => s.group))
+    return c.settings.map(s => prefInputHtml(s, p[s.key])).join('');
+  const groups = [];
+  c.settings.forEach(s => {
+    const g = s.group || '其他';
+    if (!groups.includes(g)) groups.push(g);
+  });
+  let html = groups.map(g =>
+    '<fieldset class="pref-group"><legend>' + esc(g) + '</legend>' +
+    c.settings.filter(s => (s.group || '其他') === g)
+      .map(s => prefInputHtml(s, p[s.key])).join('') + '</fieldset>').join('');
+  if (c.id === 'ai')
+    html += '<fieldset class="pref-group"><legend>本機模型</legend>' +
+      '<div id="mm-prefs-slot"></div></fieldset>';
+  return html;
+}
+function syncAiEngineRows() {
+  const sel = document.querySelector('#pref-llmEngine');
+  if (!sel) return;
+  document.querySelectorAll('.v8-pref-page[data-page="ai"] .row[data-engine]')
+    .forEach(row => {
+      row.classList.toggle('pref-engine-hidden', row.dataset.engine !== sel.value);
+    });
 }
 async function openPrefs(initialCat) {
   if (B.disarmDrawingTool) B.disarmDrawingTool(); // #95 偏好設定解除繪圖工具
@@ -86,9 +113,7 @@ async function openPrefs(initialCat) {
     '</div><div class="v8-prefs-main">' +
     cats.map((c, i) => '<section class="v8-pref-page" data-page="' + c.id + '"' +
       (i === initIdx ? '' : ' hidden') + '><h4>' + esc(c.name) + '</h4>' +
-      (c.settings.length
-        ? c.settings.map(s => prefInputHtml(s, p[s.key])).join('')
-        : '<p class="hint">此類別目前沒有可調整的設定。</p>') +
+      prefSettingsHtml(c, p) +
       (c.note ? '<p class="hint">' + esc(c.note) + '</p>' : '') +
       '</section>').join('') +
     '<hr><div class="row">' +
@@ -100,6 +125,9 @@ async function openPrefs(initialCat) {
     ' 項設定；標「無設定」的類別為誠實標記（離線定位或尚未實作），不是假按鈕。</p>' +
     '</div></div>';
   const okPromise = B.showModal('偏好設定', body, '儲存');
+  syncAiEngineRows();
+  const engSel = $('#pref-llmEngine');
+  if (engSel) engSel.addEventListener('change', syncAiEngineRows);
   const prefSearch = $('#v8-prefs-search');
   if (prefSearch) prefSearch.addEventListener('input', () => {
     const q = prefSearch.value.trim().toLowerCase();

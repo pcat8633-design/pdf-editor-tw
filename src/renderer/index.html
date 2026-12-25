@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:">
-<title>繁中 PDF 編輯器 v12.10.3</title>
+<title>繁中 PDF 編輯器 v12.10.4</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -11,7 +11,7 @@
 
 <header id="ribbon">
   <div id="titlebar">
-    <span id="appicon" title="繁中 PDF 編輯器 v12.10.3"><span id="appname" class="sr">繁中 PDF 編輯器 v12.10.3</span><svg class="ic ic-app" aria-hidden="true"><use href="#i-app"/></svg></span>
+    <span id="appicon" title="繁中 PDF 編輯器 v12.10.4"><span id="appname" class="sr">繁中 PDF 編輯器 v12.10.4</span><svg class="ic ic-app" aria-hidden="true"><use href="#i-app"/></svg></span>
     <div id="quick-access" aria-label="快速存取工具列">
       <button class="qa-btn" data-act="open" title="開啟（Ctrl+O）"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-open"/></svg><span class="sr">開啟</span></button>
       <button class="qa-btn" data-act="save" title="原地儲存（Ctrl+S），另存新檔 Ctrl+Shift+S"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-save"/></svg><span class="sr">儲存</span></button>
@@ -122,11 +122,12 @@
   <section id="viewer-wrap">
     <div id="welcome">
       <div class="welcome-head"><svg class="ic ic-welcome" aria-hidden="true"><use href="#i-app"/></svg>
-        <div><h1>繁中 PDF 編輯器 v12.10.3</h1>
+        <div><h1>繁中 PDF 編輯器 v12.10.4</h1>
         <p>完全離線、不需登入。把 PDF 拖到這裡，或從下方開啟/建立。</p></div>
       </div>
       <div class="welcome-actions">
         <button data-act="open" class="welcome-card"><svg class="ic ic-lg" aria-hidden="true"><use href="#i-open"/></svg><span>開啟 PDF</span><small>Ctrl+O</small></button>
+        <button data-act="createBlank" class="welcome-card"><svg class="ic ic-lg" aria-hidden="true"><use href="#i-newtab"/></svg><span>建立空白檔</span><small>選尺寸/頁數</small></button>
         <button data-act="createImages" class="welcome-card"><svg class="ic ic-lg" aria-hidden="true"><use href="#i-image"/></svg><span>從圖片建立</span><small>多圖各一頁</small></button>
         <button data-act="createText" class="welcome-card"><svg class="ic ic-lg" aria-hidden="true"><use href="#i-textdoc"/></svg><span>從文字建立</span><small>貼上文字排版</small></button>
         <button data-act="combine" class="welcome-card"><svg class="ic ic-lg" aria-hidden="true"><use href="#i-combine"/></svg><span>合併多檔建立</span><small>PDF/圖片/文字</small></button>
@@ -215,6 +216,7 @@
     <div class="bs-page" data-bs-page="create">
       <h2>新建 PDF</h2>
       <div class="welcome-actions">
+        <button data-act="createBlank" class="welcome-card"><svg class="ic ic-lg" aria-hidden="true"><use href="#i-newtab"/></svg><span>建立空白檔</span><small>選尺寸/頁數</small></button>
         <button data-act="createImages" class="welcome-card"><svg class="ic ic-lg" aria-hidden="true"><use href="#i-image"/></svg><span>從圖片</span></button>
         <button data-act="createText" class="welcome-card"><svg class="ic ic-lg" aria-hidden="true"><use href="#i-textdoc"/></svg><span>從文字</span></button>
         <button data-act="createWeb" class="welcome-card"><svg class="ic ic-lg" aria-hidden="true"><use href="#i-web"/></svg><span>從網頁</span></button>

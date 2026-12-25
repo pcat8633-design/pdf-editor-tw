@@ -319,22 +319,15 @@
           page.drawSvgPath(path, { x: 0, y: 0, color: hexToRgb(PDFLib, ann.fill),
             opacity: (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op });
         }
-        if (ann.type === 'cloud' && pts.length >= 2) {
-          // 雲朵：沿矩形邊畫連續小弧（以短線段近似波浪）
-          var b = { x: ann.x, y: ann.y, w: ann.w, h: ann.h };
-          var corners = [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h], [b.x, b.y]];
-          for (var s = 0; s < 4; s++) {
-            var p0 = corners[s], p1 = corners[s + 1];
-            var len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
-            var n = Math.max(2, Math.round(len / 14));
-            var nx = -(p1[1] - p0[1]) / (len || 1), ny = (p1[0] - p0[0]) / (len || 1);
-            var prev = p0;
-            for (var k2 = 1; k2 <= n; k2++) {
-              var t = k2 / n, bump = (k2 % 2 ? 4 : 0);
-              var cur = [p0[0] + (p1[0] - p0[0]) * t + nx * bump, p0[1] + (p1[1] - p0[1]) * t + ny * bump];
-              page.drawLine({ start: { x: prev[0], y: prev[1] }, end: { x: cur[0], y: cur[1] }, thickness: lw, color: color, opacity: op });
-              prev = cur;
-            }
+        if (ann.type === 'cloud') {
+          // 雲朵：平滑小弧（與畫面共用 cloudPoints），不要直線鋸齒
+          var CCc = windowCalloutCore();
+          var cpts = CCc && CCc.cloudPoints
+            ? CCc.cloudPoints(ann.x, ann.y, ann.w, ann.h, 7)
+            : [[ann.x, ann.y], [ann.x + ann.w, ann.y], [ann.x + ann.w, ann.y + ann.h], [ann.x, ann.y + ann.h]];
+          for (var ci = 0; ci < cpts.length; ci++) {
+            var cp0 = cpts[ci], cp1 = cpts[(ci + 1) % cpts.length];
+            page.drawLine({ start: { x: cp0[0], y: cp0[1] }, end: { x: cp1[0], y: cp1[1] }, thickness: lw, color: color, opacity: op });
           }
           break;
         }

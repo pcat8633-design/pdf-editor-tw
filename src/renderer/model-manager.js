@@ -294,8 +294,9 @@ function injectSettingsButton() {
   hint.className = 'hint';
   hint.textContent = '下載/啟動本機模型、查看推論狀態都在模型管理；' +
     '開啟前會先儲存目前偏好設定。';
-  page.appendChild(row);
-  page.appendChild(hint);
+  const slot = page.querySelector('#mm-prefs-slot');
+  (slot || page).appendChild(row);
+  (slot || page).appendChild(hint);
   $('#mm-open-btn', page).addEventListener('click', () => {
     const ok = $('#modal-ok');
     if (ok && !$('#modal-back').hidden) ok.click();

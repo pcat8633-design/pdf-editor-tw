@@ -49,6 +49,16 @@ function setAiCurrentModel(name, state) {
     badge.className = 'mm-badge mm-badge-' + (state || 'idle');
   }
   if (dot) dot.className = 'mm-dot mm-dot-' + (state || 'idle');
+  /* 上方一行狀態條與模型頁籤共用同一狀態來源，永遠一致 */
+  const sDot = $('#ai-strip-dot'), sText = $('#ai-strip-text'), sBadge = $('#ai-strip-badge');
+  if (sDot) sDot.className = 'mm-dot mm-dot-' + (state || 'idle');
+  if (sText) sText.textContent = name ? '目前模型：' + name : '目前模型：尚未啟動';
+  if (sText) sText.title = sText.textContent;
+  if (sBadge) {
+    sBadge.textContent = state === 'running' ? '使用中'
+      : state === 'starting' ? '啟動中' : '未啟動';
+    sBadge.className = 'mm-badge mm-badge-' + (state || 'idle');
+  }
 }
 
 function llmConfig() {
@@ -74,6 +84,21 @@ aiPane.id = 'side-ai';
 aiPane.className = 'side-pane';
 aiPane.innerHTML =
   '<div class="pad" id="ai-pane-body">' +
+  /* wang 2026-12-25：模型狀態整塊改成頁籤，上方只留一行狀態條，
+     其餘頁籤（總結/對話/Agent/翻譯取代）拿回全高顯示面積。 */
+  '<div id="ai-status-strip">' +
+  '<span class="mm-dot mm-dot-idle" id="ai-strip-dot" aria-hidden="true"></span>' +
+  '<span id="ai-strip-text" title="目前模型：尚未啟動">目前模型：尚未啟動</span>' +
+  '<span class="mm-badge mm-badge-idle" id="ai-strip-badge">未啟動</span>' +
+  '<button type="button" id="ai-strip-open" title="開啟模型狀態頁籤（選引擎/模型、啟動/停止）">模型狀態 ›</button></div>' +
+  '<div class="ai-tabs" role="tablist" aria-label="AI 結果功能">' +
+  '<button type="button" role="tab" id="ai-tabbtn-model" data-ai-tab="model" aria-selected="false" aria-controls="ai-tab-model" class="ai-tab" tabindex="-1">模型狀態</button>' +
+  '<button type="button" role="tab" id="ai-tabbtn-summary" data-ai-tab="summary" aria-selected="true" aria-controls="ai-tab-summary" class="ai-tab active">總結／翻譯</button>' +
+  '<button type="button" role="tab" id="ai-tabbtn-chat" data-ai-tab="chat" aria-selected="false" aria-controls="ai-tab-chat" class="ai-tab" tabindex="-1">AI 對話</button>' +
+  '<button type="button" role="tab" id="ai-tabbtn-agent" data-ai-tab="agent" aria-selected="false" aria-controls="ai-tab-agent" class="ai-tab" tabindex="-1">AI Agent</button>' +
+  '<button type="button" role="tab" id="ai-tabbtn-translate" data-ai-tab="translate" aria-selected="false" aria-controls="ai-tab-translate" class="ai-tab" tabindex="-1">翻譯取代</button>' +
+  '</div>' +
+  '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-model" aria-labelledby="ai-tabbtn-model" hidden>' +
   '<div id="ai-fixed-head">' +
   '<p class="hint ai-current-doc" id="ai-current-doc">目前文件：（未開啟）</p>' +
   '<div class="row"><label>AI 引擎</label><select id="ai-engine">' +
@@ -105,20 +130,14 @@ aiPane.innerHTML =
   '<button id="ai-copy-error">複製錯誤詳情</button></div>' +
   '<pre id="ai-error-detail"></pre>' +
   '<p class="hint">把這段貼上回報，能直接看出真因（不含金鑰）。</p></div></div>' +
-  '<p class="hint" id="ai-privacy"></p></div>' +
-  '<div class="ai-tabs" role="tablist" aria-label="AI 結果功能">' +
-  '<button type="button" role="tab" id="ai-tabbtn-summary" data-ai-tab="summary" aria-selected="true" aria-controls="ai-tab-summary" class="ai-tab active">總結／翻譯</button>' +
-  '<button type="button" role="tab" id="ai-tabbtn-chat" data-ai-tab="chat" aria-selected="false" aria-controls="ai-tab-chat" class="ai-tab" tabindex="-1">AI 對話</button>' +
-  '<button type="button" role="tab" id="ai-tabbtn-agent" data-ai-tab="agent" aria-selected="false" aria-controls="ai-tab-agent" class="ai-tab" tabindex="-1">AI Agent</button>' +
-  '<button type="button" role="tab" id="ai-tabbtn-translate" data-ai-tab="translate" aria-selected="false" aria-controls="ai-tab-translate" class="ai-tab" tabindex="-1">翻譯取代</button>' +
-  '</div>' +
+  '<p class="hint" id="ai-privacy"></p></div></section>' +
   '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-summary" aria-labelledby="ai-tabbtn-summary">' +
   '<div class="row"><label>翻譯目標語言</label><select id="ai-lang">' +
   Llm.LANGUAGES.map(([code, label]) =>
     '<option value="' + code + '">' + esc(label) + '</option>').join('') +
   '</select></div>' +
   '<p class="hint" id="ai-progress"></p>' +
-  '<textarea id="ai-result" rows="9" style="width:100%" ' +
+  '<textarea id="ai-result" rows="9" style="width:100%;height:42vh;min-height:180px" ' +
   'placeholder="AI 總結/翻譯結果會顯示在這裡（可直接編輯後再複製或存檔）"></textarea>' +
   '<div class="row" style="flex-wrap:wrap;gap:6px">' +
   '<button id="ai-copy">複製結果</button>' +
@@ -144,7 +163,7 @@ aiPane.innerHTML =
     '<option value="' + code + '">' + esc(label) + '</option>').join('') +
   '</select></div>' +
   '<div id="ai-chat-log" style="border:1px solid var(--border);border-radius:8px;' +
-  'padding:8px;min-height:140px;max-height:320px;overflow:auto;white-space:pre-wrap"></div>' +
+  'padding:8px;min-height:140px;max-height:52vh;overflow:auto;white-space:pre-wrap"></div>' +
   '<textarea id="ai-chat-input" rows="3" style="width:100%" ' +
   'placeholder="輸入問題，Enter 送出（Shift+Enter 換行）。例如：這頁的重點是什麼？"></textarea>' +
   '<div class="row" style="flex-wrap:wrap;gap:6px">' +
@@ -157,11 +176,11 @@ aiPane.innerHTML =
   '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-translate" aria-labelledby="ai-tabbtn-translate" hidden></section>' +
   '</div>';
 sideBody.appendChild(aiPane);
-/* #46 AI 結果 4 頁籤：切換只隱藏面板，內容/捲動/歷史都保留 */
+/* AI 結果 5 頁籤（模型狀態＋原 4 頁籤，排兩行）：切換只隱藏面板，內容/捲動/歷史都保留 */
 let aiTabCurrent = 'summary';
 const aiTabScroll = {};
 function showAiTab(name) {
-  const tabs = ['summary', 'chat', 'agent', 'translate'];
+  const tabs = ['model', 'summary', 'chat', 'agent', 'translate'];
   if (!tabs.includes(name)) name = 'summary';
   aiTabScroll[aiTabCurrent] = aiPane.scrollTop;
   aiTabCurrent = name;
@@ -180,15 +199,22 @@ function showAiTab(name) {
 document.querySelectorAll('[data-ai-tab]').forEach((btn, i, all) => {
   btn.addEventListener('click', () => showAiTab(btn.dataset.aiTab));
   btn.addEventListener('keydown', e => {
-    if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+    if (!['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
     e.preventDefault();
+    /* 兩行排版：第一行 3 個、第二行 2 個，上下鍵跳到另一行對應位置 */
     let n = e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1
+      : e.key === 'ArrowDown' ? Math.min(i + 3, all.length - 1)
+      : e.key === 'ArrowUp' ? Math.max(i - 3, 0)
       : (i + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length;
     showAiTab(all[n].dataset.aiTab);
     all[n].focus();
   });
 });
 
+$('#ai-strip-open').addEventListener('click', () => {
+  showAiTab('model');
+  const b = $('#ai-tabbtn-model'); if (b) b.focus();
+});
 let lastAiTitle = 'AI 結果';
 function refreshPrivacyNote() {
   const cfg = llmConfig();
@@ -201,6 +227,12 @@ function refreshPrivacyNote() {
       : '目前引擎為本機 Ollama，文件內容只在本機處理、不會外傳。';
   const eng = $('#ai-engine'); if (eng) eng.value = cfg.engine;
   const box = $('#ai-llama-box'); if (box) box.style.display = cfg.engine === 'llama' ? '' : 'none';
+  if (cfg.engine !== 'llama') {
+    const sText = $('#ai-strip-text'), sBadge = $('#ai-strip-badge'), sDot = $('#ai-strip-dot');
+    if (sText) { sText.textContent = 'AI 引擎：' + engineDescription(cfg); sText.title = sText.textContent; }
+    if (sBadge) { sBadge.textContent = '外部引擎'; sBadge.className = 'mm-badge mm-badge-idle'; }
+    if (sDot) sDot.className = 'mm-dot mm-dot-idle';
+  }
   const lang = $('#ai-lang');
   if (lang) lang.value = cfg.targetLang;
   const chatLang = $('#ai-chat-lang');
@@ -362,6 +394,7 @@ $('#ai-llama-start').addEventListener('click', async () => {
     setAiCurrentModel('', 'idle');
     showAiVcHelp(needsVcHelp(e));
     showAiErrorDetail(e, m.name);
+    showAiTab('model'); /* 錯誤詳情在模型頁籤裡，自動切過去才看得到 */
     if (st) st.textContent = 'llama.cpp 啟動失敗：' +
       ((Llm && Llm.llamaStartErrorText) ? Llm.llamaStartErrorText(e) : errText(e));
   }

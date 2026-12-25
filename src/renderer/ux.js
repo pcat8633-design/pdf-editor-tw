@@ -215,16 +215,36 @@
     menu = document.createElement('div');
     menu.className = 'ux-menu';
     menu.style.cssText = `position:fixed;left:${x}px;top:${y}px;z-index:999;background:var(--panel,#fff);color:inherit;border:1px solid #888;border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,.3);padding:4px 0;min-width:170px;font-size:13px;`;
-    items.forEach(it => {
-      if (it === '-') { const hr = document.createElement('hr'); hr.style.margin = '4px 0'; menu.appendChild(hr); return; }
+    const fillMenu = (box, list) => list.forEach(it => {
+      if (it === '-') { const hr = document.createElement('hr'); hr.style.margin = '4px 0'; box.appendChild(hr); return; }
       const d = document.createElement('div');
-      d.textContent = it.label;
-      d.style.cssText = 'padding:6px 14px;cursor:pointer;white-space:nowrap;';
-      d.addEventListener('mouseenter', () => d.style.background = 'rgba(21,101,192,.15)');
+      d.className = 'ux-menu-item';
+      d.textContent = it.label + (it.children ? '　▸' : '');
+      d.style.cssText = 'padding:6px 14px;cursor:pointer;white-space:nowrap;position:relative;';
+      d.addEventListener('mouseenter', () => {
+        d.style.background = 'rgba(21,101,192,.15)';
+        box.querySelectorAll(':scope > .ux-menu-item > .ux-submenu').forEach(sub => {
+          if (sub.parentElement !== d) sub.remove();
+        });
+        if (it.children && !d.querySelector('.ux-submenu')) {
+          const sub = document.createElement('div');
+          sub.className = 'ux-submenu';
+          sub.style.cssText = 'position:absolute;left:100%;top:-5px;z-index:1000;background:var(--panel,#fff);color:inherit;border:1px solid #888;border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,.3);padding:4px 0;min-width:190px;';
+          fillMenu(sub, it.children);
+          d.appendChild(sub);
+          const r = sub.getBoundingClientRect();
+          if (r.right > innerWidth) { sub.style.left = 'auto'; sub.style.right = '100%'; }
+          if (r.bottom > innerHeight) sub.style.top = (innerHeight - r.bottom - 8) + 'px';
+        }
+      });
       d.addEventListener('mouseleave', () => d.style.background = '');
-      d.addEventListener('click', () => { closeMenu(); it.fn(); });
-      menu.appendChild(d);
+      d.addEventListener('click', e => {
+        if (it.children) { e.stopPropagation(); d.dispatchEvent(new MouseEvent('mouseenter')); return; }
+        closeMenu(); it.fn();
+      });
+      box.appendChild(d);
     });
+    fillMenu(menu, items);
     document.body.appendChild(menu);
     const r = menu.getBoundingClientRect();
     if (r.right > innerWidth) menu.style.left = (innerWidth - r.width - 8) + 'px';
@@ -332,18 +352,40 @@
   }
   document.addEventListener('contextmenu', e => {
     const thumb = e.target.closest('.thumb');
+    const thumbPane = e.target.closest('#side-thumbs');
     const bm = e.target.closest('#outline-list li, .outline-item');
     const annItem = e.target.closest('#annot-list li, .annot-item');
+    /* 縮圖右鍵新增：空白頁（選尺寸）/插入圖片/插入 PDF，插在該頁之後；
+       右鍵點窗格空白處（截圖情境）以前跳系統選單，現在同樣給選單、插在文件最後 */
+    const insertItems = (after, where) => [
+      { label: '新增空白頁（' + where + '）', children: [
+        { label: '與此頁相同', fn: () => B.actions.blank && B.actions.blank(after, 'same') },
+        ...((window.V8Core && window.V8Core.PAGE_SIZES) || []).map(z =>
+          ({ label: z.label, fn: () => B.actions.blank && B.actions.blank(after, z.kind) })),
+        { label: '自訂尺寸…', fn: () => B.actions.blank && B.actions.blank(after, 'custom') }
+      ] },
+      { label: '插入圖片為新頁面（' + where + '）…',
+        fn: () => B.actions.insertImageAt && B.actions.insertImageAt(after) },
+      { label: '插入 PDF（' + where + '）…',
+        fn: () => B.actions.insertPdfAt && B.actions.insertPdfAt(after) }
+    ];
+    if (thumbPane && !thumb && !e.target.closest('.thumb-tools')) {
+      e.preventDefault();
+      if (!B.pages || !B.pages.length) { B.status('請先開啟或建立 PDF'); return; }
+      showMenu(e.clientX, e.clientY, insertItems(B.pages.length - 1, '文件最後'));
+      return;
+    }
     if (thumb) {
       e.preventDefault();
       const idx = $$('.thumb').indexOf(thumb);
       B.goPage(idx);
       showMenu(e.clientX, e.clientY, [
+        ...insertItems(idx, '在此頁後'),
+        '-',
         { label: '複製此頁', fn: () => B.actions.v6DupPage && B.actions.v6DupPage() },
         { label: '旋轉此頁', fn: () => B.actions.rotate && B.actions.rotate() },
         { label: '刪除此頁', fn: () => B.actions.delpage && B.actions.delpage() },
         { label: '擷取頁面…', fn: () => B.actions.extract && B.actions.extract() },
-        { label: '在此後插入空白頁', fn: () => B.actions.blank && B.actions.blank() },
         { label: '取代頁面…', fn: () => B.actions.replacePage && B.actions.replacePage() },
         '-',
         { label: '交換頁面…', fn: () => B.actions.v6SwapPages && B.actions.v6SwapPages() },
