@@ -4507,7 +4507,8 @@ async function printDoc() {
     '<div class="row"><label>列印</label><select id="pr-content">' +
     '<option value="all">所有內容</option><option value="doc">文件（不含註解）</option></select></div>' +
     '<label class="chk"><input id="pr-asimage" type="checkbox" checked> 列印為圖像</label>' +
-    '<label class="chk"><input id="pr-gray" type="checkbox"' + (store.prefs.printGrayscale ? ' checked' : '') + '> 灰階列印</label></fieldset>' +
+    '<label class="chk"><input id="pr-gray" type="checkbox"' + (store.prefs.printGrayscale ? ' checked' : '') + '> 灰階列印</label>' +
+    '<label class="chk"><input id="pr-bw" type="checkbox"> 黑白列印</label></fieldset>' +
     '</div><div class="print-preview">' +
     '<div class="pr-paper-label" id="pr-paper-label"></div>' +
     '<div class="pr-sheet" id="pr-sheet"><canvas id="pr-canvas"></canvas></div>' +
@@ -4519,7 +4520,7 @@ async function printDoc() {
   modal.classList.add('modal-wide');
   const okPromise = showModal('列印', body, '列印');
   const cleanupResize = setupPrintModalResize(modal, () => refreshPreview());
-  let rangeKind = 'all', sheetIdx = 0, plan = null;
+  let rangeKind = 'all', sheetIdx = 0, plan = null, previewSeq = 0;
   const pageSizes = pages.map(pg => { const vs = pageViewSize(pg); return { w: vs.w, h: vs.h }; });
   function readOpts() {
     const nup = ($('#pr-nup').value || '2x2').split('x').map(Number);
@@ -4538,7 +4539,21 @@ async function printDoc() {
       ignoreMargins: $('#pr-nomargin').checked
     };
   }
+  /* 灰階／黑白即時預覽與送印共用：灰階轉亮度，黑白再以門檻二值化 */
+  function applyGrayBw(canvas, gray, bw) {
+    if (!gray && !bw) return;
+    const c = canvas.getContext('2d');
+    const img = c.getImageData(0, 0, canvas.width, canvas.height);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+      const v = bw ? (lum >= 160 ? 255 : 0) : lum;
+      d[i] = d[i + 1] = d[i + 2] = v;
+    }
+    c.putImageData(img, 0, 0);
+  }
   async function refreshPreview() {
+    const seq = ++previewSeq;
     const opts = readOpts();
     plan = window.PrintCore.printPlan(opts, pageSizes);
     sheetIdx = Math.max(0, Math.min(sheetIdx, plan.sheets.length - 1));
@@ -4546,7 +4561,11 @@ async function printDoc() {
       plan.indices.length + ' 頁，列印 ' + plan.sheets.length + ' 張紙';
     const booklet = opts.scaleType === 'booklet';
     $('#pr-zoom').disabled = booklet;
-    $('#pr-nup').disabled = booklet;
+    /* 「多頁」（2合1/4合1…）只在「每張多頁」模式生效，其他縮放類型停用，
+       免得選了 4 合 1 卻沒拼版、預覽也對不上 */
+    $('#pr-nup').disabled = opts.scaleType !== 'nup';
+    /* 「自定義」範圍輸入框只在範圍選自定義時啟用，選全部／當前時停用 */
+    $('#pr-custom').disabled = rangeKind !== 'custom';
     const bh = $('#pr-booklet-hint'); if (bh) bh.hidden = !booklet;
     $('#pr-paper-label').textContent = '紙張：' + plan.sheet.name +
       ' (' + plan.sheet.mm[0] + ' x ' + plan.sheet.mm[1] + ' mm)' +
@@ -4560,13 +4579,22 @@ async function printDoc() {
     const canvas = $('#pr-canvas');
     if (!canvas || !sheet) return;
     const previewBox = canvas.closest('.print-preview');
-    const availW = Math.max(260, (previewBox ? previewBox.clientWidth : 440) - 20);
-    const availH = Math.max(240, Math.min(window.innerHeight * 0.62,
-      (modal.clientHeight || window.innerHeight) - 170));
-    const W = Math.max(240, Math.floor(Math.min(availW, availH * plan.sheet.w / plan.sheet.h)));
+    /* 預覽跟著視窗大小：可用空間以預覽區實際大小為準（扣掉上方紙張標籤、
+       下方導覽列與 padding），不再用固定 vh 上限卡住，拉大視窗紙張就放大 */
+    const labelEl = $('#pr-paper-label'), navEl = canvas.closest('.print-preview')
+      .querySelector('.pr-nav');
+    const chromeH = (labelEl ? labelEl.offsetHeight + 8 : 0) +
+      (navEl ? navEl.offsetHeight + 10 : 0) + 20;
+    const availW = Math.max(120, (previewBox ? previewBox.clientWidth : 440) - 20);
+    const availH = Math.max(120, (previewBox && previewBox.clientHeight
+      ? previewBox.clientHeight : window.innerHeight * 0.62) - chromeH);
+    const W = Math.max(80, Math.floor(Math.min(availW, availH * plan.sheet.w / plan.sheet.h)));
     const H = Math.round(W * plan.sheet.h / plan.sheet.w);
     canvas.width = W; canvas.height = H;
     canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    /* 紙張標籤與下方導覽列跟紙張同寬置中，拉大視窗時一起跟著紙張走 */
+    if (labelEl) labelEl.style.width = W + 'px';
+    if (navEl) navEl.style.width = W + 'px';
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
     ctx.strokeStyle = '#999'; ctx.setLineDash([4, 3]);
@@ -4603,12 +4631,16 @@ async function printDoc() {
       }
       try {
         const { canvas: pc } = await renderPageToCanvas(pg, Math.max(0.3, dw / ps.w));
+        if (seq !== previewSeq) return; /* 拉伸中舊尺寸的繪製不要蓋掉新尺寸 */
         ctx.save();
         ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.clip();
         ctx.drawImage(pc, dx, dy, dw, dh);
         ctx.restore();
       } catch (e) { /* 預覽失敗留白 */ }
     }
+    if (seq !== previewSeq) return;
+    /* 灰階／黑白勾選即時反映在預覽紙張上 */
+    applyGrayBw(canvas, $('#pr-gray').checked, $('#pr-bw').checked);
   }
   document.querySelectorAll('#pr-range-seg button').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -4618,7 +4650,8 @@ async function printDoc() {
     });
   });
   ['pr-custom','pr-subset','pr-reverse','pr-copies','pr-collate','pr-type','pr-zoom',
-   'pr-nup','pr-paper','pr-orient','pr-autorotate','pr-center','pr-nomargin'].forEach(id => {
+   'pr-nup','pr-paper','pr-orient','pr-autorotate','pr-center','pr-nomargin',
+   'pr-gray','pr-bw'].forEach(id => {
     const el = document.getElementById(id);
     if (el) { el.addEventListener('change', refreshPreview); el.addEventListener('input', refreshPreview); }
   });
@@ -4636,6 +4669,7 @@ async function printDoc() {
   const duplex = $('#pr-duplex').value;
   const asImage = $('#pr-asimage').checked;
   const gray = $('#pr-gray').checked;
+  const bw = $('#pr-bw').checked;
   const content = $('#pr-content').value;
   status('準備列印…');
   try {
@@ -4665,8 +4699,17 @@ async function printDoc() {
       bytes = await window.ExportCore.imposePdf({ PDFLib, bytes, cols: 1, rows: 1,
         sheetW: plan.sheet.w, sheetH: plan.sheet.h, zoom });
     }
-    // 灰階：Electron 圖像路徑以 canvas filter 處理；Tauri PDF 路徑維持原色（誠實限制）
-    if (!asImage && window.__APP_RUNTIME__ !== 'tauri') {
+    /* PDF 虛擬印表機（Microsoft Print to PDF 等）：不要送給驅動程式，
+       直接把拼版好的 PDF 跳存檔對話框存下來。舊路徑送圖像直印會失敗，
+       且 Tauri 以字串 reject、前端讀 err.message 變成「undefined」。 */
+    const virtualPdf = /(print\s+to\s+pdf|列印成\s*pdf|列印至\s*pdf|adobe\s+pdf|pdfcreator|pdf\s*虛擬印表機)/i.test(printer);
+    if (virtualPdf && !gray && !bw) {
+      const saved = await window.api.savePdf(bytes, defaultSaveName('-列印'));
+      status(saved ? '已列印成 PDF：' + saved : '已取消列印成 PDF');
+      return;
+    }
+    // 灰階／黑白走圖像路徑逐像素處理（預覽同效果）；未勾列印為圖像時也強制圖像路徑
+    if (!asImage && !gray && !bw && window.__APP_RUNTIME__ !== 'tauri') {
       await window.api.printPdf(bytes, { printer, copies: 1, duplex });
       status('已送印' + (printer ? '到 ' + printer : '') + '（' + plan.sheets.length + ' 張紙）');
     } else {
@@ -4697,12 +4740,26 @@ async function printDoc() {
           sctx.drawImage(pc, dx, dy);
           sctx.filter = 'none';
         }
+        applyGrayBw(sheetCanvas, gray, bw);
         imgs.push(sheetCanvas.toDataURL('image/png'));
       }
       const html = '<!DOCTYPE html><html><head><meta charset="utf-8"><style>' +
         '@page{size:' + plan.sheet.mm[0] + 'mm ' + plan.sheet.mm[1] + 'mm;margin:0}' +
         'body{margin:0}img{width:100vw;height:100vh;object-fit:contain;page-break-after:always}' +
         '</style></head><body>' + imgs.map(src => '<img src="' + src + '">').join('') + '</body></html>';
+      if (virtualPdf) {
+        /* 灰階／黑白列印成 PDF：把處理好的紙張圖像組回 PDF 存檔，效果與預覽一致 */
+        const out = await PDFLib.PDFDocument.create();
+        for (const src of imgs) {
+          const png = await out.embedPng(Uint8Array.from(atob(src.split(',')[1]),
+            ch => ch.charCodeAt(0)));
+          const pg = out.addPage([plan.sheet.w, plan.sheet.h]);
+          pg.drawImage(png, { x: 0, y: 0, width: plan.sheet.w, height: plan.sheet.h });
+        }
+        const saved = await window.api.savePdf(await out.save(), defaultSaveName('-列印'));
+        status(saved ? '已列印成 PDF：' + saved : '已取消列印成 PDF');
+        return;
+      }
       if (window.__APP_RUNTIME__ === 'tauri') {
         // 圖像直印：不依賴預設 PDF 程式的 PrintTo（#58 實機無動作修正）
         status('送印中…（' + imgs.length + ' 張紙）');
@@ -4717,7 +4774,11 @@ async function printDoc() {
         pageSize: { width: Math.round(plan.sheet.mm[0] * 1000), height: Math.round(plan.sheet.mm[1] * 1000) } });
       status('已送印' + (printer ? '到 ' + printer : '') + '（' + plan.sheets.length + ' 張紙）');
     }
-  } catch (err) { status('列印失敗：' + err.message); alert('列印失敗：' + err.message); }
+  } catch (err) {
+    /* Tauri invoke 失敗以字串 reject（不是 Error），err.message 會是 undefined */
+    const msg = (err && err.message) ? err.message : String(err || '未知錯誤');
+    status('列印失敗：' + msg); alert('列印失敗：' + msg);
+  }
 }
 async function extractAllText(indices) {
   const out = [];
@@ -6816,7 +6877,7 @@ Object.assign(actions, {
     status('偏好設定已儲存');
   },
   about: async () => {
-    await showModal('關於繁中 PDF 編輯器 v12.10.4',
+    await showModal('關於繁中 PDF 編輯器 v12.10.5',
       '<p>原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +
       'OCR 使用開源 Tesseract（繁中+英文），準確率可能低於商業引擎。AI 助理依需求不做。</p>');

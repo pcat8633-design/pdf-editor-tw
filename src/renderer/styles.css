@@ -1129,7 +1129,7 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 
 /* #106 列印視窗自由拉伸＋小冊子預覽跟著視窗大小 */
 #modal.modal-wide{width:min(1100px,96vw);max-width:98vw;max-height:96vh;display:flex;flex-direction:column}
-#modal.modal-wide #modal-body{flex:1 1 auto;min-height:0;max-height:none;overflow-y:auto}
+#modal.modal-wide #modal-body{flex:1 1 auto;min-height:0;max-height:none;overflow:hidden}
 #modal.modal-resizable{position:relative;min-width:min(720px,98vw);min-height:min(520px,96vh)}
 .modal-resize-handle{position:absolute;z-index:5;touch-action:none}
 .modal-resize-handle.handle-e{top:0;right:-4px;width:10px;height:100%;cursor:ew-resize}
@@ -1137,12 +1137,22 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 .modal-resize-handle.handle-se{right:-4px;bottom:-4px;width:20px;height:20px;cursor:nwse-resize}
 .modal-resize-handle.handle-se::after{content:"";position:absolute;right:5px;bottom:5px;width:10px;height:10px;
   border-right:2px solid var(--muted,#8a919c);border-bottom:2px solid var(--muted,#8a919c);opacity:.7}
-.print-layout{align-items:stretch}
-.print-preview{flex:1 1 440px;min-width:300px;display:flex;flex-direction:column;align-items:center}
-.pr-sheet{width:auto;max-width:100%}
+/* 左欄維持初始寬度（520px）不跟著視窗長大、不佔一半；多出來的寬度全給
+   右邊預覽，紙張跟著放大置中。縮到比初始視窗（1100px）還小時，左右兩欄
+   以 flex-shrink 依初始比例（520:526）一起縮。 */
+.print-layout{height:100%;min-height:min(720px,calc(96vh - 132px));align-items:stretch}
+.print-settings{flex:0 1 520px;min-width:0;overflow-y:auto;padding-right:2px}
+.print-preview{flex:1 1 526px;min-width:0;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;box-sizing:border-box}
+.pr-paper-label,.pr-nav{width:100%;max-width:100%;box-sizing:border-box}
+.pr-sheet{width:auto;max-width:100%;flex:none;margin:0 auto}
 .pr-sheet canvas{display:block;max-width:100%}
-.pr-nav{align-self:stretch}
-@media (max-width:900px){.print-preview{min-width:0;width:100%}}
+.pr-nav{align-self:center}
+@media (max-width:900px){
+  .print-layout{height:auto;min-height:0}
+  .print-settings{flex:none;overflow:visible}
+  .print-preview{flex:none;min-width:0;width:100%}
+}
 
 /* #107 分割+連續：兩區各自連續清單 */
 .split-cont{overflow:auto;height:100%;min-height:0;padding:18px 10px;box-sizing:border-box;

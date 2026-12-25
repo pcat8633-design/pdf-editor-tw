@@ -6,17 +6,22 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();
-let store = {}, printed = null;
+let store = {}, printed = null, printHtmlCount = 0, savedPrintPdf = null;
 ipcMain.handle('store-get', async () => store);
 ipcMain.handle('store-set', async (_e, d) => { store = Object.assign({}, store, d); return store; });
 ipcMain.handle('read-font', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/NotoSansTC-Regular.otf'))));
 ipcMain.handle('read-icc', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/sRGB.icc'))));
 ipcMain.handle('list-printers', async () => [
   { name: '測試印表機 A', displayName: '測試印表機 A', isDefault: true, status: 0 },
-  { name: '測試印表機 B', displayName: '測試印表機 B', isDefault: false, status: 0 }]);
-ipcMain.handle('print-html', async (_e, opts) => { printed = opts; return true; });
+  { name: '測試印表機 B', displayName: '測試印表機 B', isDefault: false, status: 0 },
+  { name: 'Microsoft Print to PDF', displayName: 'Microsoft Print to PDF', isDefault: false, status: 0 }]);
+ipcMain.handle('print-html', async (_e, opts) => { printed = opts; printHtmlCount++; return true; });
+ipcMain.handle('save-pdf', async (_e, bytes, name) => {
+  savedPrintPdf = { name, head: Buffer.from(bytes).subarray(0, 4).toString(), len: bytes.length };
+  return 'C:\\Users\\test\\' + name;
+});
 ipcMain.handle('print-pdf', async () => true);
-for (const ch of ['open-pdf','open-files','open-external','save-pdf','save-file','choose-folder',
+for (const ch of ['open-pdf','open-files','open-external','save-file','choose-folder',
   'clipboard-read','clipboard-write-text','clipboard-write-image','encrypt-pdf','sign-pdf',
   'office-to-pdf','scanner-list','scanner-scan','verify-signatures','tsa-request','pending-open',
   'app-version','read-file-path','open-image','save-overwrite','save-to-folder','email-document',
@@ -36,9 +41,11 @@ app.whenReady().then(async () => {
   await win.loadFile(path.join(ROOT, 'src/renderer/index.html'));
   await sleep(1500);
   const js = s => win.webContents.executeJavaScript(s);
-  const { PDFDocument } = require('pdf-lib');
+  const { PDFDocument, rgb } = require('pdf-lib');
   const doc = await PDFDocument.create();
-  for (let i = 0; i < 3; i++) { const pg = doc.addPage([595, 842]); pg.drawText('Page ' + (i + 1), { x: 50, y: 750, size: 20 }); }
+  for (let i = 0; i < 3; i++) { const pg = doc.addPage([595, 842]);
+    pg.drawRectangle({ x: 0, y: 0, width: 595, height: 842, color: rgb(1, 0, 0) });
+    pg.drawText('Page ' + (i + 1), { x: 50, y: 750, size: 20 }); }
   const bytes = await doc.save();
   await js(`window.__fixture = new Uint8Array(${JSON.stringify(Array.from(bytes))})`);
   await js(`window.AppBridge.openDocument('print.pdf', window.__fixture, null, false)`);
@@ -58,11 +65,61 @@ app.whenReady().then(async () => {
     nav:q('pr-nav-label')?q('pr-nav-label').textContent:'',
     range:q('pr-range-info')?q('pr-range-info').textContent:'',
     wide:document.getElementById('modal').classList.contains('modal-wide')}})()`);
-  ok(info.printer === '測試印表機 A' && info.options === 2, '印表機下拉含系統清單預設選取');
+  ok(info.printer === '測試印表機 A' && info.options === 3, '印表機下拉含系統清單預設選取');
   ok(/210 x 297/.test(info.paper), '預覽紙張 mm ' + info.paper);
   ok(/縮放：\d+%/.test(info.scale), '預覽縮放% ' + info.scale);
   ok(/紙張 1 \/ 3/.test(info.nav), '頁碼導覽 ' + info.nav);
   ok(info.wide, '寬版對話框');
+  // 「多頁」只在「每張多頁」模式啟用，其他縮放類型停用
+  const nupStates = await js(`(async()=>{const t=document.getElementById('pr-type');
+    const n=document.getElementById('pr-nup');const out={fit:n.disabled};
+    t.value='nup';t.dispatchEvent(new Event('change'));
+    await new Promise(r=>setTimeout(r,400));out.nup=n.disabled;
+    t.value='fit';t.dispatchEvent(new Event('change'));
+    await new Promise(r=>setTimeout(r,400));out.backFit=n.disabled;return out})()`);
+  ok(nupStates.fit && !nupStates.nup && nupStates.backFit,
+    '多頁僅每張多頁模式啟用 ' + JSON.stringify(nupStates));
+  // 「自定義」範圍輸入框只在選自定義時啟用
+  const customStates = await js(`(async()=>{const c=document.getElementById('pr-custom');
+    const out={all:c.disabled};
+    document.querySelector('#pr-range-seg button[data-v="custom"]').click();
+    await new Promise(r=>setTimeout(r,400));out.custom=c.disabled;
+    document.querySelector('#pr-range-seg button[data-v="all"]').click();
+    await new Promise(r=>setTimeout(r,400));out.backAll=c.disabled;return out})()`);
+  ok(customStates.all && !customStates.custom && customStates.backAll,
+    '自定義範圍僅自定義啟用 ' + JSON.stringify(customStates));
+  // 灰階預覽即時 + 新增黑白：紅色區塊灰階後 R=G=B，黑白後只剩 0/255
+  const grayBw = await js(`(async()=>{const scan=()=>{const c=document.getElementById('pr-canvas');
+      const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+      let red=0,grayish=0,nonBw=0,black=0;
+      for(let i=0;i<d.length;i+=16){const r=d[i],g=d[i+1],b=d[i+2];
+        if(r>180&&g<90&&b<90)red++;
+        if(r>40&&r<200&&Math.abs(r-g)<=2&&Math.abs(g-b)<=2)grayish++;
+        if(!((r===0||r===255)&&r===g&&g===b))nonBw++;
+        if(r===0&&g===0&&b===0)black++;}
+      return {red,grayish,nonBw,black}};
+    const out={color:scan()};
+    for(let k=0;k<20&&out.color.red<=50;k++){
+      await new Promise(r=>setTimeout(r,300));out.color=scan();}
+    const gr=document.getElementById('pr-gray');gr.checked=true;
+    gr.dispatchEvent(new Event('change'));
+    await new Promise(r=>setTimeout(r,700));out.gray=scan();
+    for(let k=0;k<20&&out.gray.grayish<=1000;k++){
+      await new Promise(r=>setTimeout(r,300));out.gray=scan();}
+    const bw=document.getElementById('pr-bw');bw.checked=true;
+    bw.dispatchEvent(new Event('change'));
+    await new Promise(r=>setTimeout(r,700));out.bw=scan();
+    for(let k=0;k<20&&out.bw.black<=1000;k++){
+      await new Promise(r=>setTimeout(r,300));out.bw=scan();}
+    gr.checked=false;bw.checked=false;
+    gr.dispatchEvent(new Event('change'));
+    await new Promise(r=>setTimeout(r,700));out.back=scan();
+    for(let k=0;k<20&&out.back.red<=50;k++){
+      await new Promise(r=>setTimeout(r,300));out.back=scan();}return out})()`);
+  ok(grayBw.color.red > 50 && grayBw.gray.red === 0 && grayBw.gray.grayish > 50,
+    '灰階預覽即時 ' + JSON.stringify(grayBw));
+  ok(grayBw.bw.nonBw === 0 && grayBw.bw.black > 1000 && grayBw.back.red > 50,
+    '黑白預覽即時二值化+取消回復彩色 ' + JSON.stringify(grayBw.bw));
   // 自定義範圍 1,3 + 選印表機 B + 雙面長邊
   await js(`(()=>{document.querySelector('#pr-range-seg button[data-v="custom"]').click();
     const c=document.getElementById('pr-custom');c.value='1,3';c.dispatchEvent(new Event('input'));
@@ -88,20 +145,53 @@ app.whenReady().then(async () => {
   ok(bk.cw > bk.ch, '小冊子預覽畫布橫向 ' + bk.cw + 'x' + bk.ch);
   ok(bk.hint && bk.zoomDis && bk.nupDis, '小冊子提示+縮放/多頁停用');
   ok(/空白頁/.test(bk.nav), '小冊子首張空白頁標示 ' + bk.nav);
-  // #106 列印視窗真實滑鼠拖右下角拉伸 + 記住大小
-  const rect = await js(`(()=>{const r=document.getElementById('modal').getBoundingClientRect();
-    return {x:r.right-3,y:r.bottom-3,w:r.width,h:r.height}})()`);
-  win.webContents.sendInputEvent({ type: 'mouseDown', x: Math.round(rect.x), y: Math.round(rect.y), button: 'left', clickCount: 1 });
-  win.webContents.sendInputEvent({ type: 'mouseMove', x: Math.round(rect.x) - 160, y: Math.round(rect.y) - 90 });
-  await sleep(300);
-  win.webContents.sendInputEvent({ type: 'mouseUp', x: Math.round(rect.x) - 160, y: Math.round(rect.y) - 90, button: 'left' });
-  await sleep(500);
+  // #106 列印視窗拉大：左欄維持初始寬度不佔一半，預覽紙張跟著放大置中，
+  // 下方導覽列跟紙張同寬置中（wang 2026-12-25 截圖 97a44079）
+  const measure = () => js(`(()=>{const m=document.getElementById('modal');
+    const s=document.querySelector('.print-settings').getBoundingClientRect();
+    const p=document.querySelector('.print-preview').getBoundingClientRect();
+    const sh=document.getElementById('pr-sheet').getBoundingClientRect();
+    const nv=document.querySelector('.pr-nav').getBoundingClientRect();
+    const c=document.getElementById('pr-canvas');
+    return {mw:m.offsetWidth,mh:m.offsetHeight,sw:s.width,pw:p.width,
+      cw:c.width,ch:c.height,sheetW:sh.width,navW:nv.width,
+      centerDiff:Math.abs((sh.left+sh.right)/2-(p.left+p.right)/2),
+      navCenterDiff:Math.abs((nv.left+nv.right)/2-(sh.left+sh.right)/2),
+      x:m.getBoundingClientRect().right-3,y:m.getBoundingClientRect().bottom-3}})()`);
+  const dragCorner = async (from, dx, dy) => {
+    win.webContents.sendInputEvent({ type: 'mouseDown', x: Math.round(from.x), y: Math.round(from.y), button: 'left', clickCount: 1 });
+    win.webContents.sendInputEvent({ type: 'mouseMove', x: Math.round(from.x) + dx, y: Math.round(from.y) + dy });
+    await sleep(300);
+    win.webContents.sendInputEvent({ type: 'mouseUp', x: Math.round(from.x) + dx, y: Math.round(from.y) + dy, button: 'left' });
+    await sleep(700);
+  };
+  const before = await measure();
+  await dragCorner(before, 300, 60);
+  const big = await measure();
+  ok(big.mw > before.mw + 150, '列印視窗拉大 ' + before.mw + ' -> ' + big.mw);
+  ok(Math.abs(big.sw - before.sw) <= 3 && big.sw < big.mw * 0.45,
+    '拉大後左欄維持初始寬度不佔一半 ' + Math.round(before.sw) + ' -> ' + Math.round(big.sw) +
+    ' / 視窗 ' + big.mw);
+  ok(big.pw > before.pw + 150 && big.cw > before.cw + 60 && big.ch > before.ch + 60,
+    '拉大後預覽紙張跟著放大 ' + before.cw + 'x' + before.ch + ' -> ' + big.cw + 'x' + big.ch);
+  ok(big.centerDiff <= 3, '拉大後紙張在預覽區置中 偏差 ' + big.centerDiff.toFixed(1));
+  ok(Math.abs(big.navW - big.sheetW) <= 3 && big.navCenterDiff <= 3,
+    '下方導覽列跟紙張同寬置中 nav ' + Math.round(big.navW) + ' sheet ' + Math.round(big.sheetW));
+  // #106 列印視窗真實滑鼠拖右下角縮小到比初始還小 + 記住大小：
+  // 左欄依比例一起縮，不再維持 520px
+  const rect = big;
+  await dragCorner(rect, -480, -180);
   const resized = await js(`(()=>{const m=document.getElementById('modal');
     return {w:m.offsetWidth,h:m.offsetHeight,
+      sw:document.querySelector('.print-settings').getBoundingClientRect().width,
       saved:JSON.parse(localStorage.getItem('printModalSize')||'null'),
       cw:document.getElementById('pr-canvas').width}})()`);
-  ok(resized.w < rect.w - 80 && resized.h < rect.h - 40,
-    '列印視窗拖曳拉伸 ' + rect.w + 'x' + rect.h + ' -> ' + resized.w + 'x' + resized.h);
+  ok(resized.w < rect.mw - 200 && resized.h < rect.mh - 60,
+    '列印視窗拖曳拉伸 ' + rect.mw + 'x' + rect.mh + ' -> ' + resized.w + 'x' + resized.h);
+  ok(resized.w < before.mw && resized.sw < before.sw - 60 &&
+     Math.abs(resized.sw / resized.w - before.sw / before.mw) < 0.06,
+    '縮到比初始還小時左欄依比例縮 ' + Math.round(before.sw) + '/' + before.mw +
+    ' -> ' + Math.round(resized.sw) + '/' + resized.w);
   ok(resized.saved && Math.abs(resized.saved.w - resized.w) <= 2, '列印視窗大小已記住');
   await js(`(()=>{const t=document.getElementById('pr-type');t.value='fit';
     t.dispatchEvent(new Event('change'));
@@ -112,6 +202,18 @@ app.whenReady().then(async () => {
   ok(printed && printed.printer === '測試印表機 B' && printed.duplex === 'long',
     '送印指定印表機+雙面 ' + JSON.stringify(printed && { p: printed.printer, d: printed.duplex }));
   ok(printed && (printed.html.match(/<img/g) || []).length === 2, '送印 2 張紙圖像');
+  // 列印成 PDF（Microsoft Print to PDF）：直接存拼版 PDF，不送驅動、不 undefined
+  await js(`document.querySelector('[data-act="print"]').click()`);
+  await sleep(1200);
+  await js(`document.getElementById('pr-printer').value='Microsoft Print to PDF'`);
+  await js(`document.getElementById('modal-ok').click()`);
+  await sleep(2500);
+  const pdfStatus = await js(`document.getElementById('status-msg').textContent`);
+  ok(savedPrintPdf && savedPrintPdf.head === '%PDF' && /\.pdf$/i.test(savedPrintPdf.name),
+    '列印成 PDF 存出 PDF 檔 ' + JSON.stringify(savedPrintPdf));
+  ok(printHtmlCount === 1, '列印成 PDF 不送印表機驅動');
+  ok(/已列印成 PDF/.test(pdfStatus) && !/undefined/.test(pdfStatus),
+    '列印成 PDF 狀態正常 ' + pdfStatus);
   ok(errors.length === 0, 'console error 0' + (errors[0] ? ' ' + errors[0] : ''));
   console.log(`ui-print-test: ${pass} pass, ${fail} fail`);
   app.exit(fail ? 1 : 0);
