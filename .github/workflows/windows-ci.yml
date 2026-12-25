@@ -57,14 +57,14 @@ jobs:
       - name: Ensure Tauri icon exists
         shell: pwsh
         run: |
-          if (-not (Test-Path src-tauri/icons/icon.png)) {
+          if (-not (Test-Path src-tauri/icons/icon.ico)) {
             New-Item -ItemType Directory -Force src-tauri/icons | Out-Null
             Add-Type -AssemblyName System.Drawing
             $bmp = New-Object System.Drawing.Bitmap 512,512
             $g = [System.Drawing.Graphics]::FromImage($bmp)
             $g.Clear([System.Drawing.Color]::FromArgb(37,99,235))
             $bmp.Save("src-tauri/icons/icon.png", [System.Drawing.Imaging.ImageFormat]::Png)
-            $g.Dispose(); $bmp.Dispose()
+            $g.Dispose(); $bmp.Dispose(); node -e "const fs=require('fs');const png=fs.readFileSync('src-tauri/icons/icon.png');const h=Buffer.alloc(22);h.writeUInt16LE(1,2);h.writeUInt16LE(1,4);h.writeUInt16LE(1,10);h.writeUInt16LE(32,12);h.writeUInt32LE(png.length,14);h.writeUInt32LE(22,18);fs.writeFileSync('src-tauri/icons/icon.ico',Buffer.concat([h,png]))"
           }
       - name: Build Tauri app
         run: npm run tauri:build -- --no-bundle
