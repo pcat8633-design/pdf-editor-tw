@@ -423,7 +423,8 @@ async function collectSegments(scope) {
   } else if (scope === 'selection') {
     if (!B.selection || !B.selection.text)
       throw new Error('請先在頁面上拖曳選取要翻譯的文字');
-    pageIdxs = [B.selection.page];
+    pageIdxs = B.selection.pages && B.selection.pages.length
+      ? B.selection.pages : [B.selection.page]; // 跨頁選取涵蓋每一頁
   } else pageIdxs = [B.current];
   const segs = [];
   let noTextPages = 0;
@@ -434,7 +435,9 @@ async function collectSegments(scope) {
     if (!items.length) { noTextPages++; continue; }
     let blocks = window.Core3.groupTextBlocks(items);
     if (scope === 'selection') {
-      const rects = B.selection.rects || [];
+      const seg = B.selection.pageRects && B.selection.pageRects.length
+        ? B.selection.pageRects.find(s => s.page === pi) : null;
+      const rects = seg ? seg.rects : (B.selection.rects || []);
       const hit = blocks.filter(b => rects.some(r =>
         b.x < r.x + r.w && b.x + b.w > r.x && b.y < r.y + r.h && b.y + b.h > r.y));
       if (hit.length) blocks = hit;
@@ -443,7 +446,7 @@ async function collectSegments(scope) {
         blocks = [{ x, y, w: Math.max(...rects.map(r => r.x + r.w)) - x,
           h: Math.max(...rects.map(r => r.y + r.h)) - y,
           fontSize: Math.max(9, rects[0].h * 0.8), lineHeight: 1.3,
-          text: B.selection.text }];
+          text: seg ? seg.text : B.selection.text }];
       }
     }
     blocks.forEach((b, bi) => {

@@ -70,6 +70,40 @@ function ok(c, n) { assert(c, n); passed++; console.log('ok -', n); }
   ok(MM.findMmprojPair([{name:'mmproj-Q8.gguf'},{name:'mmproj-F16.gguf'}], 'm.gguf').name === 'mmproj-F16.gguf', '配對優先 F16');
   ok(MM.findMmprojPair([{name:'m.gguf'}], 'm.gguf') === null, '無配對回 null 明確提示');
   ok(MM.buildLlamaArgs('/x/m.gguf', 8080, '/x/mmproj.gguf').join(' ').includes('--mmproj /x/mmproj.gguf'), '啟動帶 --mmproj');
+  ok(MM.isDflash('dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf') && MM.isAuxModel('dflash/x.gguf')
+    && !MM.isAuxModel('Muse-Glimmer-1.5-30B-UD-IQ2_M.gguf'), 'dflash 輔助檔辨識');
+  const shotFiles = [
+    {name:'mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf',size:1.5e9},
+    {name:'dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf',size:1.8e9},
+    {name:'dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf',size:2.8e9},
+    {name:'dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf',size:2.8e9},
+    {name:'Muse-Glimmer-1.5-30B-Q4_K_M.gguf',size:17e9}];
+  ok(MM.findDflashPair(shotFiles,'Muse-Glimmer-1.5-30B-Q4_K_M.gguf').name
+    === 'dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf', 'dflash 同量化配對');
+  ok(MM.findMmprojPair(shotFiles,'Muse-Glimmer-1.5-30B-Q4_K_M.gguf').name
+    === 'mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf', 'mmproj 同量化配對');
+  ok(MM.isMtpAux('mtp-Qwen3.6-27B-Q4_K_M.gguf') && !MM.isAuxModel('Qwen3.6-27B-MTP-Q4_K_M.gguf')
+    && MM.hasBuiltinMtp('Qwen3.6-27B-MTP-Q4_K_M.gguf'), 'MTP 輔助檔/內建辨識');
+  ok(MM.findMtpPair([{name:'mtp-m-Q8_0.gguf'},{name:'mtp-m-Q4_K_M.gguf'}],'m-Q4_K_M.gguf').name
+    === 'mtp-m-Q4_K_M.gguf', 'MTP 同量化配對');
+  const auxDir = fs.mkdtempSync(path.join(require('os').tmpdir(),'aux-'));
+  for (const n of ['m-Q4_K_M.gguf','mmproj-m-Q4_K_M.gguf','dflash-m-Q4_K_M.gguf','mtp-m-Q4_K_M.gguf'])
+    fs.writeFileSync(path.join(auxDir,n),'x');
+  const gpuArgs = MM.buildLlamaArgs(path.join(auxDir,'m-Q4_K_M.gguf'),8080,null,{device:'gpu',gpuIndex:0,gpuLayers:999}).join(' ');
+  ok(gpuArgs.includes('--mmproj') && gpuArgs.includes('--model-draft')
+    && gpuArgs.includes('--spec-type draft-dflash') && gpuArgs.includes('--spec-draft-ngl 999'),
+    '啟動自動配對 mmproj+dflash GPU 加速');
+  fs.unlinkSync(path.join(auxDir,'dflash-m-Q4_K_M.gguf'));
+  const mtpArgs = MM.buildLlamaArgs(path.join(auxDir,'m-Q4_K_M.gguf'),8080,null,{device:'cpu'}).join(' ');
+  ok(mtpArgs.includes('mtp-m-Q4_K_M.gguf') && mtpArgs.includes('--spec-type draft-mtp')
+    && mtpArgs.includes('--spec-draft-ngl 0'), '無 dflash 改配 MTP 輔助檔');
+  const builtinArgs = MM.buildLlamaArgs(path.join(auxDir,'m-MTP-Q4_K_M.gguf'),8080,false,{device:'cpu'},false).join(' ');
+  ok(!builtinArgs.includes('draft-mtp'), '停用加速不帶 MTP');
+  fs.writeFileSync(path.join(auxDir,'m-MTP-Q4_K_M.gguf'),'x');
+  const emptyDir = fs.mkdtempSync(path.join(require('os').tmpdir(),'aux2-'));
+  fs.writeFileSync(path.join(emptyDir,'m-MTP-Q4_K_M.gguf'),'x');
+  ok(MM.buildLlamaArgs(path.join(emptyDir,'m-MTP-Q4_K_M.gguf'),8080,null,{device:'cpu'}).join(' ')
+    .includes('--spec-type draft-mtp'), '內建 MTP 自動啟用');
   const mmr = fs.readFileSync(path.join(__dirname, '../src/renderer/model-manager.js'), 'utf8');
   ok(mmr.includes('data-stop-model') && mmr.includes('運行中・埠') && mmr.includes('切換啟動'), '模型清單停止/狀態/切換');
   console.log('v12.2 llama engine: ' + passed + ' passed');

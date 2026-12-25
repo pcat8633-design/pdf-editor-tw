@@ -30,11 +30,24 @@ ipcMain.handle('pending-open', async () => null);
 ipcMain.handle('app-version', async () => '5.0.0-test');
 let printBytes = null;
 ipcMain.handle('print-pdf', async (_e, b) => { printBytes = b; return true; });
+/* 列印對話框（#58 改版後）：開啟時先 list-printers 填印表機下拉，
+   預設「列印為圖像」送印走 print-html（非舊版 print-pdf）。
+   缺 stub 時 list-printers 被 app.js catch 成空清單、print-html 則會讓送印失敗，
+   且舊測試用的 input[name=pr-range] 已改為 #pr-range-seg 按鈕，流程在此中斷。 */
+ipcMain.handle('list-printers', async () => [
+  { name: '測試印表機 A', displayName: '測試印表機 A', isDefault: true, status: 0 },
+  { name: '測試印表機 B', displayName: '測試印表機 B', isDefault: false, status: 0 }]);
+let printHtmlOpts = null;
+ipcMain.handle('print-html', async (_e, opts) => { printHtmlOpts = opts; return true; });
 ipcMain.handle('open-image', async () => ({ name: 'ocr-chinese.png', dataUrl: 'data:image/png;base64,' + fs.readFileSync(path.join(ROOT, 'test/fixtures/ocr-chinese.png')).toString('base64') }));
 for (const ch of ['open-pdf','open-files','save-pdf','save-file','choose-folder',
   'save-to-folder','open-external','url-to-pdf','encrypt-pdf','sign-pdf',
   'clipboard-read','office-to-pdf','scanner-list','scanner-scan','verify-signatures',
-  'tsa-request','open-app-folder','watch-folder-start','watch-folder-stop','read-icc','check-update']) {
+  'tsa-request','open-app-folder','watch-folder-start','watch-folder-stop','read-icc','check-update',
+  'rust-engine','web-search','email-document','save-overwrite','html-to-pdf','open-folder',
+  'llm-chat','llm-test','model-search','model-files','model-download','model-cancel',
+  'model-list','model-start','model-stop','model-delete','model-status','model-runtime-install',
+  'ocr-start','ocr-recognize','ocr-cancel']) {
   ipcMain.handle(ch, async () => null);
 }
 
@@ -165,8 +178,26 @@ app.whenReady().then(async () => {
 
     const homeGroups = await ev(`Array.from(document.querySelectorAll(
       '.panel[data-panel="home"] .glabel')).map(g => g.textContent.trim())`);
-    check('首頁群組順序（wang 截圖）', JSON.stringify(homeGroups) === JSON.stringify(
-      ['工具','快照','縮放','編輯','註解','圖章','頁面','傳送']), homeGroups.join('/'));
+    /* v4.1 依 wang 截圖首頁原有「頁面/傳送」群組；v12.4 功能選單重新分類（#57，
+       見 docs-menu-inventory.md）刻意合併重複入口：頁面操作以組織頁籤為唯一入口、
+       傳送留分享頁籤與快速存取，首頁不再重複。故期望更新為現行刻意設計，
+       並在下一項斷言被移走的功能仍可達（不是空殼、不是遺失）。 */
+    check('首頁群組順序（v12.4 選單合併後，#57）', JSON.stringify(homeGroups) === JSON.stringify(
+      ['工具','快照','縮放','編輯','註解','圖章']), homeGroups.join('/'));
+    check('頁面/傳送功能仍可達（組織頁面群組/分享傳送群組/快速存取傳送）', await ev(`(() => {
+      const orgGroups = Array.from(document.querySelectorAll(
+        '.panel[data-panel="organize"] .glabel')).map(g => g.textContent.trim());
+      const shareGroups = Array.from(document.querySelectorAll(
+        '.panel[data-panel="share"] .glabel')).map(g => g.textContent.trim());
+      const orgActs = Array.from(document.querySelectorAll(
+        '.panel[data-panel="organize"] [data-act]')).map(b => b.dataset.act);
+      return orgGroups.includes('頁面') &&
+        ['rotate','blank','delpage','merge','extract','insertFrom','splitRange']
+          .every(a => orgActs.includes(a)) &&
+        shareGroups.includes('傳送') &&
+        !!document.querySelector('.panel[data-panel="share"] [data-act="v3SendTo"]') &&
+        !!document.querySelector('#quick-access [data-act="v3SendTo"]');
+    })()`));
     const editLabels = await ev(`Array.from(document.querySelectorAll(
       '.panel[data-panel="home"] .group:nth-child(4) .split .rb-lg .rb-label'))
       .map(g => g.textContent.trim())`);
@@ -509,19 +540,32 @@ app.whenReady().then(async () => {
     check('條碼/QR 加入頁面', await ev(
       `window.AppBridge.pages[window.AppBridge.current].anns.some(a => a.type === 'barcode' && a.format === 'qr')`));
 
-    /* ===== v5 列印對話框 ===== */
+    /* ===== 列印對話框（#58 程式內列印） ===== */
     await ev(`document.querySelector('#quick-access [data-act="print"]').click()`);
     await waitFor(`!document.querySelector('#modal-back').hidden`, 5000);
-    check('列印對話框欄位（份數/範圍/子集/縮放/紙張）', await ev(
-      `['pr-copies','pr-collate','pr-custom','pr-subset','pr-reverse','pr-type','pr-zoom','pr-paper','pr-orient','pr-gray']
+    check('列印對話框欄位（印表機/份數/範圍/子集/縮放/紙張）', await ev(
+      `['pr-printer','pr-copies','pr-collate','pr-custom','pr-subset','pr-reverse','pr-type','pr-zoom','pr-paper','pr-orient','pr-gray']
         .every(id => document.getElementById(id))`));
+    check('印表機下拉由 list-printers 填入且預設選取', await ev(
+      `document.querySelector('#pr-printer').value === '測試印表機 A' &&
+       document.querySelector('#pr-printer').options.length === 2`));
+    /* 自定義範圍第 1 頁、份數 2：份數由 printPlan 展開成 2 張紙，
+       下游 print-html 的 copies 固定 1 避免重複乘份數。 */
     await ev(`document.querySelector('#pr-copies').value = '2';
-      document.querySelector('input[name="pr-range"][value="custom"]').checked = true;
-      document.querySelector('#pr-custom').value = '1';`);
+      document.querySelector('#pr-range-seg button[data-v="custom"]').click();
+      const c = document.querySelector('#pr-custom');
+      c.value = '1'; c.dispatchEvent(new Event('input', { bubbles: true }));`);
+    await sleep(400);
     await clickSel('#modal-ok');
-    await sleep(1200);
-    check('列印產生 PDF 交系統列印', !!printBytes && printBytes.length > 1000,
-      printBytes ? printBytes.length + ' bytes' : 'null');
+    for (let i = 0; i < 100 && !printHtmlOpts && !printBytes; i++) await sleep(150);
+    const printImgs = printHtmlOpts && printHtmlOpts.html
+      ? (printHtmlOpts.html.match(/<img /g) || []).length : 0;
+    check('列印送出（圖像路徑 print-html，1 頁 x 2 份 = 2 張）',
+      !!printHtmlOpts && printImgs === 2 &&
+        printHtmlOpts.printer === '測試印表機 A' && printHtmlOpts.copies === 1,
+      printHtmlOpts ? 'imgs=' + printImgs + ' printer=' + printHtmlOpts.printer +
+        ' copies=' + printHtmlOpts.copies + ' html=' + printHtmlOpts.html.length + ' chars'
+        : 'printHtml=null printPdf=' + (printBytes ? printBytes.length + ' bytes' : 'null'));
 
     /* ===== 文件分頁：第二份/切換/右鍵/Ctrl+Tab/關閉 ===== */
     await openDoc(true);

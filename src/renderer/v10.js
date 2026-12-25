@@ -267,7 +267,7 @@ async function refreshLlamaBox() {
   if (!sel || !window.api.modelList) return;
   try {
     const list = await window.api.modelList({ dir: (B.store.prefs || {}).modelDir || '' });
-    llamaModels = (list.models || list || []).filter(m => !m.partial && !/mmproj/i.test(m.name));
+    llamaModels = (list.models || list || []).filter(m => !m.partial && !/(mmproj|dflash|^mtp[-_])/i.test(m.name));
     sel.innerHTML = llamaModels.length
       ? llamaModels.map((m, i) => '<option value="' + i + '">' + esc(m.name) + '</option>').join('')
       : '<option value="">（尚無已下載模型）</option>';

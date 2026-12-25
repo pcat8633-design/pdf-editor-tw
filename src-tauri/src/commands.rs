@@ -739,7 +739,7 @@ pub fn model_delete(app: tauri::AppHandle, opts: Value) -> Result<Value, String>
     if let Ok(rd) = std::fs::read_dir(&parent) {
         for e in rd.flatten() {
             let p = e.path(); let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-            if p == canon || n.contains("mmproj") || n.ends_with(".part") || n == ".model.json" {
+            if p == canon || (n.contains("mmproj") || n.contains("dflash") || n.starts_with("mtp-") || n.starts_with("mtp_")) || n.ends_with(".part") || n == ".model.json" {
                 if std::fs::remove_file(&p).is_ok() { deleted.push(p.to_string_lossy().into_owned()); }
             }
         }

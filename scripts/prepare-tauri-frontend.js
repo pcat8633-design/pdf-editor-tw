@@ -102,11 +102,45 @@ for (const m of html.matchAll(/<script[^>]+src="([^"]+)"/g)) {
   if (!fs.existsSync(path.join(out, m[1]))) missing.push(m[1]);
 }
 if (missing.length) throw new Error('dist-tauri 缺少 script：' + missing.join(', '));
-/* 打包驗證：dist 不得殘留 node_modules 路徑或裸 vendor-libs import */
-for (const name of fs.readdirSync(out)) {
-  if (!/\.(js|html)$/.test(name) || name === 'acad-ts.min.js') continue;
-  const t = fs.readFileSync(path.join(out, name), 'utf8');
-  if (t.includes('node_modules/')) throw new Error('dist-tauri/' + name + ' 殘留 node_modules 路徑');
-  if (/from\s+'vendor-libs\//.test(t)) throw new Error('dist-tauri/' + name + ' 裸 vendor-libs import（module 載入會失敗）');
+/* 打包驗證（啟動 gate）：dist 不得殘留 node_modules 路徑或裸 import
+   （v12.9.0 裸 vendor-libs import 導致 app.js 整支載入失敗、開不了檔；
+   單/雙引號、靜態 from、side-effect import、動態 import() 都要攔，
+   頂層與 lib/ 都查；acad-ts.min.js 為第三方 bundle 除外）。
+   版號字串必須與 package.json 一致，舊前端混入直接失敗。 */
+const pkgVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+/* specifier 只允許模組路徑字元，避免誤判字串裡的 from" type=" 之類文字 */
+const bareImport = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)['"](?!\/|\.\/|\.\.\/|https?:|data:|blob:)[A-Za-z0-9@][\w@./-]*['"]/;
+function checkFrontendFile(rel) {
+  const t = fs.readFileSync(path.join(out, rel), 'utf8');
+  if (t.includes('node_modules/')) throw new Error('dist-tauri/' + rel + ' 殘留 node_modules 路徑');
+  const m = t.match(bareImport);
+  if (m) throw new Error('dist-tauri/' + rel + ' 裸 import ' + m[0] + '（module 載入會失敗，須改 ./ 相對路徑）');
 }
-console.log('Tauri 前端已組裝到 dist-tauri/（script 引用全部存在）');
+for (const name of fs.readdirSync(out)) {
+  if (/\.(js|html)$/.test(name) && name !== 'acad-ts.min.js') checkFrontendFile(name);
+}
+for (const name of fs.readdirSync(path.join(out, 'lib'))) {
+  if (/\.js$/.test(name)) checkFrontendFile(path.join('lib', name));
+}
+for (const name of ['index.html', 'app.js']) {
+  const t = fs.readFileSync(path.join(out, name), 'utf8');
+  if (!t.includes('v' + pkgVersion))
+    throw new Error('dist-tauri/' + name + ' 版號字串不是 v' + pkgVersion + '（舊前端？請確認 src/renderer 已更新）');
+  const stale = [...t.matchAll(/繁中 PDF 編輯器 v(\d+\.\d+\.\d+)/g)].map(m => m[1])
+    .filter(v => v !== pkgVersion);
+  if (stale.length)
+    throw new Error('dist-tauri/' + name + ' 殘留舊版號字串 v' + stale[0] + '（應為 v' + pkgVersion + '）');
+}
+/* llama.cpp 資產：不在 dist-tauri 內，由 tauri.conf.json bundle.resources
+   把 vendor/llama.cpp 打包為 llama.cpp；對照遺失直接失敗，
+   資產未取得只警告（fresh clone 先跑 fetch 腳本），不擋前端組裝。 */
+const tauriConf = JSON.parse(fs.readFileSync(
+  path.join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+if (!tauriConf.bundle || !tauriConf.bundle.resources ||
+    tauriConf.bundle.resources['../vendor/llama.cpp'] !== 'llama.cpp')
+  throw new Error('src-tauri/tauri.conf.json 缺少 bundle.resources llama.cpp 對照');
+const llamaExe = path.join(root, 'vendor', 'llama.cpp', 'llama-server.exe');
+if (!fs.existsSync(llamaExe))
+  console.warn('警告：vendor/llama.cpp/llama-server.exe 不存在，打包前請先跑 node scripts/fetch-llama-server.js');
+console.log('Tauri 前端已組裝到 dist-tauri/（v' + pkgVersion +
+  '，script 引用全部存在、無裸 import/node_modules 殘留）');

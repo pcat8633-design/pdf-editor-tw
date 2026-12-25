@@ -7,7 +7,7 @@ let win = null;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1024, minHeight: 640,
-    title: '繁中 PDF 編輯器 v12.10.2',
+    title: '繁中 PDF 編輯器 v12.10.3',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -528,7 +528,7 @@ ipcMain.handle('model-delete', async (_e, opts) => {
   const deleted = [];
   for (const n of fs.readdirSync(path.dirname(target))) {
     const p = path.join(path.dirname(target), n);
-    if (p === target || /mmproj/i.test(n) || n.endsWith('.part') || n === '.model.json') {
+    if (p === target || /(mmproj|dflash|^mtp[-_])/i.test(n) || n.endsWith('.part') || n === '.model.json') {
       fs.rmSync(p, { force: true }); deleted.push(p);
     }
   }

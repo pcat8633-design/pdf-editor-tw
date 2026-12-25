@@ -312,6 +312,98 @@ pub fn build_llama_args(model_path: &str, port: u64, extra: &[String]) -> Vec<St
     args
 }
 
+/// 輔助檔判定：mmproj（視覺投影）/ dflash（推測解碼草稿模型）
+/// 都不能單獨啟動，下載主模型時自動配對、啟動時自動帶入。
+pub fn is_mtp_aux_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    let base = n.rsplit('/').next().unwrap_or(&n);
+    n.contains("mtp") && (base.starts_with("mtp-") || base.starts_with("mtp_")
+        || n.contains("/mtp/") || n.contains("mtp-draft") || n.contains("draft-mtp"))
+}
+pub fn has_builtin_mtp(name: &str) -> bool {
+    !is_aux_model_name(name) && name.to_lowercase().contains("mtp")
+}
+pub fn is_aux_model_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.contains("mmproj") || n.contains("dflash") || is_mtp_aux_name(name)
+}
+fn quant_tag(name: &str) -> &'static str {
+    let q = name.to_uppercase();
+    for t in ["Q4_K_M","Q8_0","Q6_K","Q5_K_M","Q4_K_S","BF16","F16","NVFP4"] {
+        if q.contains(t) { return t; }
+    }
+    ""
+}
+/// 同資料夾（含 dflash/ 子資料夾）找輔助檔：同量化優先，
+/// 其次偏好量化（mmproj F16/BF16、dflash Q4_K_M），頂層優先。
+pub fn sibling_aux(model_path: &str, needle: &str) -> Option<PathBuf> {
+    let dir = Path::new(model_path).parent()?;
+    let main_name = Path::new(model_path).file_name()?.to_string_lossy().to_string();
+    if is_aux_model_name(&main_name) { return None; }
+    let mut cands: Vec<(i32, u64, PathBuf)> = Vec::new();
+    let mut scan = |folder: &Path, top: bool, cands: &mut Vec<(i32,u64,PathBuf)>| {
+        if let Ok(rd) = std::fs::read_dir(folder) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_lowercase();
+                if n.ends_with(".gguf") && (if needle == "mtp" {
+                    is_mtp_aux_name(&n)
+                } else { n.contains(needle) }) {
+                    let mut score = if top { 10 } else { 0 };
+                    let mq = quant_tag(&main_name);
+                    if !mq.is_empty() && quant_tag(&n) == mq { score += 100; }
+                    if (needle == "dflash" || needle == "mtp") && n.contains("q4_k_m") { score += 50; }
+                    if needle == "mmproj" && (n.contains("f16") || n.contains("bf16")) { score += 50; }
+                    let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                    cands.push((score, size, e.path()));
+                }
+            }
+        }
+    };
+    scan(dir, true, &mut cands);
+    scan(&dir.join("dflash"), false, &mut cands);
+    scan(&dir.join("mtp"), false, &mut cands);
+    cands.sort_by(|a,b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    cands.into_iter().next().map(|x| x.2)
+}
+/// 輔助檔啟動參數（mmproj + dflash 推測解碼加速）。
+pub fn aux_llama_args(model_path: &str, no_mmproj: bool, no_dflash: bool, gpu: bool)
+    -> (Vec<String>, String, String) {
+    let mut args = Vec::new();
+    let mut mm_name = String::new();
+    let mut draft_name = String::new();
+    if !no_mmproj {
+        if let Some(mm) = sibling_aux(model_path, "mmproj") {
+            mm_name = mm.file_name().unwrap_or_default().to_string_lossy().to_string();
+            args.push("--mmproj".to_string());
+            args.push(mm.to_string_lossy().to_string());
+        }
+    }
+    if !no_dflash {
+        let draft = sibling_aux(model_path, "dflash")
+            .map(|d| (d, "draft-dflash"))
+            .or_else(|| sibling_aux(model_path, "mtp").map(|d| (d, "draft-mtp")));
+        if let Some((d, spec)) = draft {
+            draft_name = d.file_name().unwrap_or_default().to_string_lossy().to_string();
+            args.push("--model-draft".to_string());
+            args.push(d.to_string_lossy().to_string());
+            args.push("--spec-type".to_string());
+            args.push(spec.to_string());
+            args.push("--spec-draft-n-max".to_string());
+            args.push("15".to_string());
+            args.push("--spec-draft-ngl".to_string());
+            args.push(if gpu { "999".to_string() } else { "0".to_string() });
+        } else if has_builtin_mtp(model_path) {
+            // 內建 MTP head：不需輔助檔，啟動自動啟用推測解碼
+            draft_name = "內建 MTP".to_string();
+            args.push("--spec-type".to_string());
+            args.push("draft-mtp".to_string());
+            args.push("--spec-draft-n-max".to_string());
+            args.push("15".to_string());
+        }
+    }
+    (args, mm_name, draft_name)
+}
+
 /// 推薦清單（與 JS 版 RECOMMENDED 同步；大小為約略值，
 /// 實際以下載前即時抓取的檔案大小與授權為準）。
 pub fn recommended_json() -> Value {
@@ -1627,6 +1719,8 @@ struct Inference {
     gpu_layers: u64,
     gpu_name: String,
     device_note: String,
+    mmproj: String,
+    dflash: String,
     pid: Option<u32>,
     started_at: String,
     child: Option<Child>,
@@ -1653,7 +1747,7 @@ fn status_json(inf: &Inference) -> Value {
         "bundled": inf.bundled, "pid": inf.pid, "startedAt": inf.started_at,
         "device": inf.device, "gpuIndex": inf.gpu_index,
         "gpuLayers": inf.gpu_layers, "gpuName": inf.gpu_name,
-        "deviceNote": inf.device_note
+        "deviceNote": inf.device_note, "mmproj": inf.mmproj, "dflash": inf.dflash
     })
 }
 
@@ -1780,7 +1874,8 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
     let mut notes: Vec<String> = Vec::new();
     let mut force_cpu = false;
     let mut no_mmproj = false;
-    for _ in 0..3 {
+    let mut no_dflash = false;
+    for _ in 0..4 {
         match start_llama_once(&cur) {
             Ok(mut r) => {
                 if !notes.is_empty() {
@@ -1800,6 +1895,17 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
             }
             Err(e) => {
                 let head = e.split("【錯誤詳情】").next().unwrap_or("");
+                let lower = head.to_lowercase();
+                if !no_dflash
+                    && (e.contains("--model-draft") || e.contains("draft-mtp"))
+                    && (lower.contains("dflash") || lower.contains("mtp") || lower.contains("spec")
+                        || lower.contains("draft"))
+                {
+                    notes.push("DFlash/MTP 加速輔助檔載入失敗，已自動改為不用加速啟動（主模型正常使用，請確認 dflash 與主模型版本對應）".to_string());
+                    no_dflash = true;
+                    cur["noDflash"] = json!(true);
+                    continue;
+                }
                 if !no_mmproj
                     && e.contains("--mmproj")
                     && head.to_lowercase().contains("mmproj")
@@ -1954,20 +2060,10 @@ fn start_llama_once(opts: &Value) -> Result<Value, String> {
         let mut extra2 = extra.clone();
         extra2.extend(device_args(&device, gpu_index, gpu_layers));
         let no_mmproj = opts.get("noMmproj").and_then(|v| v.as_bool()).unwrap_or(false);
-        if !no_mmproj && !model_path.to_lowercase().contains("mmproj") {
-            if let Some(dir) = Path::new(&model_path).parent() {
-                if let Ok(rd) = std::fs::read_dir(dir) {
-                    for e in rd.flatten() {
-                        let n = e.file_name().to_string_lossy().to_lowercase();
-                        if n.contains("mmproj") && n.ends_with(".gguf") {
-                            extra2.push("--mmproj".to_string());
-                            extra2.push(e.path().to_string_lossy().to_string());
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        let no_dflash = opts.get("noDflash").and_then(|v| v.as_bool()).unwrap_or(false);
+        let (aux_args, aux_mmproj, aux_dflash) =
+            aux_llama_args(&model_path, no_mmproj, no_dflash, device == "gpu");
+        extra2.extend(aux_args);
         let args = build_llama_args(&model_path, port, &extra2);
         let err_context = format!(
             "llama-server：{}；模型：{}；啟動參數：{}；工作目錄：{}；執行裝置：{}",
@@ -2079,7 +2175,13 @@ fn start_llama_once(opts: &Value) -> Result<Value, String> {
                 server_source: server_source.clone(),
                 bundled,
                 device: device.clone(), gpu_index, gpu_layers,
-                gpu_name: gpu_name.clone(), device_note: device_note.clone(),
+                gpu_name: gpu_name.clone(),
+                device_note: format!("{}{}{}", device_note,
+                    if aux_mmproj.is_empty() { String::new() }
+                    else { format!("；輔助檔・視覺 mmproj 已配對（{}）", aux_mmproj) },
+                    if aux_dflash.is_empty() { String::new() }
+                    else { format!("；輔助檔・DFlash/MTP 加速已配對（{}）", aux_dflash) }),
+                mmproj: aux_mmproj.clone(), dflash: aux_dflash.clone(),
                 pid: Some(pid),
                 started_at: now_string(),
                 child: Some(child),
@@ -2223,6 +2325,7 @@ fn start_ollama(
         bundled: false,
         device: String::new(), gpu_index: 0, gpu_layers: 0,
         gpu_name: String::new(), device_note: String::new(),
+        mmproj: String::new(), dflash: String::new(),
         pid: None,
         started_at: now_string(),
         child: None,
@@ -2775,6 +2878,37 @@ mod tests {
             build_llama_args("C:\\models\\m.gguf", 18080, &[]),
             vec!["--model", "C:\\models\\m.gguf", "--host", "127.0.0.1", "--port", "18080"]
         );
+        // 輔助檔自動配對：mmproj + dflash（同量化優先）
+        let aux_dir = std::env::temp_dir().join(format!("aux-pair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&aux_dir);
+        std::fs::create_dir_all(&aux_dir).unwrap();
+        for n in ["m-Q4_K_M.gguf","mmproj-m-Q4_K_M.gguf","dflash-m-Q8_0.gguf",
+                  "dflash-m-Q4_K_M.gguf","mtp-m-Q4_K_M.gguf"] {
+            std::fs::write(aux_dir.join(n), b"x").unwrap();
+        }
+        let main = aux_dir.join("m-Q4_K_M.gguf").to_string_lossy().to_string();
+        let (args, mm, draft) = aux_llama_args(&main, false, false, true);
+        assert_eq!(mm, "mmproj-m-Q4_K_M.gguf");
+        assert_eq!(draft, "dflash-m-Q4_K_M.gguf");
+        let joined = args.join(" ");
+        assert!(joined.contains("--mmproj") && joined.contains("--model-draft")
+            && joined.contains("--spec-type draft-dflash")
+            && joined.contains("--spec-draft-ngl 999"), "{}", joined);
+        std::fs::remove_file(aux_dir.join("dflash-m-Q4_K_M.gguf")).unwrap();
+        std::fs::remove_file(aux_dir.join("dflash-m-Q8_0.gguf")).unwrap();
+        let (args2, _, draft2) = aux_llama_args(&main, false, false, false);
+        assert_eq!(draft2, "mtp-m-Q4_K_M.gguf");
+        assert!(args2.join(" ").contains("--spec-type draft-mtp"));
+        assert!(is_aux_model_name("mtp-m-Q4_K_M.gguf"));
+        assert!(!is_aux_model_name("m-MTP-Q4_K_M.gguf") && has_builtin_mtp("m-MTP-Q4_K_M.gguf"));
+        let builtin = aux_dir.join("m-MTP-Q4_K_M.gguf");
+        std::fs::write(&builtin, b"x").unwrap();
+        std::fs::remove_file(aux_dir.join("mtp-m-Q4_K_M.gguf")).unwrap();
+        let (args3, _, draft3) = aux_llama_args(
+            builtin.to_str().unwrap(), true, false, false);
+        assert_eq!(draft3, "內建 MTP");
+        assert!(args3.join(" ").contains("--spec-type draft-mtp"));
+        let _ = std::fs::remove_dir_all(&aux_dir);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

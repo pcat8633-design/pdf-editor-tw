@@ -1,0 +1,121 @@
+/* 模型選檔主輔分開（截圖 0a360275 回歸）UI 實測。
+   mmproj/dflash/mtp 輔助檔不可選、不標推薦/品質較好；
+   下載主模型自動配對輔助檔。
+   執行：xvfb-run -a npx electron --no-sandbox test/ui-model-file-select-test.js */
+const { app, BrowserWindow, ipcMain } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const ROOT = path.join(__dirname, '..');
+app.commandLine.appendSwitch('no-sandbox');
+app.disableHardwareAcceleration();
+let store = {};
+ipcMain.handle('store-get', async () => store);
+ipcMain.handle('store-set', async (_e, d) => { store = Object.assign({}, store, d); return store; });
+ipcMain.handle('read-font', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/NotoSansTC-Regular.otf'))));
+ipcMain.handle('read-icc', async () => new Uint8Array(fs.readFileSync(path.join(ROOT, 'assets/sRGB.icc'))));
+for (const ch of ['open-pdf','open-files','open-external','save-pdf','save-file','choose-folder',
+  'encrypt-pdf','sign-pdf','office-to-pdf','scanner-list','scanner-scan','verify-signatures',
+  'tsa-request','pending-open','app-version','read-file-path','open-image','save-overwrite',
+  'save-to-folder','email-document','url-to-pdf','html-to-pdf','ocr-start','ocr-recognize',
+  'ocr-cancel','check-update','open-app-folder','watch-folder-start','watch-folder-stop',
+  'rust-engine','llm-chat','llm-test','model-cancel','model-start','model-stop',
+  'model-runtime-install','list-printers','print-html','print-pdf','clipboard-read',
+  'clipboard-write-text','clipboard-write-image'])
+  ipcMain.handle(ch, async () => null);
+const FILES = [
+  { name: 'mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf', size: 1500000000 },
+  { name: 'dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf', size: 1800000000 },
+  { name: 'dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf', size: 2800000000 },
+  { name: 'mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf', size: 1900000000 },
+  { name: 'dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf', size: 2800000000 },
+  { name: 'mtp-Muse-Glimmer-1.5-30B-Q4_K_M.gguf', size: 900000000 },
+  { name: 'Muse-Glimmer-1.5-30B-UD-IQ2_XXS.gguf', size: 10000000000 },
+  { name: 'Muse-Glimmer-1.5-30B-Q4_K_M.gguf', size: 17000000000 },
+  { name: 'Muse-Glimmer-1.5-30B-MTP-Q8_0.gguf', size: 30000000000 }];
+let models = [];
+const downloads = [];
+ipcMain.handle('model-list', async () => ({ dir: 'C:\\models', models, recommended: [] }));
+ipcMain.handle('model-status', async () => ({ dir: 'C:\\models', llamaServer: { found: true }, ollama: { ok: false } }));
+ipcMain.handle('model-search', async () => [{ id: 'unsloth/Muse-Glimmer-1.5-30B-GGUF',
+  downloads: 100, likes: 10, license: 'apache-2.0' }]);
+ipcMain.handle('model-files', async () => ({ id: 'unsloth/Muse-Glimmer-1.5-30B-GGUF',
+  license: 'apache-2.0', files: FILES }));
+ipcMain.handle('model-download', async (_e, o) => {
+  downloads.push(o.fileName);
+  models = models.concat([{ name: o.fileName.split('/').pop(),
+    repoFolder: 'unsloth__Muse-Glimmer-1.5-30B-GGUF', size: 1000, partial: false,
+    path: 'C:\\models\\unsloth__Muse-Glimmer-1.5-30B-GGUF\\' + o.fileName.split('/').pop() }]);
+  return { path: 'C:\\models\\unsloth__Muse-Glimmer-1.5-30B-GGUF\\' + o.fileName, size: 1000 };
+});
+let pass = 0, fail = 0;
+const ok = (c, n) => { if (c) { pass++; console.log('  ok', n); } else { fail++; console.log('  FAIL', n); } };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+app.whenReady().then(async () => {
+  const win = new BrowserWindow({ width: 1600, height: 972, show: true,
+    webPreferences: { preload: path.join(ROOT, 'src/preload.js'), contextIsolation: true } });
+  const errors = [];
+  win.webContents.on('console-message', (_e, level, msg) => { if (level >= 3) errors.push(msg); });
+  await win.loadFile(path.join(ROOT, 'src/renderer/index.html'));
+  await sleep(1500);
+  const js = s => win.webContents.executeJavaScript(s);
+  const cls = await js(`(()=>{const T=window.ModelManagerUI._test;return {
+    dflash:T.classifyModelFile('dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf'),
+    mtpAux:T.classifyModelFile('mtp-Muse-Glimmer-1.5-30B-Q4_K_M.gguf'),
+    mtpMain:T.classifyModelFile('Muse-Glimmer-1.5-30B-MTP-Q8_0.gguf'),
+    builtin:T.hasBuiltinMtp('Muse-Glimmer-1.5-30B-MTP-Q8_0.gguf'),
+    note:T.modelFileNote({name:'dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf'}),
+    pair:T.pickAuxPair(${JSON.stringify(FILES)},'Muse-Glimmer-1.5-30B-Q4_K_M.gguf','dflash').name}})()`);
+  ok(cls.dflash.kind === 'aux' && cls.mtpAux.kind === 'aux' && cls.mtpMain.kind === 'main'
+    && cls.builtin, '分類 dflash/mtp 輔助、MTP 主模型 ' + JSON.stringify(cls));
+  ok(/不能單獨/.test(cls.note) && /不代表主模型品質/.test(cls.note)
+    && !/^推薦/.test(cls.note), 'dflash 說明不誤導品質');
+  ok(cls.pair === 'dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf', '配對同量化頂層 dflash');
+  await js(`window.ModelManagerUI.openPanel();0`);
+  await sleep(1000);
+  await js(`document.getElementById('mm-search').value='glimmer';
+    document.getElementById('mm-search-btn').click();0`);
+  await sleep(800);
+  await js(`document.querySelector('[data-result]').click();0`);
+  await sleep(800);
+  const st = await js(`(()=>{const box=document.getElementById('mm-files');
+    const opts=[...box.querySelectorAll('.mm-file-opt')];
+    const checked=box.querySelector('input[name="mm-file-radio"]:checked');
+    return {text:box.textContent,
+      order:opts.map(o=>o.querySelector('b').textContent),
+      disabled:opts.map(o=>o.querySelector('input').disabled),
+      checkedName:checked?checked.closest('.mm-file-opt').querySelector('b').textContent:''}})()`);
+  ok(st.text.includes('主模型（可獨立下載啟動）') && st.text.includes('輔助檔案（不能單獨使用'),
+    '主輔分組標題');
+  ok(st.order[0].includes('UD-IQ2') && st.order[2].includes('MTP-Q8')
+    && st.order[3].startsWith('mmproj'), '主模型排在輔助檔前 ' + st.order.join(','));
+  ok(st.disabled.slice(0,3).every(d=>!d) && st.disabled.slice(3).every(d=>d),
+    '輔助檔 radio 全部停用');
+  ok(st.checkedName === 'Muse-Glimmer-1.5-30B-Q4_K_M.gguf',
+    '預設選推薦主模型 Q4_K_M（非第一個輔助檔）' + st.checkedName);
+  ok(st.text.includes('量化怎麼選') && st.text.includes('不代表主模型品質'),
+    '量化白話說明');
+  ok(!/dflash[^\n]*\n推薦/.test(st.text) && !st.text.includes('品質較好，檔案較大'),
+    '輔助檔不再標推薦/品質較好');
+  await js(`document.getElementById('mm-file-download').click();0`);
+  await sleep(800);
+  const modal = await js(`document.getElementById('modal-body').innerText`);
+  ok(modal.includes('自動配對下載輔助檔') && modal.includes('mmproj-Muse')
+    && modal.includes('dflash-Muse') && modal.includes('mtp-Muse'),
+    '下載確認列出自動配對輔助檔');
+  await js(`document.getElementById('modal-ok').click();0`);
+  await sleep(2500);
+  ok(JSON.stringify(downloads) === JSON.stringify([
+    'Muse-Glimmer-1.5-30B-Q4_K_M.gguf',
+    'mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf',
+    'dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf',
+    'mtp-Muse-Glimmer-1.5-30B-Q4_K_M.gguf']),
+    '主模型+mmproj+dflash+mtp 自動配對下載 ' + downloads.join(','));
+  const local = await js(`document.getElementById('mm-local').innerText`);
+  ok(local.includes('視覺 mmproj 已配對') && local.includes('DFlash 加速已配對')
+    && local.includes('MTP 加速已配對'), '已下載清單標明輔助檔配對');
+  ok(!local.includes('dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf\n'),
+    '輔助檔不當主模型列出');
+  ok(errors.length === 0, 'console error 0' + (errors[0] ? ' ' + errors[0] : ''));
+  console.log(`ui-model-file-select-test: ${pass} pass, ${fail} fail`);
+  app.exit(fail ? 1 : 0);
+});

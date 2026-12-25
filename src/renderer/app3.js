@@ -250,6 +250,27 @@ function refreshScrollAnns(idx, draft) {
   if (!holder || !B.drawAnnsToCanvas) return;
   B.drawAnnsToCanvas(holder.querySelector('canvas.ann'), idx, scrollScale, draft);
 }
+/* 跨頁選字：依視窗座標找指標所在的頁（頁間空隙取最近頁，
+   雙頁連續以欄位距離分辨左右頁），換算成該頁 PDF 座標。 */
+function scrollPageAtClient(clientX, clientY) {
+  let best = null;
+  scrollPool.forEach((holder, idx) => {
+    const ov = holder.querySelector('canvas.ann');
+    if (!ov) return;
+    const r = ov.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const dx = clientX < r.left ? r.left - clientX
+      : (clientX > r.right ? clientX - r.right : 0);
+    const dy = clientY < r.top ? r.top - clientY
+      : (clientY > r.bottom ? clientY - r.bottom : 0);
+    const score = dx * dx + dy * dy;
+    if (!best || score < best.score) best = { idx, score, rect: r };
+  });
+  if (!best || !B.pages[best.idx]) return null;
+  const [px, py] = B.viewToPdfAlt(clientX - best.rect.left,
+    clientY - best.rect.top, B.pages[best.idx], scrollScale);
+  return { idx: best.idx, px, py };
+}
 function bindScrollPageEdit(holder, idx) {
   const ov = holder.querySelector('canvas.ann');
   if (!ov || ov.dataset.bound) return;
@@ -264,6 +285,82 @@ function bindScrollPageEdit(holder, idx) {
   const rectFrom = (p0, p1) => ({
     x: Math.min(p0[0], p1[0]), y: Math.min(p0[1], p1[1]),
     w: Math.abs(p1[0] - p0[0]), h: Math.abs(p1[1] - p0[1]) });
+  /* 跨頁選字拖曳：move/up 掛 document，不靠 pointer capture
+     （指標移到另一頁 canvas 後，起始 canvas 收不到事件，舊版選取就停在起始頁）。
+     指標靠捲動區上下緣時自動捲動，下一頁還沒露出也能拖過去。 */
+  let textSelDoc = null;
+  const stopTextSelDoc = () => {
+    if (!textSelDoc) return;
+    document.removeEventListener('pointermove', textSelDoc.move);
+    document.removeEventListener('pointerup', textSelDoc.up);
+    document.removeEventListener('pointercancel', textSelDoc.up);
+    if (textSelDoc.timer) clearInterval(textSelDoc.timer);
+    textSelDoc = null;
+  };
+  const updateTextSel = async (d, clientX, clientY) => {
+    d.lastClient = [clientX, clientY];
+    if (!d.ready || !d.anchor) return;
+    const seq = ++d.seq; // 非同步跨頁組裝只認最新位置，舊結果不覆寫
+    const target = scrollPageAtClient(clientX, clientY) ||
+      { idx, px: d.last[0], py: d.last[1] };
+    if (target.idx === idx) {
+      d.last = [target.px, target.py];
+      const caret = B.caretFromPoint(d.lines, target.px, target.py);
+      if (caret) B.setTextSelection(
+        B.selectionFromCarets(d.lines, d.anchor, caret, idx), true);
+      return;
+    }
+    const endLines = await B.getTextLines(B.pages[target.idx]).catch(() => []);
+    if (seq !== d.seq) return;
+    const endCaret = B.caretFromPoint(endLines, target.px, target.py);
+    if (!endCaret) return;
+    const sel = await B.selectionAcrossPages(idx, d.anchor, target.idx, endCaret);
+    if (seq !== d.seq) return;
+    B.setTextSelection(sel, true);
+  };
+  const textSelStatus = () => {
+    const sel = B.selection;
+    B.status(sel && sel.text
+      ? '已選取 ' + sel.text.length + ' 字' +
+        (sel.pages && sel.pages.length > 1 ? '（跨 ' + sel.pages.length + ' 頁）' : '') +
+        '，Ctrl+C 複製'
+      : '選取文字：拖曳經過文字即可選取');
+  };
+  const startTextSelDoc = (d) => {
+    stopTextSelDoc();
+    const doc = { timer: null, dir: 0 };
+    doc.move = (ev) => {
+      if (drag !== d) return;
+      updateTextSel(d, ev.clientX, ev.clientY);
+      const sv = $('#scroll-view');
+      if (!sv) return;
+      const r = sv.getBoundingClientRect();
+      doc.dir = ev.clientY < r.top + 48 ? -1 : (ev.clientY > r.bottom - 48 ? 1 : 0);
+      if (!doc.dir) {
+        if (doc.timer) { clearInterval(doc.timer); doc.timer = null; }
+        return;
+      }
+      if (doc.timer) return;
+      doc.timer = setInterval(() => {
+        if (drag !== d || !doc.dir) return;
+        sv.scrollTop += doc.dir * 16;
+        updateScrollVisible();
+        if (d.lastClient) updateTextSel(d, d.lastClient[0], d.lastClient[1]);
+      }, 40);
+    };
+    doc.up = async (ev) => {
+      if (drag !== d) return;
+      drag = null;
+      stopTextSelDoc();
+      d.finished = true;
+      await updateTextSel(d, ev.clientX, ev.clientY);
+      if (d.ready) textSelStatus();
+    };
+    textSelDoc = doc;
+    document.addEventListener('pointermove', doc.move);
+    document.addEventListener('pointerup', doc.up);
+    document.addEventListener('pointercancel', doc.up);
+  };
   ov.addEventListener('pointerdown', async (e) => {
     if (e.button !== 0 || !scrollMode) return;
     const tool = B.tool;
@@ -331,17 +428,18 @@ function bindScrollPageEdit(holder, idx) {
       }
       // 先同步建立 drag，文字載入期間的 move/up 不遺失（快速拖曳競態）
       drag = { kind: 'textsel', lines: null, anchor: null,
-        start: [px, py], last: [px, py], ready: false, finished: false };
+        start: [px, py], last: [px, py], lastClient: [e.clientX, e.clientY],
+        seq: 0, ready: false, finished: false };
       const d = drag;
-      B.status('選取文字：拖曳選取第 ' + (idx + 1) + ' 頁文字，放開後 Ctrl+C 複製');
+      startTextSelDoc(d); // 跨頁拖曳在 document 追蹤，見上方說明
+      B.status('選取文字：拖曳選取第 ' + (idx + 1) + ' 頁文字，可跨頁，放開後 Ctrl+C 複製');
       const lines = await B.getTextLines(B.pages[idx]).catch(() => []);
       d.lines = lines;
       d.anchor = B.caretFromPoint(lines, d.start[0], d.start[1]);
       d.ready = true;
-      if (d.anchor) B.setTextSelection(B.selectionFromCarets(
-        lines, d.anchor, B.caretFromPoint(lines, d.last[0], d.last[1]), idx), true);
-      if (d.finished && B.selection && B.selection.text)
-        B.status('已選取 ' + B.selection.text.length + ' 字，Ctrl+C 複製');
+      if (d.anchor && d.lastClient)
+        await updateTextSel(d, d.lastClient[0], d.lastClient[1]);
+      if (d.finished) textSelStatus();
       return;
     }
     if (tool === 'editannot') {
@@ -382,16 +480,8 @@ function bindScrollPageEdit(holder, idx) {
       }
       return;
     }
+    if (drag.kind === 'textsel') return; // document 層級處理（跨頁）
     const { px, py } = pos(e);
-    if (drag.kind === 'textsel') {
-      drag.last = [px, py];
-      if (drag.ready && drag.anchor) {
-        const caret = B.caretFromPoint(drag.lines, px, py);
-        if (caret) B.setTextSelection(
-          B.selectionFromCarets(drag.lines, drag.anchor, caret, idx), true);
-      }
-      return;
-    }
     if (drag.kind === 'move') {
       const dx = px - drag.last[0], dy = py - drag.last[1];
       if (dx || dy) {
@@ -430,7 +520,7 @@ function bindScrollPageEdit(holder, idx) {
     refreshScrollAnns(idx, draft);
   });
   ov.addEventListener('pointerup', async (e) => {
-    if (!drag) return;
+    if (!drag || drag.kind === 'textsel') return; // textsel 由 document 處理（跨頁）
     const d = drag; drag = null;
     const { px, py } = pos(e);
     if (d.kind === 'move') {
@@ -440,16 +530,6 @@ function bindScrollPageEdit(holder, idx) {
       return;
     }
     if (d.kind === 'pan') return;
-    if (d.kind === 'textsel') {
-      d.last = [px, py]; d.finished = true;
-      if (d.ready && d.anchor) B.setTextSelection(B.selectionFromCarets(
-        d.lines, d.anchor, B.caretFromPoint(d.lines, px, py), idx), true);
-      const sel = B.selection;
-      B.status(sel && sel.text
-        ? '已選取 ' + sel.text.length + ' 字，Ctrl+C 複製'
-        : '選取文字：拖曳經過文字即可選取');
-      return;
-    }
     const r = rectFrom(d.start, [px, py]);
     if (d.tool === 'crop') {
       B.pushHistory();

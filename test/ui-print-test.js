@@ -43,7 +43,10 @@ app.whenReady().then(async () => {
   await js(`window.__fixture = new Uint8Array(${JSON.stringify(Array.from(bytes))})`);
   await js(`window.AppBridge.openDocument('print.pdf', window.__fixture, null, false)`);
   await sleep(1000);
-  // 點列印（快速存取或檔案頁籤）
+  // 點列印（快速存取或檔案頁籤）；先清上次執行記住的列印視窗大小，
+  // 否則起始寬度受 localStorage 殘留影響，拖曳拉伸斷言不 deterministic
+  //（拖曳下限 720px 是刻意 clamp，起始 780 時拖 -160 只會到 720）。
+  await js(`localStorage.removeItem('printModalSize')`);
   const clicked = await js(`(()=>{const b=document.querySelector('[data-act="print"]');if(b){b.click();return true}return false})()`);
   ok(clicked, '點列印按鈕');
   await sleep(1200);

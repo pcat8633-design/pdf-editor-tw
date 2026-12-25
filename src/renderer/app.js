@@ -511,7 +511,10 @@ async function renderPage() {
   $('#page-input').value = current + 1;
   $('#page-total').textContent = pages.length;
   $('#zoom-label').textContent = Math.round(scale * 100) + '%';
-  if (selection && selection.page === current) highlightRects(selection.rects, 'sel-box');
+  const selSeg = selection && (selection.pageRects && selection.pageRects.length
+    ? selection.pageRects.find(s => s.page === current)
+    : (selection.page === current ? selection : null));
+  if (selSeg) highlightRects(selSeg.rects, 'sel-box');
   else if (lastHighlight && lastHighlight.page === current) highlightRects(lastHighlight.rects, lastHighlight.cls);
   drawOverlay();
   renderFormLayer();
@@ -762,7 +765,8 @@ async function altClickAnn(pageIdx, px, py, ctx) {
       x: px - pendingPlace.w / 2, y: py - pendingPlace.h / 2,
       w: pendingPlace.w, h: pendingPlace.h }, pageIdx);
     pendingPlace = null;
-    status('已放上第 ' + (pageIdx + 1) + ' 頁，可拖曳移動');
+    selectPlacedImage(ann);
+    status('已放上第 ' + (pageIdx + 1) + ' 頁：拖曳移動，拉四角/四邊控制點調整大小（Shift+角點等比例）');
     return ann;
   }
   if (tool === 'text' || tool === 'typewriter') {
@@ -2739,6 +2743,18 @@ function addAnn(ann, pageIdx, opts) {
   if (pageIdx != null && pageIdx !== current) renderSecondPage();
   return ann;
 }
+/* 貼上/放置圖片後現地選取：切到選取工具並立刻顯示八個調整大小控制點
+   （共用 ux.js 的控制點機制）。不切工具時控制點不顯示，使用者會以為
+   貼上的圖片無法調整大小（截圖 d93a72b4）。 */
+function selectPlacedImage(ann) {
+  if (!ann) return ann;
+  selectedId = ann.id;
+  multiSel.clear(); multiSel.add(ann.id);
+  setTool('select');
+  drawOverlay(); updateProps();
+  if (window.UxLayer && window.UxLayer.drawHandles) window.UxLayer.drawHandles();
+  return ann;
+}
 function annPageIndex(id) {
   return pages.findIndex(pg => (pg.anns || []).some(a => a.id === id));
 }
@@ -2930,35 +2946,80 @@ function selectionFromCarets(lines, a, b, pageIdx) {
   if (!text.trim()) return null;
   return { text, rects, page: pageIdx, start: s, end: e };
 }
+/* 跨頁選取（連續/雙頁連續拖曳跨頁）：文字依閱讀順序串接，
+   page/rects 保留第一頁（舊消費者相容），pageRects 逐頁高亮/標記用。 */
+async function selectionAcrossPages(startIdx, anchor, endIdx, endCaret) {
+  if (!anchor || !endCaret || !pages[startIdx] || !pages[endIdx]) return null;
+  if (startIdx === endIdx) {
+    const lines = await getTextLines(pages[startIdx]).catch(() => []);
+    return selectionFromCarets(lines, anchor, endCaret, startIdx);
+  }
+  const lo = Math.min(startIdx, endIdx), hi = Math.max(startIdx, endIdx);
+  const loCaret = startIdx === lo ? anchor : endCaret;
+  const hiCaret = startIdx === lo ? endCaret : anchor;
+  const segs = [];
+  for (let pi = lo; pi <= hi; pi++) {
+    const pg = pages[pi];
+    if (!pg || pg.blank || pg.imageDataUrl) continue;
+    const lines = await getTextLines(pg).catch(() => []);
+    if (!lines.length) continue;
+    const last = lines[lines.length - 1];
+    const from = pi === lo ? loCaret : { line: 0, char: 0 };
+    const to = pi === hi ? hiCaret : { line: last.index, char: last.chars.length };
+    const seg = selectionFromCarets(lines, from, to, pi);
+    if (seg) segs.push(seg);
+  }
+  if (!segs.length) return null;
+  if (segs.length === 1) return segs[0];
+  return {
+    text: segs.map(s => s.text).join('\n'),
+    rects: segs[0].rects, page: segs[0].page,
+    endPage: segs[segs.length - 1].page,
+    pages: segs.map(s => s.page),
+    pageRects: segs.map(s => ({ page: s.page, rects: s.rects, text: s.text })),
+    start: segs[0].start, end: segs[segs.length - 1].end
+  };
+}
 function drawContinuousSelection(sel) {
   document.querySelectorAll('.sel-box-continuous').forEach(el => el.remove());
   if (!sel || !sel.rects) return;
-  const holders = document.querySelectorAll(
-    '#scroll-view .scroll-page[data-idx="' + sel.page + '"], ' +
-    '.split-cont-page[data-idx="' + sel.page + '"], ' +
-    '#page-holder2[data-idx="' + sel.page + '"]');
-  holders.forEach(holder => {
-    const inScroll = !!holder.closest('#scroll-view');
-    const sv = inScroll && window.ScrollView ? window.ScrollView.getScale() : scale;
-    sel.rects.forEach(r => {
-      const c1 = pdfToViewAlt(r.x, r.y + r.h, pages[sel.page], sv);
-      const c2 = pdfToViewAlt(r.x + r.w, r.y, pages[sel.page], sv);
-      const div = document.createElement('div');
-      div.className = 'sel-box sel-box-continuous';
-      div.style.left = Math.min(c1[0], c2[0]) + 'px';
-      div.style.top = Math.min(c1[1], c2[1]) + 'px';
-      div.style.width = Math.abs(c2[0] - c1[0]) + 'px';
-      div.style.height = Math.max(4, Math.abs(c2[1] - c1[1])) + 'px';
-      holder.appendChild(div);
+  const segs = sel.pageRects && sel.pageRects.length
+    ? sel.pageRects : [{ page: sel.page, rects: sel.rects }];
+  segs.forEach(seg => {
+    const holders = document.querySelectorAll(
+      '#scroll-view .scroll-page[data-idx="' + seg.page + '"], ' +
+      '.split-cont-page[data-idx="' + seg.page + '"], ' +
+      '#page-holder2[data-idx="' + seg.page + '"]');
+    holders.forEach(holder => {
+      const inScroll = !!holder.closest('#scroll-view');
+      const sv = inScroll && window.ScrollView ? window.ScrollView.getScale() : scale;
+      seg.rects.forEach(r => {
+        const c1 = pdfToViewAlt(r.x, r.y + r.h, pages[seg.page], sv);
+        const c2 = pdfToViewAlt(r.x + r.w, r.y, pages[seg.page], sv);
+        const div = document.createElement('div');
+        div.className = 'sel-box sel-box-continuous';
+        div.style.left = Math.min(c1[0], c2[0]) + 'px';
+        div.style.top = Math.min(c1[1], c2[1]) + 'px';
+        div.style.width = Math.abs(c2[0] - c1[0]) + 'px';
+        div.style.height = Math.max(4, Math.abs(c2[1] - c1[1])) + 'px';
+        holder.appendChild(div);
+      });
     });
   });
 }
 function setTextSelection(sel, silent) {
   selection = sel;
   if (sel) {
-    highlightRects(sel.rects, 'sel-box');
+    // 主頁高亮只畫目前頁那一段（跨頁/他頁選取由 drawContinuousSelection 畫）
+    const seg = sel.pageRects && sel.pageRects.length
+      ? sel.pageRects.find(s => s.page === current)
+      : (sel.page === current ? sel : null);
+    if (seg) highlightRects(seg.rects, 'sel-box');
+    else { lastHighlight = null; $('#search-layer').innerHTML = ''; }
     drawContinuousSelection(sel); // #108 連續/分割連續也要看得到選取
-    if (!silent) status('已選取 ' + sel.text.length + ' 字，Ctrl+C 複製，右鍵可加入書籤/標記');
+    if (!silent) status('已選取 ' + sel.text.length + ' 字' +
+      (sel.pages && sel.pages.length > 1 ? '（跨 ' + sel.pages.length + ' 頁）' : '') +
+      '，Ctrl+C 複製，右鍵可加入書籤/標記');
   } else {
     lastHighlight = null;
     $('#search-layer').innerHTML = '';
@@ -3131,11 +3192,13 @@ function bindOverlay() {
     }
     lastTextClick = { t: nowMs, x: vx, y: vy, count: clickCount };
     if (pendingPlace) {
-      addAnn({ type: pendingPlace.type, dataUrl: pendingPlace.dataUrl,
+      const placedType = pendingPlace.type;
+      const ann = addAnn({ type: pendingPlace.type, dataUrl: pendingPlace.dataUrl,
         x: px - pendingPlace.w / 2, y: py - pendingPlace.h / 2, w: pendingPlace.w, h: pendingPlace.h });
-      status(pendingPlace.type === 'signature' ? '簽名已放上，可拖曳移動' : '圖片已放上，可拖曳移動');
       pendingPlace = null;
-      setTool('select');
+      selectPlacedImage(ann);
+      status((placedType === 'signature' ? '簽名已放上' : '圖片已放上') +
+        '：拖曳移動，拉四角/四邊控制點調整大小（Shift+角點等比例）');
       return;
     }
     if (['polygon', 'polyline', 'measureDist', 'measurePerim', 'measureArea'].includes(tool)) {
@@ -4940,7 +5003,22 @@ async function pasteClipboardAt(pageIdx, px, py) {
   if (!clip || (!clip.imageDataUrl && !(clip.text || '').trim())) { status('剪貼簿是空的，請先複製圖片或文字'); return null; }
   const pi = pageIdx == null ? current : pageIdx;
   const page = pages[pi]; const dims = (page.blank || page.imageDataUrl ? { w: page.w, h: page.h } : (sources[page.src] && sources[page.src].dims[page.srcIndex])) || curDims || { w: 595, h: 842 };
-  const cx = px == null ? dims.w / 2 : px, cy = py == null ? dims.h / 2 : py;
+  let cx = px == null ? dims.w / 2 : px, cy = py == null ? dims.h / 2 : py;
+  if (px == null && pi === current) {
+    /* Ctrl+V 無指定位置：貼在目前可見區中心，不是頁面中心。
+       放大檢視時貼頁面中心，圖片與控制點可能整塊落在畫面外。 */
+    const ov = $('#overlay'), wrap = $('#viewer-wrap');
+    if (ov && wrap) {
+      const r = ov.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+      const l = Math.max(r.left, wr.left), rr = Math.min(r.right, wr.right);
+      const t = Math.max(r.top, wr.top), bb = Math.min(r.bottom, wr.bottom);
+      if (rr - l > 40 && bb - t > 40) {
+        const pv = viewToPdf((l + rr) / 2 - r.left, (t + bb) / 2 - r.top);
+        cx = Math.max(0, Math.min(dims.w, pv[0]));
+        cy = Math.max(0, Math.min(dims.h, pv[1]));
+      }
+    }
+  }
   if (clip.imageDataUrl) {
     const ann = await new Promise(resolve => {
       const el = new Image();
@@ -4952,7 +5030,10 @@ async function pasteClipboardAt(pageIdx, px, py) {
       el.onerror = () => resolve(null);
       el.src = clip.imageDataUrl;
     });
-    if (ann) status('已貼上圖片，可拖曳移動、拉控制點調整大小');
+    if (ann) {
+      selectPlacedImage(ann);
+      status('已貼上圖片：拖曳移動，拉四角/四邊控制點調整大小（Shift+角點等比例）');
+    }
     return ann;
   }
   const text = clip.text.trim();
@@ -5550,16 +5631,21 @@ async function createFromImagesFrom(files) {
 function markSelection(type) {
   if (!selection) { status('請先拖曳選取原文文字'); return; }
   const o = opts();
-  const ann = { type, rects: selection.rects, color: type === 'highlight' ? '#ffee58' : o.color,
-    lineWidth: o.lineWidth, opacity: o.opacity, text: selection.text.slice(0, 80) };
-  const targetPage = selection.page;
-  if (targetPage !== current) { goPage(targetPage); }
+  // 跨頁選取逐頁各建一個標記（同一步 Undo），不只標第一頁
+  const segs = selection.pageRects && selection.pageRects.length
+    ? selection.pageRects : [{ page: selection.page, rects: selection.rects, text: selection.text }];
+  if (segs[0].page !== current) { goPage(segs[0].page); }
   pushHistory();
-  ann.id = uid++;
-  pages[targetPage].anns.push(ann);
-  selectedId = ann.id;
+  segs.forEach(seg => {
+    const ann = { type, rects: seg.rects, color: type === 'highlight' ? '#ffee58' : o.color,
+      lineWidth: o.lineWidth, opacity: o.opacity,
+      text: (seg.text || selection.text).slice(0, 80), id: uid++ };
+    pages[seg.page].anns.push(ann);
+    selectedId = ann.id;
+  });
   drawOverlay(); buildAnnotList(); updateProps();
-  status('已標記選取文字');
+  if (window.ScrollView) window.ScrollView.refreshAnns();
+  status('已標記選取文字' + (segs.length > 1 ? '（跨 ' + segs.length + ' 頁）' : ''));
 }
 function alignAnns(mode) {
   if (!pages.length) { status('請先開啟 PDF'); return; }
@@ -6609,7 +6695,7 @@ Object.assign(actions, {
     status('偏好設定已儲存');
   },
   about: async () => {
-    await showModal('關於繁中 PDF 編輯器 v12.10.2',
+    await showModal('關於繁中 PDF 編輯器 v12.10.3',
       '<p>原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +
       'OCR 使用開源 Tesseract（繁中+英文），準確率可能低於商業引擎。AI 助理依需求不做。</p>');
@@ -6846,7 +6932,7 @@ window.AppBridge = {
   get actions() { return actions; },
   deleteSelected, updateProps, applyArrowStyle: (v) => setArrowStyle(v),
   pageText, pdfToView, viewToPdf, getTextLines, buildTextLines, clearTextSelection, selectAllText,
-  caretFromPoint, selectionFromCarets, setTextSelection,
+  caretFromPoint, selectionFromCarets, selectionAcrossPages, setTextSelection,
   get selection() { return selection; },
   get curDims() { return curDims; },
   newId: () => uid++,

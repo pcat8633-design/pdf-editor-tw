@@ -121,6 +121,23 @@ const baseOpts = {
     fs.unlinkSync(path.join(modelDir, 'mmproj-f16.gguf'));
   }
 
+  /* 2b) dflash 載入失敗 -> 不用加速退回（主模型正常啟動） */
+  {
+    fs.writeFileSync(path.join(modelDir, 'dflash-model-Q4_K_M.gguf'), 'dflash-dummy');
+    const { mgr, calls } = makeManager([
+      { stderr: 'error loading dflash draft model: incompatible', exit: 1 },
+      { healthy: true }
+    ]);
+    const r = await mgr.start(Object.assign({}, baseOpts, { deviceMode: 'cpu' }));
+    ok(calls[0].args.includes('--model-draft') &&
+       calls[0].args.includes('draft-dflash') &&
+       !calls[1].args.includes('--model-draft'),
+      'dflash 失敗後拿掉加速參數重試');
+    ok(/不用加速/.test(r.deviceNote), '結果標示不用加速退回：' + r.deviceNote);
+    await mgr.stop();
+    fs.unlinkSync(path.join(modelDir, 'dflash-model-Q4_K_M.gguf'));
+  }
+
   /* 3) 缺檔預檢：明確報哪個檔、不 spawn */
   {
     const bareDir = path.join(tmp, 'bare');

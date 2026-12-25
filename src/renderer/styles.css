@@ -978,6 +978,9 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 .mm-file-opt input{width:20px;height:20px;flex:none}
 .mm-file-meta{flex:1;min-width:0;word-break:break-all}
 .mm-file-meta small{display:block;color:var(--muted);margin-top:2px}
+.mm-file-group{margin:14px 0 8px;font-size:14px}
+.mm-file-aux{opacity:.72;cursor:not-allowed}
+.mm-file-aux input{cursor:not-allowed}
 #mm-search{min-height:46px;border-radius:12px;padding:0 14px;font-size:15px}
 #mm-sort,#mm-search-btn{min-height:46px}
 .mm-specs { margin: 6px 0 10px; line-height: 1.6; }

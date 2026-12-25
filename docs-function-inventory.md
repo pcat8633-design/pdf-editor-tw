@@ -3,9 +3,9 @@
 產生：node scripts/function-inventory.js；效果斷言由 UI 測試套件負責
 （button-audit 全按鈕掃描 + 各功能 UI 測試），本表核對入口與 handler 對應。
 
-- ribbon data-act 按鈕：245（不重複功能 186）
+- ribbon data-act 按鈕：250（不重複功能 189）
 - 工具 data-tool 入口：81（不重複工具 41）
-- 分割下拉項目：52
+- 分割下拉項目：53
 - 右鍵/選單 label 項目（原始碼掃描）：44
 - 無 handler 的 data-act：無
 
@@ -32,13 +32,15 @@
 - fitW×3
 - rotate×2
 - twoPage×3
-- v3Scroll×3
+- scrollPage×3
 - extractImages×3
 - replaceImage×3
 - image×3
 - customStamp×2
 - sign×2
 - singlePage×2
+- splitView×2
+- twoScrollPage×2
 - createImages×4
 - createText×3
 - createWeb×2
@@ -54,8 +56,12 @@
 
 ## 誠實限制（非死按鈕，屬已知不做/不等效）
 
-- 見 FEATURE_PARITY.md：188 項中 6 不做、3 不等效（雲端協作、商業 OCR 等）。
+- 見 FEATURE_PARITY.md：193 項中 5 不做、3 無法等效（雲端協作、商業 OCR 等），算法見該表文首。
 - 掃描器/印表機/簽章憑證等需實機硬體，模擬測試只能驗邏輯與參數。
+
+## 2026-12-25 再盤點（v12.10.2）
+- 入口重數：250 data-act 按鈕（不重複 189）、81 工具入口（不重複 41）、53 分割下拉、無 handler 的 data-act：無。
+- 本次以 scripts/function-inventory.js 相同掃描邏輯重算（未直接執行該腳本，以免覆寫下方 #64 紀錄）。
 
 ## #64 再盤點（2026-12-24）
 - test/full-audit-test.js 20/20：186 data-act 全有 handler、41 工具全被處理、87 偏好全有消費點。

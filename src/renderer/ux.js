@@ -81,6 +81,7 @@
     return (p.anns || []).find(a => a.id === B.selectedId) || null;
   }
   let handleLayer = null;
+  let lastHandleKey = null, lastHandleAnn = null;
   function ensureLayer() {
     if (handleLayer && document.body.contains(handleLayer)) return handleLayer;
     handleLayer = document.createElement('div');
@@ -92,10 +93,23 @@
   }
   function drawHandles() {
     const layer = ensureLayer();
-    layer.innerHTML = '';
     const a = selectedAnn();
-    if (!a || !['select','editobjects','editannot','callout'].includes(B.tool)) return;
+    if (!a || !['select','editobjects','editannot','callout'].includes(B.tool)) {
+      if (layer.innerHTML) layer.innerHTML = '';
+      lastHandleKey = null; lastHandleAnn = null;
+      return;
+    }
     const bb = bbox(a);
+    /* 定時重畫只在狀態真的變了才重建控制點：每 400ms 無條件重建會在
+       拖曳/懸停中把手換掉。物件身分也入 key，Undo 還原出新物件時
+       控制點閉包才不會指到舊物件。 */
+    const dims = B.curDims || {};
+    const key = [a.id, a.type, B.tool, B.current, B.scale, B.viewMode,
+      dims.w, dims.h, dims.rot, bb.x, bb.y, bb.w, bb.h,
+      a.points ? a.points.length : 0].join('|');
+    if (key === lastHandleKey && a === lastHandleAnn && layer.children.length) return;
+    lastHandleKey = key; lastHandleAnn = a;
+    layer.innerHTML = '';
     const tl = B.pdfToView(bb.x, bb.y + bb.h);
     const br = B.pdfToView(bb.x + bb.w, bb.y);
     const box = document.createElement('div');
@@ -156,7 +170,17 @@
         if (pt.dir.includes('w')) { const nx = Math.min(p.x, x + w - 8); w = w + (x - nx); x = nx; }
         if (pt.dir.includes('n')) h = Math.max(8, p.y - y);
         if (pt.dir.includes('s')) { const ny = Math.min(p.y, y + h - 8); h = h + (y - ny); y = ny; }
-        if (ev.shiftKey && pt.dir.length === 2) h = w / ratio;
+        if (ev.shiftKey && pt.dir.length === 2) {
+          /* Shift+角點等比例：以對角為錨，寬決定高（或高決定寬，取變化大者） */
+          const ob = bbox(orig);
+          const anchorX = pt.dir.includes('e') ? ob.x : ob.x + ob.w;
+          const anchorY = pt.dir.includes('n') ? ob.y : ob.y + ob.h;
+          if (Math.abs(w - ob.w) >= Math.abs(h - ob.h) * ratio) h = w / ratio;
+          else w = h * ratio;
+          w = Math.max(8, w); h = Math.max(8, h);
+          x = pt.dir.includes('e') ? anchorX : anchorX - w;
+          y = pt.dir.includes('n') ? anchorY : anchorY - h;
+        }
         if (a.points && a.points.length && !['callout', 'cloud'].includes(a.type) && orig.w == null) {
           const ob = bbox(orig);
           a.points = orig.points.map(q => [
@@ -368,8 +392,11 @@
     const p = { x: pv[0], y: pv[1] };
       const page = B.pages && B.pages[pageIdx];
       const sel = B.selection;
-      if (sel && sel.page === pageIdx &&
-          sel.rects.some(r => p.x >= r.x - 2 && p.x <= r.x + r.w + 2 && p.y >= r.y - 2 && p.y <= r.y + r.h + 2)) {
+      const selSeg = sel && (sel.pageRects && sel.pageRects.length
+        ? sel.pageRects.find(s => s.page === pageIdx)
+        : (sel.page === pageIdx ? sel : null));
+      if (selSeg &&
+          selSeg.rects.some(r => p.x >= r.x - 2 && p.x <= r.x + r.w + 2 && p.y >= r.y - 2 && p.y <= r.y + r.h + 2)) {
         showMenu(e.clientX, e.clientY, [
           { label: '複製選取文字', fn: () => B.actions.copySel && B.actions.copySel() },
           '-',

@@ -590,31 +590,88 @@ async function downloadModel(opts) {
   }
 }
 
-function isMmproj(name) { return /mmproj/i.test(String(name || '')); }
+function isMmproj(name) { return /(^|[/\\_-])mmproj([/_.-]|$)/i.test(String(name || '')); }
+function isDflash(name) { return /(^|[/\\_-])dflash\d*([/_.-]|$)/i.test(String(name || '')); }
+function isMtpAux(name) {
+  const n = String(name || '').toLowerCase();
+  const base = n.split(/[\\/]/).pop();
+  return /(^|[/\\_-])mtp([/_.-]|$)/.test(n) &&
+    (/^mtp[/_-]/.test(base) || n.includes('/mtp/') || /mtp[-_]draft|draft[-_]mtp/.test(n));
+}
+function hasBuiltinMtp(name) {
+  return !isAuxModel(name) && /(^|[/\\_-])mtp([/_.-]|$)/i.test(String(name || ''));
+}
+function isAuxModel(name) { return isMmproj(name) || isDflash(name) || isMtpAux(name); }
+function quantTagOf(name) {
+  const q = String(name || '').toUpperCase();
+  const m = q.match(/Q4_K_M|Q8_0|Q6_K|Q5_K_M|Q4_K_S|IQ2_[A-Z]+|IQ3_[A-Z]+|BF16|F16|NVFP4/);
+  return m ? m[0] : '';
+}
+function pickAux(files, mainName, testFn, preferRe) {
+  if (isAuxModel(mainName)) return null;
+  const cands = (files || []).filter(f => testFn(f.name) && /\.gguf$/i.test(f.name));
+  if (!cands.length) return null;
+  const mq = quantTagOf(mainName);
+  const score = f => (mq && quantTagOf(f.name) === mq ? 100 : 0) +
+    (preferRe && preferRe.test(f.name) ? 50 : 0) +
+    (String(f.name).includes('/') ? 0 : 10);
+  return cands.slice().sort((a,b)=>score(b)-score(a)||(a.size||0)-(b.size||0))[0];
+}
 /* 從 repo 檔案清單找與主模型配對的 mmproj：同 repo 內 mmproj*.gguf，
    優先 f16/bf16，其次任一；找不到回 null（視覺不可用，須明確提示）。 */
 function findMmprojPair(files, mainName) {
-  if (isMmproj(mainName)) return null;
-  const cands = (files || []).filter(f => isMmproj(f.name) && /\.gguf$/i.test(f.name));
-  if (!cands.length) return null;
-  return cands.find(f => /f16|bf16/i.test(f.name)) || cands[0];
+  return pickAux(files, mainName, isMmproj, /f16|bf16/i);
 }
-function siblingMmproj(modelPath) {
+function findDflashPair(files, mainName) {
+  return pickAux(files, mainName, isDflash, /q4_k_m/i);
+}
+function siblingAux(modelPath, testFn, preferRe) {
   try {
     const dir = path.dirname(String(modelPath));
-    const hit = fs.readdirSync(dir).find(n => isMmproj(n) && /\.gguf$/i.test(n));
-    return hit ? path.join(dir, hit) : null;
+    const names = fs.readdirSync(dir)
+      .filter(n => testFn(n) && /\.gguf$/i.test(n))
+      .map(n => ({ name: n, path: path.join(dir, n),
+        size: (() => { try { return fs.statSync(path.join(dir,n)).size; } catch(e){ return 0; } })() }));
+    /* dflash/ 子資料夾內的重複檔也找（手動下載放子資料夾時） */
+    for (const sub of ['dflash', 'mtp']) {
+      try {
+        for (const n of fs.readdirSync(path.join(dir, sub))) {
+          if (testFn(n) && /\.gguf$/i.test(n))
+            names.push({ name: sub + '/' + n, path: path.join(dir, sub, n), size: 0 });
+        }
+      } catch (e) { /* 無子資料夾 */ }
+    }
+    const hit = pickAux(names, path.basename(String(modelPath)), testFn, preferRe);
+    return hit ? hit.path : null;
   } catch (e) { return null; }
 }
+function siblingMmproj(modelPath) { return siblingAux(modelPath, isMmproj, /f16|bf16/i); }
+function siblingDflash(modelPath) { return siblingAux(modelPath, isDflash, /q4_k_m/i); }
+function siblingMtp(modelPath) { return siblingAux(modelPath, isMtpAux, /q4_k_m/i); }
+function findMtpPair(files, mainName) { return pickAux(files, mainName, isMtpAux, /q4_k_m/i); }
 /* deviceOpts: {device:'cpu'|'gpu', gpuIndex, gpuLayers} 已由
    resolveDevice 驗證；此處再白名單化，避免任意參數注入。
    CPU: --n-gpu-layers 0；GPU: --device Vulkan<idx> --n-gpu-layers <n> */
-function buildLlamaArgs(modelPath, port, mmprojPath, deviceOpts) {
+function buildLlamaArgs(modelPath, port, mmprojPath, deviceOpts, draftPath) {
   const args = ['--model', String(modelPath), '--host', '127.0.0.1',
     '--port', String(parseInt(port, 10) || LLAMA_DEFAULT_PORT)];
   const mm = mmprojPath === false ? ''
     : (typeof mmprojPath === 'string' && mmprojPath) ? mmprojPath : siblingMmproj(modelPath);
-  if (mm && !isMmproj(modelPath)) args.push('--mmproj', String(mm));
+  if (mm && !isAuxModel(modelPath)) args.push('--mmproj', String(mm));
+  /* DFlash 輔助檔自動配對加速：同資料夾有 dflash 就帶入推測解碼。
+     draftPath=false 明確停用（啟動失敗退回時用）。 */
+  const draft = draftPath === false ? ''
+    : (typeof draftPath === 'string' && draftPath) ? draftPath
+    : (siblingDflash(modelPath) || siblingMtp(modelPath));
+  if (!isAuxModel(modelPath) && draft) {
+    args.push('--model-draft', String(draft),
+      '--spec-type', isMtpAux(draft) ? 'draft-mtp' : 'draft-dflash',
+      '--spec-draft-n-max', '15',
+      '--spec-draft-ngl', deviceOpts && deviceOpts.device === 'gpu' ? '999' : '0');
+  } else if (!isAuxModel(modelPath) && draftPath !== false && hasBuiltinMtp(modelPath)) {
+    /* 內建 MTP head：不需輔助檔，啟動自動啟用推測解碼 */
+    args.push('--spec-type', 'draft-mtp', '--spec-draft-n-max', '15');
+  }
   const d = deviceOpts || {};
   if (d.device === 'gpu') {
     const idx = Math.max(0, Math.min(15, parseInt(d.gpuIndex, 10) || 0));
@@ -1329,8 +1386,10 @@ function createInferenceManager(deps) {
         port = await findFreePort(0);
         continue;
       }
-      const args = buildLlamaArgs(modelPath, port, opts.noMmproj ? false : null, dev);
+      const args = buildLlamaArgs(modelPath, port, opts.noMmproj ? false : null, dev, opts.noDflash ? false : null);
       const usedMmproj = args.includes('--mmproj');
+      const usedDflash = args.includes('--model-draft') || args.includes('draft-mtp');
+      const auxName = flag => { const i = args.indexOf(flag); return i >= 0 ? path.basename(args[i+1]) : ''; };
       const errContext = { serverPath, modelPath, args,
         cwd: path.dirname(serverPath),
         device: dev.device === 'gpu' ? 'GPU（' + dev.gpuName + '，Vulkan' +
@@ -1343,7 +1402,7 @@ function createInferenceManager(deps) {
           { windowsHide: true, cwd: path.dirname(serverPath) });
       } catch (e) {
         const err = describeLlamaExit({ kind: 'error', error: e }, '', errContext);
-        err.device = dev.device; err.usedMmproj = usedMmproj;
+        err.device = dev.device; err.usedMmproj = usedMmproj; err.usedDflash = usedDflash;
         throw err;
       }
       const thisChild = child;
@@ -1380,7 +1439,11 @@ function createInferenceManager(deps) {
           bundled: !!detected.bundled && serverPath === detected.path,
           device: dev.device, gpuIndex: dev.gpuIndex,
           gpuLayers: dev.gpuLayers, gpuName: dev.gpuName,
-          deviceNote: dev.note,
+          deviceNote: dev.note +
+            (usedMmproj ? '；輔助檔・視覺 mmproj 已配對（' + auxName('--mmproj') + '）' : '') +
+            (usedDflash ? '；輔助檔・' + (isMtpAux(auxName('--model-draft')) ? 'MTP' : 'DFlash') + ' 加速已配對（' + auxName('--model-draft') + '）' : ''),
+          mmproj: auxName('--mmproj'), dflash: auxName('--model-draft'),
+          specType: auxName('--spec-type'),
           pid: thisChild.pid || null,
           startedAt: new Date().toISOString()
         };
@@ -1393,7 +1456,7 @@ function createInferenceManager(deps) {
         child = null;
         lastError = describeLlamaExit(exited, childLogTail, errContext);
         lastError.device = dev.device;
-        lastError.usedMmproj = usedMmproj;
+        lastError.usedMmproj = usedMmproj; lastError.usedDflash = usedDflash;
         /* 埠被搶走（競態）才換埠重試；模型/記憶體等錯誤直接回報 */
         if (attempt < maxAttempts && isPortInUseLog(childLogTail)) {
           port = await findFreePort(0);
@@ -1406,7 +1469,7 @@ function createInferenceManager(deps) {
         logTail + '【錯誤詳情】llama-server：' + serverPath + '；模型：' + modelPath +
         '；啟動參數：' + args.join(' ') + '；工作目錄：' + path.dirname(serverPath) + '。');
       timeoutErr.device = dev.device;
-      timeoutErr.usedMmproj = usedMmproj;
+      timeoutErr.usedMmproj = usedMmproj; timeoutErr.usedDflash = usedDflash;
       timeoutErr.logTail = childLogTail;
       throw timeoutErr;
     }
@@ -1420,7 +1483,7 @@ function createInferenceManager(deps) {
   async function startLlama(opts) {
     let cur = Object.assign({}, opts);
     const notes = [];
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       try {
         const r = await startLlamaOnce(cur);
         if (notes.length) {
@@ -1431,6 +1494,13 @@ function createInferenceManager(deps) {
         return r;
       } catch (e) {
         const text = (e && e.message) || '';
+        if (!cur.noDflash && e && e.usedDflash &&
+            /dflash|mtp|spec|draft/i.test(text)) {
+          notes.push('DFlash/MTP 加速輔助檔載入失敗，已自動改為不用加速啟動' +
+            '（主模型正常使用，請確認 dflash 與主模型版本對應）');
+          cur = Object.assign({}, cur, { noDflash: true });
+          continue;
+        }
         if (!cur.noMmproj && e && e.usedMmproj && /mmproj/i.test(text)) {
           notes.push('視覺 mmproj 載入失敗，已自動改以純文字模式啟動' +
             '（視覺功能不可用，請補下載相容的 mmproj）');
@@ -1523,7 +1593,7 @@ module.exports = {
   llamaRuntimeDir, llamaRuntimeServerPath, llamaRuntimeInfo,
   bundledLlamaDirs, bundledLlamaServerPath, findFreePort, isPortInUseLog,
   installLlamaRuntime, extractRuntimeZip, isRuntimeEntry, buildLlamaArgs,
-  isMmproj, findMmprojPair, siblingMmproj,
+  isMmproj, isDflash, isMtpAux, hasBuiltinMtp, isAuxModel, findMmprojPair, findDflashPair, findMtpPair, siblingMmproj, siblingDflash, siblingMtp,
   createInferenceManager, defaultInference, describeLlamaExit, systemSpecs,
   LLAMA_CORE_FILES, checkLlamaServerFiles, llamaFilesError,
   VC_REDIST_URL: LlmCore.VC_REDIST_URL
