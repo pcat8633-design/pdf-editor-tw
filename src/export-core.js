@@ -193,8 +193,20 @@
           { bold: ann.bold, italic: ann.italic, underline: ann.underline, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, bg: ann.bg, borderColor: ann.borderColor, borderWidth: ann.lineWidth, opacity: op });
         break;
       case 'cover':
+        if (ann.preserveBackground && ctx.erased) {
+          // 底色保留：真刪除後不畫底，原底色/分隔線/圖片保留
+          if (borderHex(ann)) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
+            borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
+        } else if (ann.preserveBackground && ann.coverRects && ann.coverRects.length) {
+          ann.coverRects.forEach(function (r) {
+            page.drawRectangle({ x: r.x, y: r.y, width: r.w, height: r.h,
+              color: hexToRgb(PDFLib, ann.bg && ann.bg !== 'transparent' ? ann.bg : '#ffffff') });
+          });
+          if (borderHex(ann)) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
+            borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
+        }
         // 透明背景：真刪除成功不畫底；刪不掉才白底遮舊字，避免新舊疊字
-        if (ann.bg !== 'transparent' || !ctx.erased) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, color: hexToRgb(PDFLib, ann.bg === 'transparent' ? '#ffffff' : (ann.bg || '#ffffff')),
+        else if (ann.bg !== 'transparent' || !ctx.erased) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, color: hexToRgb(PDFLib, ann.bg === 'transparent' ? '#ffffff' : (ann.bg || '#ffffff')),
           borderColor: borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : undefined, borderWidth: borderHex(ann) ? (ann.lineWidth || 1) : 0, opacity: op, borderOpacity: op });
         else if (borderHex(ann)) page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
           borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
@@ -218,9 +230,11 @@
             borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
         } else if (ann.preserveBackground && !ctx.erased && ann.eraseRect) {
           // 刪不掉舊字：只以取樣底色遮原文緊貼範圍，不外擴蓋框線/表格線
-          page.drawRectangle({ x: ann.eraseRect.x, y: ann.eraseRect.y,
-            width: ann.eraseRect.w, height: ann.eraseRect.h,
-            color: hexToRgb(PDFLib, ann.bg && ann.bg !== 'transparent' ? ann.bg : '#ffffff') });
+          (ann.coverRects && ann.coverRects.length ? ann.coverRects : [ann.eraseRect])
+            .forEach(function (r) {
+              page.drawRectangle({ x: r.x, y: r.y, width: r.w, height: r.h,
+                color: hexToRgb(PDFLib, ann.bg && ann.bg !== 'transparent' ? ann.bg : '#ffffff') });
+            });
           if (borderHex(ann)) page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
             borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
         } else if (ann.bg !== 'transparent' && (ann.cover !== false || ann.bg) && (!ctx.erased || ann.bg)) {

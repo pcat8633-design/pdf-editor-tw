@@ -191,8 +191,11 @@ app.whenReady().then(async () => {
     const ctx=c.getContext('2d'); const dpr=c.width/c.clientWidth;
     const sx=Math.round(60/612*c.clientWidth*dpr), sy=Math.round((792-575)/792*c.clientHeight*dpr);
     const d=ctx.getImageData(sx,sy,1,1).data; return [d[0],d[1],d[2],d[3]];})()`);
-  ok(px[3] > 200 && px[0] > 240 && px[1] > 240 && px[2] > 240,
-     '舊字區白底覆蓋像素=' + px.join(','));
+  const coverAnn = await js(`(()=>{const a=window.AppBridge.pages[0].anns.find(a=>a.text&&a.text.includes('Hello replaced'));
+    return a?{bg:a.bg,preserve:!!a.preserveBackground,rects:a.coverRects}:null})()`);
+  ok(!!coverAnn && coverAnn.preserve && coverAnn.rects && coverAnn.rects.length>=1,
+     '覆蓋改字底色保留+逐行緊貼 ' + JSON.stringify(coverAnn));
+  ok(px[3] < 50, '舊字區角落不白底遮線像素=' + px.join(','));
 
   console.log('== 單頁文字框 ==');
   await js(`document.querySelector('[data-tool="text"]').click()`);

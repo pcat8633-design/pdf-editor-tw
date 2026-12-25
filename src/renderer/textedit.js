@@ -110,6 +110,8 @@ function commitEditor(save) {
     fontFamily: ed.style.fontFamily, cover: ed.cover,
     lineSpacing: ed.style.lineHeight,
     bg: ed.style.bg, // 浮動工具列背景色/透明，隨選即時、存檔保留
+    preserveBackground: !!(ed.preserveBackground && !ed.bgTouched),
+    coverRects: (ed.preserveBackground && !ed.bgTouched) ? ed.coverRects : null,
     borderColor: ed.style.borderColor, // null/'none'=無邊框，hex=邊框色
     lineWidth: ed.style.borderWidth,
     opacity: ed.ann ? ed.ann.opacity : undefined,
@@ -253,6 +255,12 @@ function openEditor(block, opts) {
     origEraseRect: !coverOrig ? null
       : (block.eraseRect || (block.ann && block.ann.eraseRect) ||
          { x: block.x - 2, y: block.y - 2, w: block.w + 4, h: block.h + 4 }),
+    preserveBackground: coverOrig && !(block.ann && block.ann.bg && !block.ann.preserveBackground),
+    coverRects: (block.ann && block.ann.coverRects) ||
+      ((block.lines && block.lines.length) ? block.lines.map(l => ({
+        x: l.x - 0.5, y: l.y - (l.size || style.size) * 0.22,
+        w: l.w + 1, h: (l.size || style.size) * 1.22 })) : null),
+    bgTouched: false,
     origText: normText(block.text || ''), origStyle: JSON.stringify(style),
     origRect: { left: r.left, top: r.top, width: Math.max(80, r.width) } };
   const applyStyle = () => {
@@ -302,6 +310,33 @@ function openEditor(block, opts) {
     editor.currentRect = { left: parseFloat(wrap.style.left), top: parseFloat(wrap.style.top),
       width: wrap.offsetWidth, height: Math.max(wrap.offsetHeight, r.height) };
   };
+  /* 編輯/覆蓋原文底色取樣：警告框/表格/圖片上編字不再整塊白底遮圖；
+     使用者手動改背景色後以使用者選擇為準（bgTouched）。 */
+  if (editor.preserveBackground && !(block.ann && block.ann.bg) && B.renderPageToCanvas) {
+    const edRef = editor;
+    B.renderPageToCanvas(B.pages[pageIdx], 1).then(({ canvas }) => {
+      if (editor !== edRef || edRef.bgTouched) return;
+      const ctx = canvas.getContext('2d'), H = canvas.height;
+      const x0 = Math.max(0, Math.floor(block.x)), x1 = Math.min(canvas.width - 1, Math.ceil(block.x + block.w));
+      const y0 = Math.max(0, Math.floor(H - (block.y + block.h))), y1 = Math.min(H - 1, Math.ceil(H - block.y));
+      if (x1 <= x0 || y1 <= y0) return;
+      const data = ctx.getImageData(x0, y0, x1 - x0 + 1, y1 - y0 + 1).data;
+      const W = x1 - x0 + 1, counts = new Map();
+      for (let yy = 0; yy <= y1 - y0; yy += 2) for (let xx = 0; xx < W; xx += 2) {
+        const i = (yy * W + xx) * 4, r = data[i], g = data[i + 1], b = data[i + 2];
+        if (r < 40 && g < 40 && b < 40) continue;
+        const key = [r, g, b].map(v => Math.round(v / 8) * 8).join(',');
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      let best = null, bestN = 0;
+      counts.forEach((n, key) => { if (n > bestN) { bestN = n; best = key; } });
+      if (!best) return;
+      style.bg = '#' + best.split(',').map(v =>
+        Math.min(255, Number(v)).toString(16).padStart(2, '0')).join('');
+      edRef.origStyle = JSON.stringify(style);
+      applyStyle();
+    }).catch(() => {});
+  }
   toolbar.querySelector('.te-font').value = style.fontFamily;
   toolbar.querySelector('.te-size').value = style.size;
   toolbar.querySelector('.te-color').value = style.color;
@@ -313,8 +348,8 @@ function openEditor(block, opts) {
   toolbar.querySelector('.te-font').addEventListener('change', e => { style.fontFamily = e.target.value; applyStyle(); el.focus(); });
   toolbar.querySelector('.te-size').addEventListener('input', e => { style.size = parseInt(e.target.value, 10) || style.size; applyStyle(); });
   toolbar.querySelector('.te-color').addEventListener('input', e => { style.color = e.target.value; applyStyle(); });
-  toolbar.querySelector('.te-bg').addEventListener('input', e => { style.bg = e.target.value; applyStyle(); });
-  toolbar.querySelector('.te-bg-none').addEventListener('click', () => { style.bg = 'transparent'; applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-bg').addEventListener('input', e => { style.bg = e.target.value; editor.bgTouched = true; applyStyle(); });
+  toolbar.querySelector('.te-bg-none').addEventListener('click', () => { style.bg = 'transparent'; editor.bgTouched = true; applyStyle(); el.focus(); });
   toolbar.querySelector('.te-border-on').addEventListener('change', e => {
     style.borderColor = e.target.checked
       ? toolbar.querySelector('.te-border').value : 'none';
@@ -443,9 +478,9 @@ async function openInlineCover(o) {
   const pg = B.pages[o.pageIdx];
   const rect = o.rect;
   let text = '', size = o.size || 14, bold = false, italic = false;
+  let hitLines = [];
   if (pg && !pg.blank && !pg.imageDataUrl) {
     const blks = await ensureBlocks(o.pageIdx);
-    const hitLines = [];
     blks.forEach(b => (b.lines || []).forEach(l => {
       const cx = l.x + l.w / 2, cy = l.y + l.size / 2;
       if (cx >= rect.x - 2 && cx <= rect.x + rect.w + 2 &&
@@ -474,7 +509,8 @@ async function openInlineCover(o) {
     size = existAnn.size || size;
     bold = !!existAnn.bold; italic = !!existAnn.italic;
   } else existAnn = null;
-  const block = { ann: existAnn || undefined, x: rect.x, y: rect.y, w: Math.max(rect.w, 60),
+  const block = { ann: existAnn || undefined, lines: hitLines.length ? hitLines : null,
+    x: rect.x, y: rect.y, w: Math.max(rect.w, 60),
     h: Math.max(rect.h, size * 1.4), text, fontSize: size,
     lineHeight: (existAnn && (existAnn.lineSpacing || existAnn.lineHeight)) || 1.3,
     bold, italic,

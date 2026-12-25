@@ -421,6 +421,7 @@ async function collectSegments(scope) {
       // 清單逐項拆段：每項對應原位置/欄寬/字級/行距，不擠成一段
       const parts = Core.splitTranslateBlock ? Core.splitTranslateBlock(b) : null;
       const units = parts || [{ x: b.x, y: b.y, w: b.w, h: b.h,
+        lines: (b.lines || []).map(l => ({ x: l.x, y: l.y, w: l.w, size: l.size })),
         fontSize: b.fontSize || 12, lineHeight: b.lineHeight || 1.3,
         bold: !!b.bold, italic: !!b.italic,
         text: String(b.text || '').replace(/\s*\n\s*/g, ' ').trim() }];
@@ -428,7 +429,7 @@ async function collectSegments(scope) {
         const text = String(u.text || '').trim();
         if (!Core.isTranslatable(text)) return;
         segs.push({ id: 'p' + (pi + 1) + 'b' + bi + (parts ? 's' + ui : ''), page: pi,
-          x: u.x, y: u.y, w: u.w, h: u.h,
+          x: u.x, y: u.y, w: u.w, h: u.h, lines: u.lines || null,
           fontSize: u.fontSize || 12, lineHeight: u.lineHeight || 1.3,
           bold: !!u.bold, italic: !!u.italic,
           text, orig: text });
@@ -664,7 +665,7 @@ async function runTranslateReplace() {
       counts.forEach((n, key) => { if (n > bestN) { bestN = n; best = key; } });
       if (!best) return 'transparent';
       const [r, g, b] = best.split(',').map(Number);
-      if (r > 248 && g > 248 && b > 248) return 'transparent'; // 白底不畫，保留原頁
+      if (r > 248 && g > 248 && b > 248) return '#ffffff'; // 白底逐行緊貼遮舊字，存檔真刪除後不畫
       return '#' + [r, g, b].map(v => Math.min(255, v).toString(16).padStart(2, '0')).join('');
     };
     picks.forEach(p => {
@@ -676,6 +677,11 @@ async function runTranslateReplace() {
         bold: !!p.bold, italic: !!p.italic,
         fontFamily: 'sans', cover: true,
         bg: sampleBg(p), preserveBackground: true,
+        /* 白底貼合文字：逐行緊貼遮蓋，不用整塊框（遮分隔線/表格線/框線） */
+        coverRects: (p.lines && p.lines.length)
+          ? p.lines.map(l => ({ x: l.x - 0.5, y: l.y - (l.size || p.fontSize) * 0.22,
+              w: l.w + 1, h: (l.size || p.fontSize) * 1.22 }))
+          : null,
         eraseRect: { x: p.x - 1, y: p.y - 1, w: p.w + 2, h: p.h + 2 },
         origText: p.orig, translatedByAgent: true }, p.page);
     });

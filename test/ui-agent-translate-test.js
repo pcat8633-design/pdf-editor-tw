@@ -142,6 +142,11 @@ app.whenReady().then(async () => {
     check('警告框譯文底色取樣保留（非白底）', !!warnAnn && warnAnn.preserve &&
       warnAnn.bg && warnAnn.bg !== '#ffffff' && warnAnn.bg !== 'transparent',
       JSON.stringify(warnAnn));
+    const cover = await ev(`(()=>{const a=window.AppBridge.pages[0].anns.find(a=>a.type==='textblock'&&a.text.includes('警告'));
+      return a?{rects:a.coverRects,erase:a.eraseRect}:null})()`);
+    check('白底逐行貼合文字不遮分隔線', !!cover && cover.rects && cover.rects.length>=1 &&
+      cover.rects.every(r=>r.h<=20 && r.w<=cover.erase.w),
+      JSON.stringify(cover));
     check('eraseRect 緊貼不外擴蓋框線', !!warnAnn &&
       warnAnn.erase.w <= warnAnn.w + 2.1 && warnAnn.erase.h <= warnAnn.h + 2.1,
       JSON.stringify(warnAnn));

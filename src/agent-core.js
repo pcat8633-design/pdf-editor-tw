@@ -372,6 +372,7 @@
         fontSize: size, lineHeight: lh,
         bold: ls.every(function (l) { return l.bold; }),
         italic: ls.every(function (l) { return l.italic; }),
+        lines: ls.map(function (l) { return { x: l.x, y: l.y, w: l.w, size: l.size || size }; }),
         text: ls.map(function (l) { return String(l.text).trim(); }).join(' ')
       };
     });
