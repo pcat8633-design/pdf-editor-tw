@@ -71,7 +71,7 @@ function makeBundledDir(tmp, name, markers) {
   fs.mkdirSync(dir, { recursive: true });
   const exe = path.join(dir, 'llama-server.exe');
   fs.writeFileSync(exe, MOCK_SERVER);
-  fs.chmodSync(exe, 0o755);
+  fs.chmodSync(exe, 0o755); for (const dll of MM.LLAMA_CORE_FILES) if (dll !== 'llama-server.exe') fs.writeFileSync(path.join(dir, dll), 'mock');
   for (const m of markers || []) fs.writeFileSync(path.join(dir, m), '1');
   return dir;
 }
@@ -181,7 +181,7 @@ function pidAlive(pid) {
      !MM.isPortInUseLog('out of memory'), 'isPortInUseLog 判斷');
 
   /* ---------- 啟動/健康/chat/停止（偏好埠被佔用 -> 自動改埠） ---------- */
-  const mgr = MM.createInferenceManager();
+  if (process.platform === 'win32') { blocker.close(); fs.rmSync(tmp, { recursive: true, force: true }); console.log('skip - Windows 無法執行 shebang mock，真 llama-server 由 CI smoke 驗證'); console.log('v12 llama bundled test: ' + passed + ' passed (Windows partial)'); return; } const mgr = MM.createInferenceManager();
   const started = await mgr.start({
     kind: 'llama', modelPath, bundledDir, dir: modelDir,
     port: occupied, pollMs: 50, healthTimeoutMs: 15000
