@@ -742,7 +742,7 @@ async function altCreateAnn(pageIdx, kind, data) {
     const cst = window.CalloutCore.styleByName(calloutStyleName);
     const created = addAnn({ type: 'callout', points: [data.target], ...data.rect,
       text: '標註文字', color: cst.color, fill: cst.fill, cloud: cst.cloud,
-      dashed: cst.dashed, styleName: cst.name, lineWidth: o.lineWidth, size: 12,
+      dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor, styleName: cst.name, lineWidth: o.lineWidth, size: 12,
       arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
       leaderStyle: calloutLeaderStyle }, pageIdx);
     inlineEditAnn(pageIdx, created, data.ctx || {});
@@ -1487,19 +1487,24 @@ function drawAnn(ctx, a) {
         : a.bg ? a.bg : (a.fill !== undefined ? a.fill : (st && st.fill));
       const cloud = a.cloud !== undefined ? a.cloud : (st && st.cloud);
       const dashed = a.dashed !== undefined ? a.dashed : (st && st.dashed);
-      const borderPts = cloud && window.CalloutCore
-        ? window.CalloutCore.cloudPoints(a.x, a.y, a.w, a.h, 7) : rectPts();
+      const shape = a.shape || (cloud ? 'cloud' : (st && st.shape) || 'rect');
+      const borderPts = window.CalloutCore
+        ? window.CalloutCore.shapePoints(a.x, a.y, a.w, a.h, shape) : rectPts();
       if (fill) { ctx.fillStyle = fill; poly(borderPts, true, 0.85); }
       else if (a.bg !== 'transparent') { ctx.fillStyle = '#ffffff'; poly(borderPts, true, 1); }
       if (a.borderColor !== 'none') {
         ctx.strokeStyle = /^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : col;
-        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * scale);
-        if (dashed) ctx.setLineDash([6, 4]);
+        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * (a.lineWidthMul || (st && st.lineWidthMul) || 1) * scale);
+        const bs = a.borderStyle || (dashed ? 'dashed' : 'solid');
+        if (bs === 'dashed') ctx.setLineDash([6, 4]);
+        else if (bs === 'dotted') ctx.setLineDash([1.5, 4]);
         poly(borderPts, false);
         ctx.setLineDash([]);
+        if (bs === 'double' && window.CalloutCore)
+          poly(window.CalloutCore.shapePoints(a.x + 3, a.y + 3, a.w - 6, a.h - 6, shape), false);
       }
       textAt(a.text, a.x + 8, a.y + a.h - 6, a.size || 12,
-        a.textColor || (fill ? '#ffffff' : col), a.w - 16,
+        a.textColor || (st && st.textColor) || (fill ? '#ffffff' : col), a.w - 16,
         { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
           lineSpacing: a.lineSpacing || a.lineHeight, fontFamily: a.fontFamily });
       break;
@@ -2302,7 +2307,7 @@ function updateProps() {
       const st = window.CalloutCore.styleByName(e.target.value);
       pushHistory();
       a.styleName = st.name; a.color = st.color; a.fill = st.fill;
-      a.cloud = st.cloud; a.dashed = st.dashed;
+      a.cloud = st.cloud; a.dashed = st.dashed; a.shape = st.shape; a.borderStyle = st.borderStyle; a.lineWidthMul = st.lineWidthMul; a.textColor = st.textColor;
       drawOverlay(); updateProps();
       status('標註樣式已套用：' + st.name);
     });
@@ -4342,9 +4347,9 @@ function loadAcadTs() {
 async function calloutStylesFlow() {
   const grid = window.CalloutCore.STYLES.map(st =>
     '<button type="button" class="callout-style-btn" data-style="' + st.name + '" title="' + st.name + '">' +
-    '<span class="cs-box' + (st.cloud ? ' cs-cloud' : '') + (st.dashed ? ' cs-dashed' : '') +
+    '<span class="cs-box cs-' + (st.shape || 'rect') + (st.borderStyle === 'dotted' ? ' cs-dotted' : st.dashed ? ' cs-dashed' : '') + (st.borderStyle === 'double' ? ' cs-double' : '') +
     '" style="border-color:' + st.color + ';background:' + (st.fill || '#fff') +
-    ';color:' + (st.fill ? '#fff' : st.color) + '">T</span>' +
+    ';color:' + (st.textColor || (st.fill ? '#fff' : st.color)) + ';border-width:' + (st.lineWidthMul > 1.5 ? 4 : 2) + 'px">T</span>' +
     '<span class="cs-name">' + st.name + '</span></button>').join('');
   const arrowOpts = window.CalloutCore.ARROW_STYLES.map(st =>
     '<option value="' + st.value + '"' +
@@ -4353,9 +4358,10 @@ async function calloutStylesFlow() {
     '<option value="' + st.value + '"' +
     (calloutLeaderStyle === st.value ? ' selected' : '') + '>' + st.label + '</option>').join('');
   const p = showModal('標註樣式庫', '<div class="callout-style-grid">' + grid + '</div>' +
-    '<div class="row"><label>箭頭樣式</label><select id="callout-lib-arrow">' + arrowOpts + '</select>' +
-    '<label>箭頭大小</label><input id="callout-lib-arrow-size" type="number" min="0.4" max="3" step="0.1" value="' + calloutArrowSize + '">' +
-    '<label>引線線型</label><select id="callout-lib-leader">' + leaderOpts + '</select></div>' +
+    '<div class="callout-lib-controls">' +
+    '<label class="clc-field"><span>箭頭樣式</span><select id="callout-lib-arrow">' + arrowOpts + '</select></label>' +
+    '<label class="clc-field"><span>箭頭大小</span><input id="callout-lib-arrow-size" type="number" min="0.4" max="3" step="0.1" value="' + calloutArrowSize + '"></label>' +
+    '<label class="clc-field"><span>引線線型</span><select id="callout-lib-leader">' + leaderOpts + '</select></label></div>' +
     '<p class="hint">點選樣式即用：之後在頁面上先點目標、再拖出文字框。已選取標註時直接套用到該標註；箭頭樣式/大小/引線隨選即時套用。</p>', '關閉');
   const applyLibArrow = () => {
     calloutArrowStyle = $('#callout-lib-arrow').value;
@@ -4384,7 +4390,7 @@ async function calloutStylesFlow() {
       if (sel && sel.type === 'callout') {
         pushHistory();
         sel.styleName = st.name; sel.color = st.color; sel.fill = st.fill;
-        sel.cloud = st.cloud; sel.dashed = st.dashed;
+        sel.cloud = st.cloud; sel.dashed = st.dashed; sel.shape = st.shape; sel.borderStyle = st.borderStyle; sel.lineWidthMul = st.lineWidthMul; sel.textColor = st.textColor;
         sel.arrowStyle = calloutArrowStyle; sel.arrowSize = calloutArrowSize;
         sel.leaderStyle = calloutLeaderStyle;
         drawOverlay(); updateProps();

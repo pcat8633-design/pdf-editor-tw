@@ -68,7 +68,7 @@ app.whenReady().then(async () => {
   /* ---- #60 圖片編輯標註畫入 ---- */
   await clickTool('callout'); await sleep(200);
   const styleCount = await js(`document.querySelectorAll('#ie-callout-styles .callout-style-btn').length`);
-  ok(styleCount === 14, '圖片標註樣式庫 14 種');
+  ok(styleCount === 34, '圖片標註樣式庫 34 種');
   await js(`(()=>{document.querySelector('#ie-callout-styles [data-style="藍色雲"]').click();
     document.getElementById('ie-text').value='檢查這裡';
     document.getElementById('ie-text-size').value=32;})()`);
@@ -97,7 +97,10 @@ app.whenReady().then(async () => {
   await js(`document.querySelector('[data-act="calloutStyles"]').click()`);
   await sleep(500);
   const gridCount = await js(`document.querySelectorAll('#modal-body .callout-style-btn').length`);
-  ok(gridCount === 14, 'PDF 標註樣式庫 14 種');
+  ok(gridCount === 34, 'PDF 標註樣式庫 34 種');
+  const selW = await js(`(()=>{const a=document.getElementById('callout-lib-arrow'),l=document.getElementById('callout-lib-leader');
+    return {aw:a.getBoundingClientRect().width,lw:l.getBoundingClientRect().width,av:a.options[a.selectedIndex].text}})()`);
+  ok(selW.aw>120 && selW.lw>120, '箭頭/引線下拉不擠壓截斷 '+JSON.stringify(selW));
   await js(`document.querySelector('#modal-body .callout-style-btn[data-style="紫色雲"]').click()`);
   await sleep(400);
   const toolNow = await js(`window.AppBridge.tool`);
@@ -112,10 +115,10 @@ app.whenReady().then(async () => {
   mouse('mouseMove', 0.6, 0.15); await sleep(150);
   mouse('mouseUp', 0.7, 0.1);
   await sleep(600);
-  const modalText = await js(`(()=>{const t=document.querySelector('#modal-body textarea,#modal-body input');
-    if(t){t.value='紫色雲標註';}return !!t})()`);
-  ok(modalText, '拖框後跳文字輸入');
-  await js(`document.getElementById('modal-ok').click()`);
+  const modalText = await js(`(()=>{const t=document.querySelector('.te-editor');
+    if(t){t.innerText='紫色雲標註';t.dispatchEvent(new Event('input',{bubbles:true}));}return !!t})()`);
+  ok(modalText, '拖框後原地文字輸入');
+  await js(`document.querySelector('.te-done').click()`);
   await sleep(600);
   const ann = await js(`(()=>{const a=window.AppBridge.pages[0].anns.find(x=>x.type==='callout');
     return a?{style:a.styleName,cloud:a.cloud,fill:a.fill,text:a.text,pts:a.points}:null})()`);

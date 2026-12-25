@@ -710,7 +710,7 @@
         arrowHead(c, lp[3][0], lp[3][1], ang2, 'solid');
       }
     }
-    var pts = st.cloud && CC ? CC.cloudPoints(box.x, box.y, box.w, box.h, 9)
+    var pts = CC && CC.shapePoints ? CC.shapePoints(box.x, box.y, box.w, box.h, st.shape || (st.cloud ? 'cloud' : 'rect'))
       : [[box.x, box.y], [box.x + box.w, box.y], [box.x + box.w, box.y + box.h], [box.x, box.y + box.h]];
     c.beginPath();
     pts.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
@@ -720,14 +720,21 @@
     c.fill();
     c.globalAlpha = +el('ie-brush-opacity').value / 100;
     c.strokeStyle = col;
-    if (st.dashed) c.setLineDash([8, 6]);
+    if (st.borderStyle === 'dotted') c.setLineDash([2, 6]);
+    else if (st.dashed) c.setLineDash([8, 6]);
+    c.lineWidth = Math.max(1, (c.lineWidth || 3) * (st.lineWidthMul || 1));
     c.stroke();
+    if (st.borderStyle === 'double' && CC && CC.shapePoints) {
+      var inner = CC.shapePoints(box.x + 5, box.y + 5, box.w - 10, box.h - 10, st.shape || 'rect');
+      c.beginPath(); inner.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
+      c.closePath(); c.stroke();
+    }
     c.setLineDash([]);
     var text = el('ie-text').value.trim() || '標註文字';
     var size = Math.max(8, +el('ie-text-size').value || 36);
     c.font = (el('ie-text-italic').checked ? 'italic ' : '') +
       (el('ie-text-bold').checked ? 'bold ' : '') + size + 'px ' + el('ie-text-font').value;
-    c.fillStyle = st.fill ? '#ffffff' : col;
+    c.fillStyle = st.textColor || (st.fill ? '#ffffff' : col);
     c.textBaseline = 'top';
     text.split('\n').forEach(function (line, i) {
       c.fillText(line, box.x + 10, box.y + 8 + i * size * 1.3, Math.max(10, box.w - 20));
@@ -927,9 +934,9 @@
     if (window.CalloutCore && el('ie-callout-styles')) {
       el('ie-callout-styles').innerHTML = window.CalloutCore.STYLES.map(function (st) {
         return '<button type="button" class="callout-style-btn" data-style="' + st.name + '">' +
-          '<span class="cs-box' + (st.cloud ? ' cs-cloud' : '') + (st.dashed ? ' cs-dashed' : '') +
+          '<span class="cs-box cs-' + (st.shape || 'rect') + (st.borderStyle === 'dotted' ? ' cs-dotted' : st.dashed ? ' cs-dashed' : '') + (st.borderStyle === 'double' ? ' cs-double' : '') +
           '" style="border-color:' + st.color + ';background:' + (st.fill || '#fff') +
-          ';color:' + (st.fill ? '#fff' : st.color) + '">T</span>' +
+          ';color:' + (st.textColor || (st.fill ? '#fff' : st.color)) + ';border-width:' + (st.lineWidthMul > 1.5 ? 4 : 2) + 'px">T</span>' +
           '<span class="cs-name">' + st.name + '</span></button>';
       }).join('');
       Array.prototype.forEach.call(el('ie-callout-styles').querySelectorAll('.callout-style-btn'),
