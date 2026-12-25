@@ -1,4 +1,4 @@
-# Windows CI — pdf-editor-tw
+# Windows CI — pdf-editor-tw（PR #105 與 main 分拆 jobs 合併版）
 name: Windows CI
 on:
   push:
@@ -9,9 +9,32 @@ permissions:
   contents: read
 concurrency:
   group: windows-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  windows:
+  tests:
+    name: Windows tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Download assets
+        run: node scripts/download-assets.js
+      - name: Fetch bundled llama.cpp
+        run: node scripts/fetch-llama-server.js
+      - run: npm ci
+      - name: Verify bundled llama.cpp
+        run: npm run check:llama
+      - name: Llama server Windows smoke
+        shell: pwsh
+        run: .\vendor\llama.cpp\llama-server.exe --version
+      - name: Run tests
+        run: npm test
+  tauri:
+    name: Windows Tauri build
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -29,8 +52,8 @@ jobs:
       - name: Fetch bundled llama.cpp
         run: node scripts/fetch-llama-server.js
       - run: npm ci
-      - run: npm test
-      - run: cargo test --manifest-path src-tauri/Cargo.toml -p pdf-editor-core-lib
+      - name: Cargo test
+        run: cargo test --manifest-path src-tauri/Cargo.toml -p pdf-editor-core-lib
       - name: Ensure Tauri icon exists
         shell: pwsh
         run: |
@@ -43,7 +66,8 @@ jobs:
             $bmp.Save("src-tauri/icons/icon.png", [System.Drawing.Imaging.ImageFormat]::Png)
             $g.Dispose(); $bmp.Dispose()
           }
-      - run: npm run tauri:build -- --no-bundle
+      - name: Build Tauri app
+        run: npm run tauri:build -- --no-bundle
       - name: Smoke test
         shell: pwsh
         run: |
@@ -65,14 +89,56 @@ jobs:
           New-Item -ItemType Directory -Force "$stage/assets" | Out-Null
           Copy-Item assets/NotoSansTC-Regular.otf "$stage/assets/"
           Copy-Item assets/sRGB.icc "$stage/assets/"
-          $zip = "dist-ci/PDF-Editor-TW-Windows-v$ver-Tauri-CI-${{ github.sha }}.zip"
+          $zip = "dist-ci/PDF-Editor-TW-Windows-v$ver-Tauri.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $zip
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$hash  $(Split-Path $zip -Leaf)" | Out-File "$zip.sha256" -Encoding ascii
+          Get-Content "$zip.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: PDF-Editor-TW-Windows-Tauri-${{ github.sha }}
           path: |
             dist-ci/*.zip
             dist-ci/*.zip.sha256
-          retention-days: 14
+          if-no-files-found: error
+          retention-days: 30
+  release:
+    name: Publish release (main only)
+    needs: [tests, tauri]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: PDF-Editor-TW-Windows-Tauri-${{ github.sha }}
+          path: dist-ci
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="$(node -p "require('./package.json').version")"
+          tag="v$ver"
+          zip="dist-ci/PDF-Editor-TW-Windows-v$ver-Tauri.zip"
+          test -f "$zip"
+          test -f "$zip.sha256"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            if gh release view "$tag" --json assets --jq '.assets[].name' | grep -qx "$(basename "$zip")"; then
+              echo "Release $tag already has $(basename "$zip"); skipping upload."
+            else
+              gh release upload "$tag" "$zip" "$zip.sha256" --clobber
+            fi
+            gh release edit "$tag" --latest
+          else
+            notes="RELEASE-$tag.md"
+            if [ -f "$notes" ]; then
+              gh release create "$tag" "$zip" "$zip.sha256" --target "$GITHUB_SHA" --title "pdf-editor-tw $tag" --notes-file "$notes" --latest
+            else
+              gh release create "$tag" "$zip" "$zip.sha256" --target "$GITHUB_SHA" --title "pdf-editor-tw $tag" --generate-notes --latest
+            fi
+          fi

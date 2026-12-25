@@ -7,13 +7,37 @@
     ['藍色', '#1e88e5'], ['綠色', '#43a047'], ['黃色', '#f9a825'],
     ['黑色', '#212121']
   ];
-  var STYLES = COLORS.map(function (c) {
-    return { name: c[0], color: c[1], fill: null, cloud: false, dashed: false };
-  }).concat(COLORS.slice(0, 6).map(function (c) {
-    return { name: c[0].replace('色', '色雲'), color: c[1], fill: c[1],
-      cloud: true, dashed: false };
+  function mk(name, color, extra) {
+    return Object.assign({ name: name, color: color, fill: null, cloud: false,
+      dashed: false, shape: 'rect', borderStyle: 'solid', lineWidthMul: 1,
+      textColor: null }, extra || {});
+  }
+  var STYLES = COLORS.map(function (c) { return mk(c[0], c[1]); })
+  .concat(COLORS.slice(0, 6).map(function (c) {
+    return mk(c[0].replace('色', '色雲'), c[1], { fill: c[1], cloud: true, shape: 'cloud', textColor: '#ffffff' });
   })).concat([
-    { name: '黑色虛線', color: '#212121', fill: null, cloud: false, dashed: true }
+    mk('黑色虛線', '#212121', { dashed: true, borderStyle: 'dashed' }),
+    // 網路常見 callout 形狀（圓角/橢圓/膠囊/雲朵）與邊框（虛線/點線/雙線/粗框）、淺底填色
+    mk('紅色圓角', '#d32f2f', { shape: 'rounded' }),
+    mk('藍色圓角', '#1e88e5', { shape: 'rounded' }),
+    mk('綠色圓角', '#43a047', { shape: 'rounded' }),
+    mk('紅色橢圓', '#d32f2f', { shape: 'oval' }),
+    mk('藍色橢圓', '#1e88e5', { shape: 'oval' }),
+    mk('紫色膠囊', '#8e24aa', { shape: 'pill', fill: '#f3e5f5', textColor: '#6a1b9a' }),
+    mk('警告黃底', '#f9a825', { shape: 'rounded', fill: '#fff8e1', textColor: '#5d4037', lineWidthMul: 1.4 }),
+    mk('注意紅底', '#d32f2f', { shape: 'rounded', fill: '#ffebee', textColor: '#b71c1c', lineWidthMul: 1.4 }),
+    mk('資訊藍底', '#1e88e5', { shape: 'rounded', fill: '#e3f2fd', textColor: '#0d47a1' }),
+    mk('成功綠底', '#43a047', { shape: 'rounded', fill: '#e8f5e9', textColor: '#1b5e20' }),
+    mk('便籤黃', '#d9b310', { fill: '#fff59d', textColor: '#4e342e' }),
+    mk('灰色便籤', '#616161', { fill: '#f5f5f5', textColor: '#212121' }),
+    mk('紅色點線', '#d32f2f', { borderStyle: 'dotted', dashed: true }),
+    mk('藍色點線', '#1e88e5', { borderStyle: 'dotted', dashed: true, shape: 'rounded' }),
+    mk('黑色雙線', '#212121', { borderStyle: 'double' }),
+    mk('紅色粗框', '#d32f2f', { lineWidthMul: 2.2 }),
+    mk('黑色粗框', '#212121', { lineWidthMul: 2.2 }),
+    mk('雲朵白底', '#d32f2f', { cloud: true, shape: 'cloud', fill: '#ffffff', textColor: '#d32f2f' }),
+    mk('藍雲白底', '#1e88e5', { cloud: true, shape: 'cloud', fill: '#ffffff', textColor: '#1e88e5' }),
+    mk('深色標籤', '#212121', { shape: 'pill', fill: '#212121', textColor: '#ffffff' })
   ]);
   function styleByName(name) {
     return STYLES.find(function (s) { return s.name === name; }) || STYLES[0];
@@ -40,6 +64,27 @@
     edge(x + w, y + h, x, y + h, 0, 1);
     edge(x, y + h, x, y, -1, 0);
     return pts;
+  }
+  /* 形狀取樣點：rect/rounded/pill/oval/cloud，畫面與匯出共用 */
+  function shapePoints(x, y, w, h, shape) {
+    if (shape === 'cloud') return cloudPoints(x, y, w, h, 7);
+    if (shape === 'oval') {
+      var pts = [], cx = x + w / 2, cy = y + h / 2;
+      for (var i = 0; i < 48; i++) { var t = i / 48 * Math.PI * 2;
+        pts.push([cx + Math.cos(t) * w / 2, cy + Math.sin(t) * h / 2]); }
+      return pts;
+    }
+    if (shape === 'rounded' || shape === 'pill') {
+      var r = shape === 'pill' ? Math.min(w, h) / 2 : Math.min(12, w / 2, h / 2);
+      var corners = [[x + w - r, y + r, -90], [x + w - r, y + h - r, 0],
+                     [x + r, y + h - r, 90], [x + r, y + r, 180]], out = [];
+      corners.forEach(function (cn) {
+        for (var k = 0; k <= 8; k++) { var a = (cn[2] + k * 90 / 8) * Math.PI / 180;
+          out.push([cn[0] + Math.cos(a) * r, cn[1] + Math.sin(a) * r]); }
+      });
+      return out;
+    }
+    return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
   }
   /* 引線：目標點 -> 折點 -> 文字框靠目標側中點 */
   function leaderPoints(target, box) {
@@ -87,7 +132,7 @@
     ];
   }
   var api = { STYLES: STYLES, styleByName: styleByName,
-    cloudPoints: cloudPoints, leaderPoints: leaderPoints,
+    cloudPoints: cloudPoints, shapePoints: shapePoints, leaderPoints: leaderPoints,
     ARROW_STYLES: ARROW_STYLES, LEADER_STYLES: LEADER_STYLES,
     normalizeArrowStyle: normalizeArrowStyle,
     normalizeLeaderStyle: normalizeLeaderStyle,

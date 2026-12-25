@@ -109,6 +109,32 @@
     if (start < 0 || end <= start) throw new Error('回覆中找不到 JSON 計畫');
     return JSON.parse(s.slice(start, end + 1));
   }
+  /* 本機規則容錯計畫：模型回覆異常/undefined 時，常見三句指令仍可產生清單
+     （跳頁/搜尋/螢光標記），白話說明，不讓使用者卡在 undefined。 */
+  function localPlan(instruction, pageCount) {
+    var s = String(instruction || '').trim();
+    var actions = [];
+    var pageM = s.match(/第\s*(\d+)\s*頁/);
+    var page = pageM ? Math.max(1, Math.min(pageCount || 1, Number(pageM[1]))) : null;
+    var quoted = s.match(/[「『"]([^」』"]+)[」』"]/);
+    var kw = quoted ? quoted[1].trim() : '';
+    if (!kw) {
+      var m = s.match(/(?:把|將)(.+?)(?:的地方|的文字|都|全部|螢光|標記|高亮)/);
+      if (m) kw = m[1].trim();
+    }
+    if (!kw) {
+      var m2 = s.match(/(?:搜尋|尋找|找)(.+?)(?:並|，|。|$)/);
+      if (m2) kw = m2[1].trim().replace(/的地方$/, '');
+    }
+    if (/螢光|高亮|標記/.test(s) && kw)
+      actions.push({ action: 'add_highlight', query: kw });
+    else if (/搜尋|尋找|找/.test(s) && kw)
+      actions.push({ action: 'search', query: kw });
+    if (/跳到|前往|去第|翻到/.test(s) && page)
+      actions.push({ action: 'goto_page', page: page });
+    if (!actions.length) return null;
+    return { summary: '模型回覆異常，已用本機規則產生清單，請確認後執行。', actions: actions };
+  }
   function describeAction(a) {
     var p = a.page ? '第 ' + a.page + ' 頁' : '';
     switch (a.action) {
@@ -386,7 +412,7 @@
     });
   }
   var api = { ACTIONS: ACTIONS, MAX_ACTIONS: MAX_ACTIONS,
-    validatePlan: validatePlan, parsePlan: parsePlan,
+    validatePlan: validatePlan, parsePlan: parsePlan, localPlan: localPlan,
     describeAction: describeAction, buildMessages: buildMessages,
     repairMessages: repairMessages, schemaText: schemaText,
     isTranslatable: isTranslatable, chunkSegments: chunkSegments,

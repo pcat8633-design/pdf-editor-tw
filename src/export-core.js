@@ -532,15 +532,38 @@
         var fillC = calloutFill ? hexToRgb(PDFLib, calloutFill) : PDFLib.rgb(1, 1, 1);
         var calloutBorder = ann.borderColor === 'none' ? null
           : borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : color;
-        if (ann.cloud && CC) {
-          var pts = CC.cloudPoints(ann.x, ann.y, ann.w, ann.h, 7);
+        var annShape = ann.shape || (ann.cloud ? 'cloud' : 'rect');
+        if (CC && CC.shapePoints && (annShape !== 'rect' || ann.borderStyle === 'double')) {
+          var pts = CC.shapePoints(ann.x, ann.y, ann.w, ann.h, annShape);
           var path = pts.map(function (q, i) {
             return (i ? 'L' : 'M') + ' ' + q[0].toFixed(1) + ' ' + (-q[1]).toFixed(1);
           }).join(' ') + ' Z';
+          var bs2 = ann.borderStyle || (ann.dashed ? 'dashed' : 'solid');
           page.drawSvgPath(path, { x: 0, y: 0, color: fillC,
-            borderColor: calloutBorder || undefined,
-            borderWidth: calloutBorder ? lw : 0,
+            borderColor: (calloutBorder && bs2 === 'solid' || calloutBorder && bs2 === 'double') ? calloutBorder : undefined,
+            borderWidth: calloutBorder && (bs2 === 'solid' || bs2 === 'double') ? lw * (ann.lineWidthMul || 1) : 0,
             opacity: ann.bg === 'transparent' ? 0 : (calloutFill ? 0.85 * op : op), borderOpacity: op });
+          if (calloutBorder && (bs2 === 'dashed' || bs2 === 'dotted')) {
+            var segLen = bs2 === 'dotted' ? 2 : 7, gapLen = bs2 === 'dotted' ? 4 : 5;
+            for (var si = 0; si < pts.length; si++) {
+              var p1 = pts[si], p2 = pts[(si + 1) % pts.length];
+              var sl = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+              for (var sd = 0; sd < sl; sd += segLen + gapLen) {
+                var t1 = sd / sl, t2 = Math.min(sd + segLen, sl) / sl;
+                page.drawLine({ start: { x: p1[0] + (p2[0] - p1[0]) * t1, y: p1[1] + (p2[1] - p1[1]) * t1 },
+                  end: { x: p1[0] + (p2[0] - p1[0]) * t2, y: p1[1] + (p2[1] - p1[1]) * t2 },
+                  thickness: lw * (ann.lineWidthMul || 1), color: calloutBorder, opacity: op });
+              }
+            }
+          }
+          if (calloutBorder && bs2 === 'double') {
+            var innerPts = CC.shapePoints(ann.x + 3, ann.y + 3, ann.w - 6, ann.h - 6, annShape);
+            var innerPath = innerPts.map(function (q, i) {
+              return (i ? 'L' : 'M') + ' ' + q[0].toFixed(1) + ' ' + (-q[1]).toFixed(1);
+            }).join(' ') + ' Z';
+            page.drawSvgPath(innerPath, { x: 0, y: 0, borderColor: calloutBorder,
+              borderWidth: lw, opacity: 0, borderOpacity: op });
+          }
         } else if (ann.dashed) {
           if (ann.bg !== 'transparent') page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
             color: fillC, opacity: op });
@@ -564,7 +587,7 @@
             opacity: ann.bg === 'transparent' ? 0 : (calloutFill ? 0.85 * op : op), borderOpacity: op });
         }
         drawTextBlock(page, font, PDFLib, ann.text, ann.x + 8, ann.y + ann.h - 6,
-          ann.size || 12, ann.textColor || (calloutFill ? '#ffffff' : (ann.color || '#000000')), ann.w - 16,
+          ann.size || 12, ann.textColor || (calloutFill && !ann.shape ? '#ffffff' : (ann.color || '#000000')), ann.w - 16,
           { bold: ann.bold, italic: ann.italic, align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
         break;
       }
@@ -646,7 +669,7 @@
         if (ann.dataUrl) {
           var b2 = dataUrlToBytes(ann.dataUrl);
           var img2 = /image\/png/.test(ann.dataUrl) ? await doc.embedPng(b2) : await doc.embedJpg(b2);
-          page.drawImage(img2, { x: ann.x, y: ann.y, width: ann.w, height: ann.h, opacity: op,
+          page.drawImage(img2, { x: ann.flipH ? ann.x + ann.w : ann.x, y: ann.y, width: ann.flipH ? -ann.w : ann.w, height: ann.h, opacity: op,
             rotate: ann.rotation ? PDFLib.degrees(ann.rotation) : undefined });
         }
         break;
@@ -654,7 +677,7 @@
       case 'image': case 'signature': {
         var bytes = dataUrlToBytes(ann.dataUrl);
         var img = /image\/png/.test(ann.dataUrl) ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
-        page.drawImage(img, { x: ann.x, y: ann.y, width: ann.w, height: ann.h, opacity: op,
+        page.drawImage(img, { x: ann.flipH ? ann.x + ann.w : ann.x, y: ann.y, width: ann.flipH ? -ann.w : ann.w, height: ann.h, opacity: op,
           rotate: ann.rotation ? PDFLib.degrees(ann.rotation) : undefined });
         break;
       }

@@ -106,8 +106,13 @@ function freePort() {
   const zip = makeZip([
     ['llama-server.exe', 'MZ-fake-server'],
     ['llama-server-impl.dll', 'impl'],
+    ['llama-common.dll', 'common'],
     ['llama.dll', 'llama'],
+    ['mtmd.dll', 'mtmd'],
     ['ggml.dll', 'ggml'],
+    ['ggml-base.dll', 'base'],
+    ['libomp.dll', 'omp'],
+    ['ggml-vulkan.dll', 'vulkan'],
     ['ggml-cpu-x64.dll', 'cpu'],
     ['LICENSE-LLVM-OpenMP', 'license text'],
     ['llama-cli.exe', 'should-not-extract'],

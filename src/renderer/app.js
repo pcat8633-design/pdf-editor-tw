@@ -742,7 +742,7 @@ async function altCreateAnn(pageIdx, kind, data) {
     const cst = window.CalloutCore.styleByName(calloutStyleName);
     const created = addAnn({ type: 'callout', points: [data.target], ...data.rect,
       text: '標註文字', color: cst.color, fill: cst.fill, cloud: cst.cloud,
-      dashed: cst.dashed, styleName: cst.name, lineWidth: o.lineWidth, size: 12,
+      dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor, styleName: cst.name, lineWidth: o.lineWidth, size: 12,
       arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
       leaderStyle: calloutLeaderStyle }, pageIdx);
     inlineEditAnn(pageIdx, created, data.ctx || {});
@@ -1487,19 +1487,24 @@ function drawAnn(ctx, a) {
         : a.bg ? a.bg : (a.fill !== undefined ? a.fill : (st && st.fill));
       const cloud = a.cloud !== undefined ? a.cloud : (st && st.cloud);
       const dashed = a.dashed !== undefined ? a.dashed : (st && st.dashed);
-      const borderPts = cloud && window.CalloutCore
-        ? window.CalloutCore.cloudPoints(a.x, a.y, a.w, a.h, 7) : rectPts();
+      const shape = a.shape || (cloud ? 'cloud' : (st && st.shape) || 'rect');
+      const borderPts = window.CalloutCore
+        ? window.CalloutCore.shapePoints(a.x, a.y, a.w, a.h, shape) : rectPts();
       if (fill) { ctx.fillStyle = fill; poly(borderPts, true, 0.85); }
       else if (a.bg !== 'transparent') { ctx.fillStyle = '#ffffff'; poly(borderPts, true, 1); }
       if (a.borderColor !== 'none') {
         ctx.strokeStyle = /^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : col;
-        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * scale);
-        if (dashed) ctx.setLineDash([6, 4]);
+        ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * (a.lineWidthMul || (st && st.lineWidthMul) || 1) * scale);
+        const bs = a.borderStyle || (dashed ? 'dashed' : 'solid');
+        if (bs === 'dashed') ctx.setLineDash([6, 4]);
+        else if (bs === 'dotted') ctx.setLineDash([1.5, 4]);
         poly(borderPts, false);
         ctx.setLineDash([]);
+        if (bs === 'double' && window.CalloutCore)
+          poly(window.CalloutCore.shapePoints(a.x + 3, a.y + 3, a.w - 6, a.h - 6, shape), false);
       }
       textAt(a.text, a.x + 8, a.y + a.h - 6, a.size || 12,
-        a.textColor || (fill ? '#ffffff' : col), a.w - 16,
+        a.textColor || (st && st.textColor) || (fill ? '#ffffff' : col), a.w - 16,
         { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
           lineSpacing: a.lineSpacing || a.lineHeight, fontFamily: a.fontFamily });
       break;
@@ -1618,6 +1623,7 @@ function drawImageAnn(ctx, a, rotRad) {
   if (img.complete && img.naturalWidth) {
     const v = pdfToView(a.x, a.y + a.h);
     ctx.save(); ctx.translate(v[0], v[1]); ctx.rotate(rotRad + (a.rotation || 0) * Math.PI / 180);
+    if (a.flipH) { ctx.translate(a.w * scale, 0); ctx.scale(-1, 1); }
     ctx.drawImage(img, 0, 0, a.w * scale, a.h * scale);
     ctx.restore();
   }
@@ -2173,136 +2179,194 @@ function updateProps() {
   const hasLw = isText || ['rect','ellipse','polygon','cloud','line','arrow','freehand','freehighlight','underline','strikethrough','measure'].includes(a.type);
   const hasSize = isText || isField;
   const bb0 = a.type === 'callout' ? { x: a.x, y: a.y, w: a.w, h: a.h } : annBBox(a); // 標註以文字框為準，不含引線
-  const geoRow = '<div class="row"><label>位置 X/Y</label>' +
-    '<input id="prop-geo-x" type="number" step="1" value="' + Math.round(bb0.x) + '" title="左下角 X（pt）">' +
-    '<input id="prop-geo-y" type="number" step="1" value="' + Math.round(bb0.y) + '" title="左下角 Y（pt）"></div>' +
-    (a.type === 'attachment' ? '' :
-    '<div class="row"><label>尺寸 寬/高</label>' +
-    '<input id="prop-geo-w" type="number" step="1" min="1" value="' + Math.round(bb0.w) + '" title="寬（pt）">' +
-    '<input id="prop-geo-h" type="number" step="1" min="1" value="' + Math.round(bb0.h) + '" title="高（pt）"></div>');
-  body.innerHTML =
-    '<div class="row"><label>類型</label><span>' + (ANN_LABEL[a.type] || a.type) +
-      (isField ? '（' + (a.fieldType || 'text') + '）' : '') + '</span></div>' +
-    geoRow +
-    (['image','signature','imageedit'].includes(a.type) || (a.type === 'stamp' && a.dataUrl)
-      ? '<div class="row"><label>旋轉角度</label><input id="prop-rotation" type="number" step="5" value="' + (a.rotation || 0) + '"></div>' : '') +
-    (a.type === 'attachment'
-      ? '<div class="row"><label>附件檔名</label><span>' + esc(a.fileName || a.text || '') + '</span></div>' : '') +
-    (a.type === 'redact'
-      ? '<div class="row"><span class="hint">遮蔽標記：用「保護 → 套用遮蔽」永久移除內容</span></div>' : '') +
-    (a.type === 'barcode'
-      ? '<div class="row"><label>條碼格式</label><select id="prop-bc-format">' +
-        [['qr','QR Code'],['code128','Code 128'],['ean13','EAN-13'],['ean8','EAN-8'],
-         ['upca','UPC-A'],['code39','Code 39'],['itf','ITF (2 of 5)']]
-          .map(([v,t]) => '<option value="' + v + '"' + ((a.format || 'qr') === v ? ' selected' : '') + '>' + t + '</option>').join('') +
-        '</select></div>' +
-        '<div class="row"><label>顯示文字</label><input id="prop-bc-show" type="checkbox" ' + (a.showText !== false ? 'checked' : '') + '></div>' : '') +
-    (a.type === 'measure' && a.points && a.points.length > 2
-      ? '<div class="row"><label>封閉區域</label><input id="prop-measure-closed" type="checkbox" ' + (a.closed ? 'checked' : '') + '></div>' : '') +
+  /* #102 屬性面板重新設計（wang 確認設計圖後實作）：6 類分區
+     文字區塊／形狀線條箭頭／圖片／便籤標註／表單欄位／螢光底線，
+     標籤欄固定 76px 不擠壓不直排、控制項 minmax(0,1fr) 不裁切、
+     數字兩欄並排、隨選即時生效無套用按鈕、面板最小寬 300px。
+     所有控制項 id 與舊版相同，即時生效邏輯不變。 */
+  const sec = t => '<div class="props-sec">' + t + '</div>';
+  const prow = (label, inner) =>
+    '<div class="row"><label>' + label + '</label><div class="props-ctl">' + inner + '</div></div>';
+  const two = (x, y) => '<div class="props-two">' + x + y + '</div>';
+  const chk = (id, label, on) =>
+    '<label class="props-chk"><input id="' + id + '" type="checkbox" ' +
+    (on ? 'checked' : '') + '>' + label + '</label>';
+  const CATS = [
+    [['text','typewriter','textblock','cover','stamp','placeholder','proof'], '文字區塊'],
+    [['rect','ellipse','polygon','polyline','cloud','line','arrow','freehand','measure'], '形狀／線條／箭頭'],
+    [['image','signature','imageedit'], '圖片'],
+    [['note','callout'], '便籤／標註'],
+    [['formfield'], '表單欄位'],
+    [['highlight','underline','strikethrough','freehighlight'], '螢光／底線'],
+  ];
+  const cat = (CATS.find(([types]) => types.includes(a.type)) || [null, ANN_LABEL[a.type] || a.type])[1];
+  const badge = document.querySelector('.props-badge');
+  if (badge) badge.textContent = cat +
+    (cat !== (ANN_LABEL[a.type] || a.type) ? '（' + (ANN_LABEL[a.type] || a.type) + '）' : '') +
+    (isField ? '・' + (a.fieldType || 'text') : '');
+  const geoRows = prow('位置 X / Y', two(
+      '<input id="prop-geo-x" type="number" step="1" value="' + Math.round(bb0.x) + '" title="左下角 X（pt）">',
+      '<input id="prop-geo-y" type="number" step="1" value="' + Math.round(bb0.y) + '" title="左下角 Y（pt）">')) +
+    (a.type === 'attachment' ? '' : prow('寬 / 高', two(
+      '<input id="prop-geo-w" type="number" step="1" min="1" value="' + Math.round(bb0.w) + '" title="寬（pt）">',
+      '<input id="prop-geo-h" type="number" step="1" min="1" value="' + Math.round(bb0.h) + '" title="高（pt）">')));
+  const contentRows =
     (a.text != null || ['text', 'typewriter', 'note', 'callout', 'cover', 'stamp', 'placeholder'].includes(a.type)
-      ? '<div class="row"><label>文字</label><textarea id="prop-text" rows="3">' + esc(a.text || '') + '</textarea></div>' : '') +
+      ? prow('文字', '<textarea id="prop-text" rows="3">' + esc(a.text || '') + '</textarea>') : '') +
     (a.type === 'link'
-      ? '<div class="row"><label>網址</label><input id="prop-url" type="text" value="' + escapeAttr(a.url || '') + '"></div>' +
-        '<div class="row"><label>或跳到頁碼</label><input id="prop-targetpage" type="number" min="1" value="' + ((a.targetPage || 0) + 1) + '" title="改此欄會清除網址，改為頁面連結"></div>'
+      ? prow('網址', '<input id="prop-url" type="text" value="' + escapeAttr(a.url || '') + '">') +
+        prow('或跳到頁碼', '<input id="prop-targetpage" type="number" min="1" value="' + ((a.targetPage || 0) + 1) + '" title="改此欄會清除網址，改為頁面連結">')
       : '') +
-    (isField
-      ? '<div class="row"><label>欄位名稱</label><input id="prop-fname" type="text" value="' + escapeAttr(a.name) + '"></div>' +
-        '<div class="row"><label>預設值</label><input id="prop-fdef" type="text" value="' + escapeAttr(a.defaultValue || '') + '"></div>' +
-        (a.fieldType === 'dropdown' ? '<div class="row"><label>選項（逗號分隔）</label><input id="prop-fopts" type="text" value="' + escapeAttr((a.options || []).join(',')) + '"></div>' : '') +
-        (a.fieldType === 'radiogroup' ? '<div class="row"><label>選項值</label><input id="prop-foption" type="text" value="' + escapeAttr(a.option || '') + '"></div>' : '') +
-        '<div class="row"><label>必填</label><input id="prop-freq" type="checkbox" ' + (a.required ? 'checked' : '') + '></div>' +
-        '<div class="row"><label>唯讀</label><input id="prop-fro" type="checkbox" ' + (a.readOnly ? 'checked' : '') + '></div>' +
-        '<div class="row"><label>計算公式</label><input id="prop-fcalc" type="text" placeholder="如 SUM(金額,稅額)" value="' + escapeAttr(a.calcExpr || '') + '"></div>' +
-        '<div class="row"><label>驗證範圍</label><input id="prop-fval" type="text" placeholder="如 0-100 或 regex:^09\\d{8}$" value="' + escapeAttr(a.validateExpr || '') + '"></div>' +
-        '<div class="row"><label>格式</label><select id="prop-fformat">' +
-          [['none','無'],['number','數字（千分位）'],['currency','金額 NT$'],['percent','百分比'],['date','日期'],['phone','手機']].map(([v,t]) => '<option value="' + v + '"' + ((a.format || 'none') === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></div>' +
-        '<div class="row"><label>提示文字</label><input id="prop-ftooltip" type="text" value="' + escapeAttr(a.tooltip || '') + '"></div>' +
-        '<div class="row"><label>邊框色</label><input id="prop-fborder" type="color" value="' + (a.borderColor || '#666666') + '"></div>' +
-        '<div class="row"><label>底色</label><input id="prop-fbg" type="color" value="' + (a.bgColor || '#ffffff') + '"></div>' +
-        (a.fieldType === 'text' ? '<div class="row"><label>密碼欄位</label><input id="prop-fpassword" type="checkbox" ' + (a.password ? 'checked' : '') + '></div>' +
-        '<div class="row"><label>梳狀欄位</label><input id="prop-fcomb" type="checkbox" ' + (a.comb ? 'checked' : '') + '></div>' +
-        '<div class="row"><label>最大字數</label><input id="prop-fmaxlen" type="number" min="0" value="' + (a.maxLength || 0) + '"></div>' : '')
-      : '') +
-    (hasColor ? '<div class="row"><label>顏色</label><input id="prop-color" type="color" value="' + (a.color || '#d32f2f') + '"></div>' : '') +
-    (hasOpacity ? '<div class="row"><label>不透明度</label><input id="prop-opacity" type="range" min="10" max="100" value="' + Math.round((a.opacity == null ? 1 : a.opacity) * 100) + '"></div>' +
-    '<div class="row"><label>混色模式</label><select id="prop-blend">' +
-      (window.V9Core ? window.V9Core.BLEND_MODES : [['Normal','正常']]).map(([v,t]) => '<option value="' + v + '"' + ((a.blendMode || 'Normal') === v ? ' selected' : '') + '>' + t + '（' + v + '）</option>').join('') + '</select></div>' : '') +
-    (hasLw ? '<div class="row"><label>' + (isText ? '邊框線寬' : '線寬') + '</label><input id="prop-lw-range" type="range" min="0.5" max="40" step="0.5" value="' + (a.lineWidth || 2) + '">' +
-    '<input id="prop-lw" type="number" min="0.5" max="60" step="0.5" value="' + (a.lineWidth || 2) + '" title="線寬數值（可自訂）"></div>' : '') +
+    (a.type === 'attachment'
+      ? prow('附件檔名', '<span class="props-val">' + esc(a.fileName || a.text || '') + '</span>') : '') +
+    (a.type === 'redact'
+      ? '<p class="hint">遮蔽標記：用「保護 → 套用遮蔽」永久移除內容</p>' : '') +
+    (a.type === 'barcode'
+      ? prow('條碼格式', '<select id="prop-bc-format">' +
+          [['qr','QR Code'],['code128','Code 128'],['ean13','EAN-13'],['ean8','EAN-8'],
+           ['upca','UPC-A'],['code39','Code 39'],['itf','ITF (2 of 5)']]
+            .map(([v,t]) => '<option value="' + v + '"' + ((a.format || 'qr') === v ? ' selected' : '') + '>' + t + '</option>').join('') +
+          '</select>') +
+        prow('顯示文字', chk('prop-bc-show', '顯示', a.showText !== false)) : '') +
+    (a.type === 'measure' && a.points && a.points.length > 2
+      ? prow('封閉區域', chk('prop-measure-closed', '封閉', a.closed)) : '');
+  const fieldRows = !isField ? '' :
+    prow('名稱', '<input id="prop-fname" type="text" value="' + escapeAttr(a.name) + '">') +
+    prow('類型', '<span class="props-val">' + esc(a.fieldType || 'text') + '</span>') +
+    prow('預設值', '<input id="prop-fdef" type="text" value="' + escapeAttr(a.defaultValue || '') + '">') +
+    (a.fieldType === 'dropdown' ? prow('選項', '<input id="prop-fopts" type="text" value="' + escapeAttr((a.options || []).join(',')) + '" title="逗號分隔">') : '') +
+    (a.fieldType === 'radiogroup' ? prow('選項值', '<input id="prop-foption" type="text" value="' + escapeAttr(a.option || '') + '">') : '') +
+    prow('選項', '<div class="props-checks">' + chk('prop-freq', '必填', a.required) +
+      chk('prop-fro', '唯讀', a.readOnly) + '</div>') +
+    prow('計算公式', '<input id="prop-fcalc" type="text" placeholder="如 SUM(金額,稅額)" value="' + escapeAttr(a.calcExpr || '') + '">') +
+    prow('驗證範圍', '<input id="prop-fval" type="text" placeholder="如 0-100 或 regex:^09\\d{8}$" value="' + escapeAttr(a.validateExpr || '') + '">') +
+    prow('格式', '<select id="prop-fformat">' +
+      [['none','無'],['number','數字（千分位）'],['currency','金額 NT$'],['percent','百分比'],['date','日期'],['phone','手機']].map(([v,t]) => '<option value="' + v + '"' + ((a.format || 'none') === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select>') +
+    prow('提示文字', '<input id="prop-ftooltip" type="text" value="' + escapeAttr(a.tooltip || '') + '">') +
+    prow('邊框 / 底色', two('<input id="prop-fborder" type="color" value="' + (a.borderColor || '#666666') + '" title="邊框色">',
+      '<input id="prop-fbg" type="color" value="' + (a.bgColor || '#ffffff') + '" title="底色">')) +
+    (a.fieldType === 'text'
+      ? prow('進階', '<div class="props-checks">' + chk('prop-fpassword', '密碼欄位', a.password) +
+          chk('prop-fcomb', '梳狀欄位', a.comb) + '</div>') +
+        prow('最大字數', '<input id="prop-fmaxlen" type="number" min="0" value="' + (a.maxLength || 0) + '">') : '');
+  const appearanceRows =
+    (hasColor ? prow('顏色', '<input id="prop-color" type="color" value="' + (a.color || '#d32f2f') + '">') : '') +
+    (hasOpacity ? prow('不透明度', two(
+        '<input id="prop-opacity" type="range" min="10" max="100" value="' + Math.round((a.opacity == null ? 1 : a.opacity) * 100) + '">',
+        '<input id="prop-opacity-num" type="number" min="10" max="100" value="' + Math.round((a.opacity == null ? 1 : a.opacity) * 100) + '" title="不透明度 %">')) +
+      prow('混色模式', '<select id="prop-blend">' +
+        (window.V9Core ? window.V9Core.BLEND_MODES : [['Normal','正常']]).map(([v,t]) => '<option value="' + v + '"' + ((a.blendMode || 'Normal') === v ? ' selected' : '') + '>' + t + '（' + v + '）</option>').join('') + '</select>') : '');
+  const lineRows =
+    (hasLw ? prow(isText ? '邊框線寬' : '線寬', two(
+        '<input id="prop-lw-range" type="range" min="0.5" max="40" step="0.5" value="' + (a.lineWidth || 2) + '">',
+        '<input id="prop-lw" type="number" min="0.5" max="60" step="0.5" value="' + (a.lineWidth || 2) + '" title="線寬數值（可自訂）">')) : '') +
     (['rect','ellipse','polygon','polyline','cloud','line','arrow','freehand'].includes(a.type)
-      ? '<div class="row"><label>虛線</label><input id="prop-dashed" type="checkbox" ' + (a.dashed ? 'checked' : '') + '></div>' : '') +
+      ? prow('線型', chk('prop-dashed', '虛線', a.dashed)) : '') +
     (['rect', 'ellipse', 'polygon', 'cloud', 'arrow'].includes(a.type)
-      ? '<div class="row"><label>填滿</label><input id="prop-fill-on" type="checkbox" ' + (a.fill ? 'checked' : '') + '>' +
-        '<input id="prop-fill-color" type="color" value="' + (a.fill || '#ffee58') + '" title="填滿色"></div>' +
-        '<div class="row"><label>填滿透明</label><input id="prop-fill-opacity" type="range" min="0" max="100" value="' +
-        Math.round((a.fillOpacity == null ? 0.5 : a.fillOpacity) * 100) + '">' +
-        '<input id="prop-fill-opacity-num" type="number" min="0" max="100" value="' +
-        Math.round((a.fillOpacity == null ? 0.5 : a.fillOpacity) * 100) + '" title="填滿不透明度 %（可自訂）"></div>'
-      : '') +
+      ? prow('填滿', '<div class="props-two props-fill">' + chk('prop-fill-on', '填滿', a.fill) +
+          '<input id="prop-fill-color" type="color" value="' + (a.fill || '#ffee58') + '" title="填滿色"></div>') +
+        prow('填滿透明', two(
+          '<input id="prop-fill-opacity" type="range" min="0" max="100" value="' + Math.round((a.fillOpacity == null ? 0.5 : a.fillOpacity) * 100) + '">',
+          '<input id="prop-fill-opacity-num" type="number" min="0" max="100" value="' + Math.round((a.fillOpacity == null ? 0.5 : a.fillOpacity) * 100) + '" title="填滿不透明度 %（可自訂）">'))
+      : '');
+  const arrowRows =
     (['arrow', 'callout'].includes(a.type)
-      ? '<div class="row"><label>箭頭樣式</label><select id="prop-arrow-style" title="箭頭樣式（隨選即時生效）">' +
-        window.CalloutCore.ARROW_STYLES
-          .map(st => '<option value="' + st.value + '"' +
-            (window.CalloutCore.normalizeArrowStyle(a.arrowStyle,
-              a.type === 'callout' ? 'solid' : 'open') === st.value
-              ? ' selected' : '') + '>' + st.label + '</option>').join('') +
-        '</select></div>' +
-        '<div class="row"><label>箭頭大小</label>' +
-        '<input id="prop-arrow-size" type="range" min="0.4" max="3" step="0.1" value="' +
-        window.CalloutCore.clampArrowSize(a.arrowSize) + '" title="箭頭大小（隨選即時生效）">' +
-        '<input id="prop-arrow-size-num" type="number" min="0.4" max="3" step="0.1" value="' +
-        window.CalloutCore.clampArrowSize(a.arrowSize) + '" title="箭頭大小倍率"></div>' +
+      ? prow(a.type === 'arrow' ? '終點箭頭' : '箭頭樣式',
+          '<select id="prop-arrow-style" title="箭頭樣式（隨選即時生效）">' +
+          window.CalloutCore.ARROW_STYLES
+            .map(st => '<option value="' + st.value + '"' +
+              (window.CalloutCore.normalizeArrowStyle(a.arrowStyle,
+                a.type === 'callout' ? 'solid' : 'open') === st.value
+                ? ' selected' : '') + '>' + st.label + '</option>').join('') +
+          '</select>') +
+        prow('箭頭大小', two(
+          '<input id="prop-arrow-size" type="range" min="0.4" max="3" step="0.1" value="' + window.CalloutCore.clampArrowSize(a.arrowSize) + '" title="箭頭大小（隨選即時生效）">',
+          '<input id="prop-arrow-size-num" type="number" min="0.4" max="3" step="0.1" value="' + window.CalloutCore.clampArrowSize(a.arrowSize) + '" title="箭頭大小倍率">')) +
         (a.type === 'callout'
-          ? '<div class="row"><label>引線線型</label><select id="prop-leader-style" title="引線線型（隨選即時生效）">' +
-            window.CalloutCore.LEADER_STYLES
-              .map(st => '<option value="' + st.value + '"' +
-                (window.CalloutCore.normalizeLeaderStyle(a.leaderStyle) === st.value
-                  ? ' selected' : '') + '>' + st.label + '</option>').join('') +
-            '</select></div>'
+          ? prow('引線線型', '<select id="prop-leader-style" title="引線線型（隨選即時生效）">' +
+              window.CalloutCore.LEADER_STYLES
+                .map(st => '<option value="' + st.value + '"' +
+                  (window.CalloutCore.normalizeLeaderStyle(a.leaderStyle) === st.value
+                    ? ' selected' : '') + '>' + st.label + '</option>').join('') +
+              '</select>')
           : '')
       : '') +
     (a.type === 'callout'
-      ? '<div class="row"><label>標註樣式</label><select id="prop-callout-style">' +
-        window.CalloutCore.STYLES.map(st => '<option value="' + st.name + '"' +
-          ((a.styleName || '紅色') === st.name ? ' selected' : '') + '>' + st.name + '</option>').join('') +
-        '</select></div>'
-      : '') +
-    (isText
-      ? '<div class="row"><label>字型</label><select id="prop-font">' +
+      ? prow('標註樣式', '<select id="prop-callout-style">' +
+          window.CalloutCore.STYLES.map(st => '<option value="' + st.name + '"' +
+            ((a.styleName || '紅色') === st.name ? ' selected' : '') + '>' + st.name + '</option>').join('') +
+          '</select>')
+      : '');
+  const textRows = !isText && !hasSize ? '' :
+    (isText ? prow('字型', '<select id="prop-font">' +
         [['"Microsoft JhengHei","Noto Sans TC",sans-serif', '微軟正黑體'],
          ['"DFKai-SB","BiauKai",serif', '標楷體'],
          ['"PMingLiU","MingLiU",serif', '新細明體'],
          ['sans-serif', '無襯線'], ['serif', '襯線'], ['monospace', '等寬']]
           .map(([v, t]) => '<option value="' + escapeAttr(v) + '"' +
             ((a.fontFamily || '') === v ? ' selected' : '') + '>' + t + '</option>').join('') +
-        '</select></div>' +
-        (['callout','note','placeholder'].includes(a.type)
-          ? '<div class="row"><label>文字色</label><input id="prop-textcolor" type="color" value="' +
-            (/^#[0-9a-f]{6}$/i.test(a.textColor || (a.richText && a.richText.color) || '') ? (a.textColor || a.richText.color) : '#333333') + '"></div>' : '') +
-        '<div class="row"><label>斜體</label><input id="prop-italic" type="checkbox" ' + (a.italic ? 'checked' : '') + '></div>' +
-        '<div class="row"><label>底線</label><input id="prop-underline" type="checkbox" ' + (a.underline ? 'checked' : '') + '></div>' +
-        '<div class="row"><label>邊框</label><input id="prop-border-on" type="checkbox" ' +
-          ((/^[#][0-9a-f]{6}$/i.test(a.borderColor || '') ||
-            (['callout','note','stamp','placeholder'].includes(a.type) && a.borderColor !== 'none')) ? 'checked' : '') + '>' +
+        '</select>') +
+      (['callout','note','placeholder'].includes(a.type)
+        ? prow('文字色', '<input id="prop-textcolor" type="color" value="' +
+            (/^#[0-9a-f]{6}$/i.test(a.textColor || (a.richText && a.richText.color) || '') ? (a.textColor || a.richText.color) : '#333333') + '">') : '')
+      : '') +
+    (hasSize ? prow('字級 / 行距', two(
+        '<input id="prop-size" type="number" min="6" max="96" value="' + (a.size || a.fontSize || 14) + '" title="字級">',
+        '<input id="prop-ls" type="number" step="0.1" min="1" max="3" value="' + (a.lineSpacing || a.lineHeight || 1.35) + '" title="行距">')) +
+      prow('樣式', '<div class="props-checks">' + chk('prop-bold', '粗體', a.bold) +
+        (isText ? chk('prop-italic', '斜體', a.italic) + chk('prop-underline', '底線', a.underline) : '') +
+        '</div>') +
+      prow('對齊', '<select id="prop-align">' +
+        ['left', 'center', 'right'].map(v => '<option value="' + v + '"' + (a.align === v ? ' selected' : '') + '>' + ({ left: '靠左', center: '置中', right: '靠右' })[v] + '</option>').join('') +
+      '</select>') : '') +
+    (isText ? prow('背景', '<div class="props-two props-bgrow">' +
+        '<input id="prop-bg" type="color" value="' + (/^#[0-9a-f]{6}$/i.test(a.bg || '') ? a.bg : '#fff59d') + '">' +
+        '<button id="prop-bg-clear" title="透明背景（無背景色）">' +
+        (a.bg === 'transparent' ? '目前：透明' : '透明背景') + '</button></div>') +
+      prow('邊框', '<div class="props-two props-fill">' + chk('prop-border-on', '邊框',
+          (/^[#][0-9a-f]{6}$/i.test(a.borderColor || '') ||
+            (['callout','note','stamp','placeholder'].includes(a.type) && a.borderColor !== 'none'))) +
         '<input id="prop-border-color" type="color" value="' +
           (/^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor
             : a.type === 'note' ? '#d9b310'
-            : /^#[0-9a-f]{6}$/i.test(a.color || '') ? a.color : '#333333') + '" title="邊框色"></div>'
-      : '') +
-    (hasSize ? '<div class="row"><label>字級</label><input id="prop-size" type="number" min="6" max="96" value="' + (a.size || a.fontSize || 14) + '"></div>' +
-    '<div class="row"><label>粗體</label><input id="prop-bold" type="checkbox" ' + (a.bold ? 'checked' : '') + '></div>' +
-    '<div class="row"><label>對齊</label><select id="prop-align">' +
-      ['left', 'center', 'right'].map(v => '<option value="' + v + '"' + (a.align === v ? ' selected' : '') + '>' + ({ left: '靠左', center: '置中', right: '靠右' })[v] + '</option>').join('') +
-    '</select></div>' +
-    '<div class="row"><label>行距</label><input id="prop-ls" type="number" step="0.1" min="1" max="3" value="' + (a.lineSpacing || a.lineHeight || 1.35) + '"></div>' : '') +
-    (isText ? '<div class="row"><label>背景色</label><input id="prop-bg" type="color" value="' + (/^#[0-9a-f]{6}$/i.test(a.bg || '') ? a.bg : '#fff59d') + '"><button id="prop-bg-clear" title="透明背景（無背景色）">透明背景</button>' + (a.bg === 'transparent' ? '<span class="hint">目前：透明</span>' : '') + '</div>' : '') +
-    '<div class="row"><span class="hint">隨選即時生效</span><button id="prop-delete">刪除</button></div>';
+            : /^#[0-9a-f]{6}$/i.test(a.color || '') ? a.color : '#333333') + '" title="邊框色"></div>')
+      : '');
+  const imageRows = !['image','signature','imageedit'].includes(a.type) &&
+      !(a.type === 'stamp' && a.dataUrl) ? '' :
+    (a.dataUrl ? prow('預覽', '<span class="props-preview"><img alt="" src="' + a.dataUrl + '">' +
+        '<span class="hint">' + Math.round(bb0.w) + ' × ' + Math.round(bb0.h) + ' pt</span></span>') : '') +
+    prow('旋轉', two(
+      '<input id="prop-rotation" type="number" step="5" value="' + (a.rotation || 0) + '" title="旋轉角度">',
+      '<button id="prop-flip" title="水平翻轉">水平翻轉</button>'));
+  const S = (title, rows) => rows ? sec(title) + rows : '';
+  let sections;
+  if (cat === '文字區塊')
+    sections = S('內容', contentRows + textRows) + S('外觀', appearanceRows + lineRows);
+  else if (cat === '形狀／線條／箭頭')
+    sections = S('線條', lineRows) + S('箭頭', arrowRows) +
+      S('內容', contentRows) + S('外觀', appearanceRows);
+  else if (cat === '圖片')
+    sections = S('圖片', imageRows + appearanceRows) + S('內容', contentRows + textRows);
+  else if (cat === '便籤／標註')
+    sections = S('內容', contentRows + textRows) +
+      S(a.type === 'callout' ? '引線（標註）' : '引線', arrowRows) +
+      S('外觀', appearanceRows + lineRows);
+  else if (cat === '表單欄位')
+    sections = S('欄位', fieldRows + textRows);
+  else if (cat === '螢光／底線')
+    sections = S('標記', appearanceRows + lineRows);
+  else
+    sections = S('內容', contentRows + fieldRows + textRows + imageRows) +
+      S('外觀', appearanceRows + lineRows + arrowRows);
+  body.innerHTML = sections + S('位置與尺寸', geoRows) +
+    '<div class="props-foot"><span class="hint">隨選即時生效，不用按套用</span>' +
+    '<button id="prop-delete">刪除</button></div>';
   if ($('#prop-callout-style')) {
     $('#prop-callout-style').addEventListener('change', e => {
       const st = window.CalloutCore.styleByName(e.target.value);
       pushHistory();
       a.styleName = st.name; a.color = st.color; a.fill = st.fill;
-      a.cloud = st.cloud; a.dashed = st.dashed;
+      a.cloud = st.cloud; a.dashed = st.dashed; a.shape = st.shape; a.borderStyle = st.borderStyle; a.lineWidthMul = st.lineWidthMul; a.textColor = st.textColor;
       drawOverlay(); updateProps();
       status('標註樣式已套用：' + st.name);
     });
@@ -2314,15 +2378,20 @@ function updateProps() {
     if ($('#prop-text')) a.text = $('#prop-text').value;
     if ($('#prop-url')) a.url = $('#prop-url').value.trim();
     if ($('#prop-color')) a.color = $('#prop-color').value;
-    if ($('#prop-opacity')) a.opacity = parseInt($('#prop-opacity').value, 10) / 100;
-    if ($('#prop-lw')) a.lineWidth = Math.max(0.5, Math.min(60, parseFloat($('#prop-lw').value) || 2));
+    if ($('#prop-opacity')) a.opacity = Math.max(10, Math.min(100,
+      parseInt((e && e.target && e.target.id === 'prop-opacity-num'
+        ? $('#prop-opacity-num') : $('#prop-opacity')).value, 10) || 100)) / 100;
+    if ($('#prop-lw')) a.lineWidth = Math.max(0.5, Math.min(60, parseFloat(
+      (e && e.target && e.target.id === 'prop-lw-range'
+        ? $('#prop-lw-range') : $('#prop-lw')).value) || 2));
     if ($('#prop-border-on')) a.borderColor = $('#prop-border-on').checked ? $('#prop-border-color').value : 'none';
     if ($('#prop-italic')) a.italic = $('#prop-italic').checked;
     if ($('#prop-underline')) a.underline = $('#prop-underline').checked;
     if ($('#prop-fill-on')) {
       a.fill = $('#prop-fill-on').checked ? $('#prop-fill-color').value : null;
       a.fillOpacity = Math.max(0, Math.min(100,
-        parseInt($('#prop-fill-opacity-num').value, 10) || 0)) / 100;
+        parseInt((e && e.target && e.target.id === 'prop-fill-opacity'
+          ? $('#prop-fill-opacity') : $('#prop-fill-opacity-num')).value, 10) || 0)) / 100;
     }
     if ($('#prop-arrow-style')) { a.arrowStyle = $('#prop-arrow-style').value;
       calloutArrowStyle = a.arrowStyle; }
@@ -2431,10 +2500,20 @@ function updateProps() {
     r.addEventListener('input', () => { n.value = r.value; });
     n.addEventListener('input', () => { r.value = n.value; });
   };
+  syncPair('#prop-opacity', '#prop-opacity-num');
   syncPair('#prop-lw-range', '#prop-lw');
   syncPair('#prop-fill-opacity', '#prop-fill-opacity-num');
   if ($('#prop-bg')) $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
   if ($('#prop-bg-clear')) $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); a.bg = 'transparent'; if (a.type === 'callout') a.fill = null; a._bgTouched = false; drawOverlay(); if (viewMode !== 'single') renderSecondPage(); updateProps(); });
+  if ($('#prop-flip')) $('#prop-flip').addEventListener('click', () => {
+    pushHistory();
+    const b = annBBox(a), cx = b.x + b.w / 2;
+    if (a.points) a.points = a.points.map(p => [2 * cx - p[0], p[1]]);
+    else if (a.rects) a.rects = a.rects.map(r => ({ ...r, x: 2 * cx - r.x - r.w }));
+    else a.flipH = !a.flipH;
+    drawOverlay(); if (viewMode !== 'single') renderSecondPage();
+    status('已水平翻轉');
+  });
   $('#prop-delete').addEventListener('click', deleteSelected);
 }
 function calcToJs(expr) {
@@ -4342,9 +4421,9 @@ function loadAcadTs() {
 async function calloutStylesFlow() {
   const grid = window.CalloutCore.STYLES.map(st =>
     '<button type="button" class="callout-style-btn" data-style="' + st.name + '" title="' + st.name + '">' +
-    '<span class="cs-box' + (st.cloud ? ' cs-cloud' : '') + (st.dashed ? ' cs-dashed' : '') +
+    '<span class="cs-box cs-' + (st.shape || 'rect') + (st.borderStyle === 'dotted' ? ' cs-dotted' : st.dashed ? ' cs-dashed' : '') + (st.borderStyle === 'double' ? ' cs-double' : '') +
     '" style="border-color:' + st.color + ';background:' + (st.fill || '#fff') +
-    ';color:' + (st.fill ? '#fff' : st.color) + '">T</span>' +
+    ';color:' + (st.textColor || (st.fill ? '#fff' : st.color)) + ';border-width:' + (st.lineWidthMul > 1.5 ? 4 : 2) + 'px">T</span>' +
     '<span class="cs-name">' + st.name + '</span></button>').join('');
   const arrowOpts = window.CalloutCore.ARROW_STYLES.map(st =>
     '<option value="' + st.value + '"' +
@@ -4353,9 +4432,10 @@ async function calloutStylesFlow() {
     '<option value="' + st.value + '"' +
     (calloutLeaderStyle === st.value ? ' selected' : '') + '>' + st.label + '</option>').join('');
   const p = showModal('標註樣式庫', '<div class="callout-style-grid">' + grid + '</div>' +
-    '<div class="row"><label>箭頭樣式</label><select id="callout-lib-arrow">' + arrowOpts + '</select>' +
-    '<label>箭頭大小</label><input id="callout-lib-arrow-size" type="number" min="0.4" max="3" step="0.1" value="' + calloutArrowSize + '">' +
-    '<label>引線線型</label><select id="callout-lib-leader">' + leaderOpts + '</select></div>' +
+    '<div class="callout-lib-controls">' +
+    '<label class="clc-field"><span>箭頭樣式</span><select id="callout-lib-arrow">' + arrowOpts + '</select></label>' +
+    '<label class="clc-field"><span>箭頭大小</span><input id="callout-lib-arrow-size" type="number" min="0.4" max="3" step="0.1" value="' + calloutArrowSize + '"></label>' +
+    '<label class="clc-field"><span>引線線型</span><select id="callout-lib-leader">' + leaderOpts + '</select></label></div>' +
     '<p class="hint">點選樣式即用：之後在頁面上先點目標、再拖出文字框。已選取標註時直接套用到該標註；箭頭樣式/大小/引線隨選即時套用。</p>', '關閉');
   const applyLibArrow = () => {
     calloutArrowStyle = $('#callout-lib-arrow').value;
@@ -4384,7 +4464,7 @@ async function calloutStylesFlow() {
       if (sel && sel.type === 'callout') {
         pushHistory();
         sel.styleName = st.name; sel.color = st.color; sel.fill = st.fill;
-        sel.cloud = st.cloud; sel.dashed = st.dashed;
+        sel.cloud = st.cloud; sel.dashed = st.dashed; sel.shape = st.shape; sel.borderStyle = st.borderStyle; sel.lineWidthMul = st.lineWidthMul; sel.textColor = st.textColor;
         sel.arrowStyle = calloutArrowStyle; sel.arrowSize = calloutArrowSize;
         sel.leaderStyle = calloutLeaderStyle;
         drawOverlay(); updateProps();

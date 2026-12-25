@@ -97,5 +97,8 @@ check('顯式換行計入字級配框', A.fitFontSize(12,'第一行文字\n第�
 check('翻譯 prompt 保留清單編號', A.buildTranslateMessages([{id:'p1b0s0',text:'1. Check'}])[0]
   .content.includes('清單'));
 
+check('本機容錯三句：跳頁', A.localPlan('跳到第 3 頁',10).actions[0].action==='goto_page');
+check('本機容錯三句：搜尋', A.localPlan('搜尋螺旋槳',10).actions[0].query==='螺旋槳');
+check('本機容錯三句：螢光', A.localPlan('把螺旋槳的地方都螢光標記',10).actions[0].action==='add_highlight');
 console.log(pass + '/' + (pass + fail));
 process.exit(fail ? 1 : 0);

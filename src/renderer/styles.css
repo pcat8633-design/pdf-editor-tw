@@ -971,3 +971,132 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 #mm-sort,#mm-search-btn{min-height:46px}
 .mm-specs { margin: 6px 0 10px; line-height: 1.6; }
 .mm-verdict-warn { color: #b45309; }
+
+/* 色彩選擇：格子色票 + 漸層/RGB */
+.color-picker-pop{position:fixed;z-index:9999;background:var(--panel,#fff);color:var(--text,#111);border:1px solid var(--border,#d1d5db);border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.28);padding:10px;width:280px}
+.cp-tabs{display:flex;gap:6px;margin-bottom:10px}
+.cp-tab{flex:1;min-height:36px;border:1px solid var(--border,#d1d5db);border-radius:8px;background:transparent;color:inherit;cursor:pointer;font-size:13px}
+.cp-tab.active{background:var(--accent,#2563eb);color:#fff;border-color:transparent;font-weight:600}
+.cp-row{display:flex;gap:3px;margin-bottom:3px}
+.cp-cell{flex:1;height:22px;border:1px solid rgba(0,0,0,.18);border-radius:4px;cursor:pointer;padding:0}
+.cp-cell:hover{outline:2px solid var(--accent,#2563eb);outline-offset:1px}
+.cp-cell.sel{outline:2px solid #111;outline-offset:1px;box-shadow:inset 0 0 0 2px #fff}
+.cp-recent-label{font-size:12px;color:var(--muted,#6b7280);margin:8px 0 4px}
+.cp-sv{position:relative;height:180px;border-radius:8px;cursor:crosshair;border:1px solid rgba(0,0,0,.2)}
+.cp-sv-dot{position:absolute;width:16px;height:16px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px rgba(0,0,0,.5);transform:translate(-50%,-50%);pointer-events:none}
+.cp-hue{width:100%;margin:10px 0;accent-color:#888;background:linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00);border-radius:6px;height:18px;-webkit-appearance:none;appearance:none}
+.cp-hue::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:#fff;border:2px solid #555;cursor:pointer}
+.cp-rgb{display:flex;gap:8px;align-items:end}
+.cp-rgb label{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12px;color:var(--muted,#6b7280);flex:1}
+.cp-rgb input{width:100%;min-height:36px;text-align:center;border:1px solid var(--border,#d1d5db);border-radius:8px;background:transparent;color:inherit}
+.cp-eye{min-height:36px;border:1px solid var(--border,#d1d5db);border-radius:8px;background:transparent;color:inherit;cursor:pointer;padding:0 12px}
+.cp-foot{display:flex;align-items:center;gap:10px;margin-top:10px}
+.cp-preview{width:36px;height:36px;border-radius:8px;border:1px solid rgba(0,0,0,.25)}
+.cp-hex{font-family:monospace;font-size:14px;flex:1}
+.cp-done{min-height:38px;padding:0 18px;border:none;border-radius:8px;background:var(--accent,#2563eb);color:#fff;cursor:pointer;font-weight:600}
+
+/* 標註樣式庫：下拉不擠壓截斷（標籤在上、欄位全寬）+ 新形狀預覽 */
+#modal:has(.callout-style-grid){width:min(680px,94vw)}
+.callout-lib-controls{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin:14px 0 4px}
+.clc-field{display:flex;flex-direction:column;gap:5px;font-size:13px}
+.clc-field select,.clc-field input{width:100%;min-width:0;min-height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);font-size:14px}
+@media(max-width:560px){.callout-lib-controls{grid-template-columns:1fr}}
+.cs-rounded{border-radius:10px}.cs-pill{border-radius:999px}.cs-oval{border-radius:50%}
+.cs-cloud{border-radius:45% 55% 50% 50%/55% 45% 55% 45%}
+.cs-dotted{border-style:dotted}.cs-double{border-style:double}
+.cs-name{white-space:nowrap;font-size:12px}
+
+/* ===== #102 屬性面板重新設計 + 整體新 UI 逐頁落實（2026-12-25）=====
+   設計圖 screenshots/ui-design/props-redesign：標籤欄固定 76px 不擠壓
+   不直排、控制項 minmax(0,1fr) 不裁切、數字兩欄並排、分區
+   內容/外觀/位置尺寸、隨選即時無套用、面板最小寬 300px 可捲動拖曳。
+   同規格套用到偏好/列印/AI 面板（逐頁清單見 RELEASE-v12.9.0）。 */
+#props{width:320px;min-width:300px}
+#props-head{gap:8px;padding:10px 14px;background:var(--card)}
+#props-head>span:first-child{font-size:15px}
+.props-badge{margin-left:auto;background:color-mix(in srgb,var(--accent) 16%,transparent);
+  color:var(--accent-dark,var(--accent));border-radius:999px;padding:2px 10px;
+  font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.props-badge:empty{display:none}
+#props-body{padding:12px 14px 16px;display:flex;flex-direction:column;gap:10px}
+#props-body .props-sec{font-size:12px;font-weight:700;color:var(--accent);
+  letter-spacing:.08em;margin-top:6px}
+#props-body .props-sec:first-child{margin-top:0}
+#props-body .row{display:grid;grid-template-columns:76px minmax(0,1fr);
+  align-items:center;gap:10px;margin:0}
+#props-body .row>label{width:auto;white-space:nowrap;font-size:13px;color:var(--text)}
+#props-body .props-ctl{min-width:0}
+#props-body .props-ctl>input,#props-body .props-ctl>select,
+#props-body .props-ctl>textarea{width:100%;min-width:0;min-height:34px;
+  padding:6px 9px;border-radius:8px}
+#props-body .props-ctl>textarea{min-height:0}
+#props-body input[type=color]{height:34px;padding:3px;cursor:pointer}
+#props-body input[type=range]{padding:0;accent-color:var(--accent)}
+#props-body .props-two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:8px;align-items:center}
+#props-body .props-two>input,#props-body .props-two>select,
+#props-body .props-two>button{width:100%;min-width:0;min-height:34px;border-radius:8px}
+#props-body .props-two>input[type=range]{min-height:0}
+#props-body .props-checks{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+#props-body .props-chk{display:inline-flex;gap:5px;align-items:center;
+  white-space:nowrap;font-size:13px;cursor:pointer;min-height:28px}
+#props-body .props-chk input{width:16px;height:16px;flex:none;accent-color:var(--accent)}
+#props-body .props-val{word-break:break-all;font-size:13px}
+#props-body .props-preview{display:flex;gap:10px;align-items:center;min-width:0}
+#props-body .props-preview img{width:56px;height:42px;object-fit:contain;
+  border:1px solid var(--border);border-radius:8px;background:var(--card)}
+#props-body .props-foot{display:flex;align-items:center;justify-content:space-between;
+  gap:10px;margin-top:8px;padding-top:12px;border-top:1px solid var(--border)}
+#props-body #prop-delete{min-height:36px;padding:6px 18px;border-radius:8px}
+#props-body #ie-open-btn{width:100%;min-height:38px;border-radius:8px}
+#props-resize{width:7px}
+#props-resize:hover{background:var(--accent)}
+
+/* 偏好設定逐頁：標籤固定寬不擠壓、控制項不裁切、分類目標加大 */
+.v8-prefs{gap:16px}
+.v8-pref-cat{min-height:36px;border-radius:8px;padding:8px 12px}
+.v8-pref-page h4{font-size:16px;margin:2px 0 12px}
+.v8-prefs .row{display:grid;grid-template-columns:200px minmax(0,1fr);
+  align-items:center;gap:12px;margin:10px 0}
+#modal .v8-prefs .row label{width:auto;flex:none;white-space:normal;line-height:1.35}
+.v8-prefs .row input[type=text],.v8-prefs .row input[type=password],
+.v8-prefs .row input[type=number],.v8-prefs .row select{
+  width:100%;min-width:0;min-height:36px;border-radius:8px}
+.v8-prefs .row input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
+.v8-prefs .row input[type=color]{height:36px;width:72px}
+@media(max-width:900px){
+  .v8-prefs .row{grid-template-columns:140px minmax(0,1fr)}
+}
+
+/* 列印逐頁：標籤固定寬、控制項不裁切、分段按鈕目標加大、預覽黏性 */
+.print-settings fieldset{border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.print-settings legend{font-size:13px;font-weight:700;color:var(--accent);padding:0 6px}
+.print-settings .row{display:grid;grid-template-columns:96px minmax(0,1fr);
+  align-items:center;gap:10px;margin:8px 0}
+.print-settings .row>label{white-space:nowrap;font-size:13px}
+.print-settings .row select,.print-settings .row input[type=text],
+.print-settings .row input[type=number]{width:100%;min-width:0;min-height:36px;border-radius:8px}
+.print-settings .row.seg{display:flex}
+.print-settings .seg button{min-height:38px;flex:1;border-radius:0}
+.print-settings .seg button:first-child{border-radius:8px 0 0 8px}
+.print-settings .seg button:last-child{border-radius:0 8px 8px 0}
+.print-settings .chk{min-height:32px}
+.print-preview{border-radius:12px;position:sticky;top:0}
+
+/* AI 面板逐頁：控制項同規格、標籤不擠壓 */
+#ai-pane-body .row{display:grid;grid-template-columns:auto minmax(0,1fr);
+  align-items:center;gap:8px;margin:8px 0}
+#ai-pane-body .row select,#ai-pane-body .row input[type=text],
+#ai-pane-body .row input[type=password]{width:100%;min-width:0;min-height:36px;border-radius:8px}
+#ai-pane-body textarea{border-radius:8px}
+#ai-pane-body button{min-height:36px;border-radius:8px}
+
+/* 對話框通用：標籤不直排、控制項不裁切 */
+#modal .row>label{white-space:nowrap}
+#modal .row input,#modal .row select,#modal .row textarea{min-width:0}
+#props-body>.row:has(>#ie-open-btn){display:block}
+.v8-prefs-main>.row{display:flex;flex-wrap:wrap;gap:10px}
+.v8-prefs-main>.row button{min-height:38px;padding:8px 18px;border-radius:8px}
+.print-settings .row:has(>label.chk){grid-template-columns:96px minmax(0,1fr) auto}
+.print-settings .row:has(>label.chk)>label.chk{white-space:nowrap}
+.ai-tab{font-size:12.5px;padding:8px 1px;word-break:keep-all}

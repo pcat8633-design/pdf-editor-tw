@@ -173,7 +173,7 @@
   });
   dragResize($('#props-resize'), (ev) => {
     const props = $('#props');
-    const w = Math.max(200, Math.min(520, props.getBoundingClientRect().right - ev.clientX));
+    const w = Math.max(300, Math.min(560, props.getBoundingClientRect().right - ev.clientX));
     props.style.width = w + 'px';
   });
   $('#props-close').addEventListener('click', () => { $('#props').hidden = true; });
