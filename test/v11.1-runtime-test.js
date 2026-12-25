@@ -87,7 +87,7 @@ function freePort() {
   /* 固定版資訊完整（實際資產已於交付前下載核實） */
   ok(MM.LLAMA_RUNTIME.version === 'b13642' &&
      MM.LLAMA_RUNTIME.url ===
-       'https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-cpu-x64.zip' &&
+       'https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip' &&
      /^[0-9a-f]{64}$/.test(MM.LLAMA_RUNTIME.sha256) &&
      MM.LLAMA_RUNTIME.license === 'MIT',
     '固定版 b13642 / 官方 URL / SHA-256 / MIT 授權');

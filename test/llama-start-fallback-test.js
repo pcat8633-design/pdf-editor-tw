@@ -68,8 +68,17 @@ const baseOpts = {
     'vendor/llama.cpp 檔案齊全，ggml-cpu-* 共 ' + vc.cpuBackends.length + ' 個');
   const vv = MM.checkLlamaServerFiles(path.join(vendor, 'llama-server.exe'),
     { requireVulkan: true });
-  ok(!vv.ok && vv.missing.includes('ggml-vulkan.dll'),
-    'CPU 內建包缺 ggml-vulkan.dll 明確報出（GPU 需下載 Vulkan 版）');
+  ok(vv.ok && !vv.missing.includes('ggml-vulkan.dll'),
+    '#98 內建包含 ggml-vulkan.dll，GPU 不用另外下載');
+  const cpuOnlyDir = path.join(tmp, 'cpu-only');
+  fs.mkdirSync(cpuOnlyDir, { recursive: true });
+  fs.writeFileSync(path.join(cpuOnlyDir, 'llama-server.exe'), 'MZ');
+  for (const f of MM.LLAMA_CORE_FILES.concat(['ggml-cpu-x64.dll']))
+    fs.writeFileSync(path.join(cpuOnlyDir, f), 'dll');
+  const cv = MM.checkLlamaServerFiles(
+    path.join(cpuOnlyDir, 'llama-server.exe'), { requireVulkan: true });
+  ok(!cv.ok && cv.missing.includes('ggml-vulkan.dll'),
+    '舊 CPU-only 目錄缺 ggml-vulkan.dll 明確報出');
 
   /* 1) GPU 自動模式失敗 -> CPU 退回成功 */
   {

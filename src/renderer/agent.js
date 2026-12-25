@@ -630,6 +630,43 @@ async function runTranslateReplace() {
       pg.anns = (pg.anns || []).filter(a =>
         !(a.type === 'textblock' && byPage[pi].some(p => overlaps(a, p))));
     });
+    // 底色保留（wang 截圖：警告框淺橘底被譯文白底蓋掉、表格線被遮）：
+    // 取樣原文區塊底色，畫面以取樣色遮舊字；存檔真刪除成功後不畫底色矩形，
+    // 原警告框/表格底色與框線原樣保留。eraseRect 緊貼文字，不外擴蓋框線。
+    const bgByPage = {};
+    for (const pi of Object.keys(byPage)) {
+      try {
+        const { canvas } = await B.renderPageToCanvas(B.pages[Number(pi)], 1);
+        bgByPage[pi] = canvas;
+      } catch (e) { bgByPage[pi] = null; }
+    }
+    const sampleBg = (p) => {
+      const canvas = bgByPage[p.page];
+      if (!canvas) return 'transparent';
+      const ctx = canvas.getContext('2d');
+      const H = canvas.height;
+      const counts = new Map();
+      const x0 = Math.max(0, Math.floor(p.x)), x1 = Math.min(canvas.width - 1, Math.ceil(p.x + p.w));
+      const y0 = Math.max(0, Math.floor(H - (p.y + p.h))), y1 = Math.min(H - 1, Math.ceil(H - p.y));
+      if (x1 <= x0 || y1 <= y0) return 'transparent';
+      let data;
+      try { data = ctx.getImageData(x0, y0, x1 - x0 + 1, y1 - y0 + 1).data; }
+      catch (e) { return 'transparent'; }
+      const W = x1 - x0 + 1;
+      for (let yy = 0; yy <= y1 - y0; yy += 2) for (let xx = 0; xx < W; xx += 2) {
+        const i = (yy * W + xx) * 4;
+        const r = data[i], g = data[i + 1], b = data[i + 2];
+        if (r < 40 && g < 40 && b < 40) continue; // 文字筆畫不算底色
+        const key = [r, g, b].map(v => Math.round(v / 8) * 8).join(',');
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      let best = null, bestN = 0;
+      counts.forEach((n, key) => { if (n > bestN) { bestN = n; best = key; } });
+      if (!best) return 'transparent';
+      const [r, g, b] = best.split(',').map(Number);
+      if (r > 248 && g > 248 && b > 248) return 'transparent'; // 白底不畫，保留原頁
+      return '#' + [r, g, b].map(v => Math.min(255, v).toString(16).padStart(2, '0')).join('');
+    };
     picks.forEach(p => {
       B.addAnnNoHistory({ type: 'textblock',
         x: p.x, y: p.y, w: p.w, h: p.h, text: p.translated,
@@ -638,7 +675,8 @@ async function runTranslateReplace() {
         lineSpacing: p.lineHeight || 1.3,
         bold: !!p.bold, italic: !!p.italic,
         fontFamily: 'sans', cover: true,
-        eraseRect: { x: p.x - 2, y: p.y - 2, w: p.w + 4, h: p.h + 4 },
+        bg: sampleBg(p), preserveBackground: true,
+        eraseRect: { x: p.x - 1, y: p.y - 1, w: p.w + 2, h: p.h + 2 },
         origText: p.orig, translatedByAgent: true }, p.page);
     });
     B.drawOverlay(); B.buildAnnotList();

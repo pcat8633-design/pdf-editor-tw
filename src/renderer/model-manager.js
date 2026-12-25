@@ -149,17 +149,24 @@ function renderGpus(status) {
   const rt = (status && status.llamaRuntime) || {};
   const hasGpuRuntime = !!(rt.bundledHasGpu || (rt.vulkan && rt.vulkan.installed));
   if (hint) hint.textContent = detectedGpus.length
-    ? '偵測到 ' + detectedGpus.length + ' 顆 GPU，預設自動用 GPU（' +
-      deviceLabel() + '）。' + (hasGpuRuntime
-        ? 'GPU 版 llama-server 已就緒。'
-        : '內建 llama-server 是 CPU 版；按啟動時會先下載 GPU 版（Vulkan，約 30 MB），或先按下方按鈕下載。')
-    : '未偵測到 GPU，將用 CPU 執行（較慢）。若有顯卡，請確認驅動已安裝後按「重新整理狀態」。';
+    ? '偵測到 ' + detectedGpus.length + ' 顆顯示卡，自動模式會用顯示卡跑（' +
+      deviceLabel() + '，快很多）。' + (hasGpuRuntime
+        ? 'GPU 版已內建，不用另外下載。'
+        : '內建引擎缺 GPU 後端（檔案可能遺失），啟動時會提示修復。')
+    : '未偵測到顯示卡，將用 CPU 處理器執行（較慢）。若有顯卡，請確認驅動已安裝後按「重新整理狀態」。';
   const dc = panel && $('#mm-device-current', panel);
   if (dc) dc.textContent = '目前選擇：' + deviceLabel();
   const vb = panel && $('#mm-runtime-vulkan', panel);
   if (vb) vb.textContent = hasGpuRuntime
-    ? 'GPU 版 llama-server 已下載（Vulkan）'
-    : '下載 GPU 版 llama-server（Vulkan，約 30 MB）';
+    ? '內建引擎：CPU＋GPU 已就緒'
+    : '內建引擎：GPU 後端缺失（見詳細資訊）';
+  /* 裝置三段選擇與隱藏 select 同步 */
+  const mode = prefs().aiDeviceMode || 'auto';
+  panel && panel.querySelectorAll('[data-device-mode]').forEach(b => {
+    const on = b.dataset.deviceMode === mode;
+    b.classList.toggle('mm-seg-on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
 }
 
 function injectPaneStatus() {
@@ -215,10 +222,9 @@ function buildPanel() {
   back.hidden = true;
   back.innerHTML =
     '<div id="mm-panel" role="dialog" aria-label="本機模型管理">' +
-    '<div class="mm-head"><h3>本機模型管理</h3>' +
+     '<div class="mm-head"><h3>本機模型</h3>' +
     '<button id="mm-close">關閉</button></div>' +
-    '<p class="hint">從 HuggingFace 下載 GGUF 模型到本機，以 llama-server（llama.cpp）' +
-    '或 Ollama 啟動推論；文件內容只在本機處理。搜尋/下載只在你按下按鈕時連網。</p>' +
+    '<p class="hint">在本機跑 AI，文件內容不出這台電腦。下載模型只在你按下按鈕時連網。</p>' +
 
     '<h4 class="mm-step"><span class="mm-step-no">1</span>目前狀態</h4>' +
     '<div id="mm-status" class="mm-box mm-status-card">尚未查詢…</div>' +
@@ -245,32 +251,30 @@ function buildPanel() {
     '<div class="row"><span id="mm-progress-text" class="hint"></span>' +
     '<button id="mm-cancel">取消</button></div></div>' +
 
-    '<h4 class="mm-step"><span class="mm-step-no">2</span>AI 執行裝置（CPU / GPU）</h4>' +
-    '<div class="row"><label>執行裝置</label>' +
-    '<select id="mm-device-mode">' +
+    '<h4 class="mm-step"><span class="mm-step-no">2</span>AI 跑在哪裡？</h4>' +
+    '<div class="mm-seg" role="group" aria-label="AI 執行裝置">' +
+    '<button type="button" data-device-mode="auto">自動（推薦）</button>' +
+    '<button type="button" data-device-mode="gpu">GPU 顯示卡</button>' +
+    '<button type="button" data-device-mode="cpu">CPU 處理器</button></div>' +
+    '<select id="mm-device-mode" hidden aria-hidden="true" tabindex="-1">' +
     '<option value="auto">自動（有 GPU 用 GPU）</option>' +
     '<option value="gpu">GPU</option>' +
     '<option value="cpu">CPU</option></select>' +
-    '<label>GPU</label><select id="mm-gpu-select"></select>' +
-    '<label>GPU layers</label>' +
-    '<input id="mm-gpu-layers" type="number" min="0" max="999" style="width:80px" ' +
-    'title="999=全部層放 GPU（最快）；VRAM 不足時調小"></div>' +
-    '<p class="hint" id="mm-gpu-hint">偵測 GPU 中…</p>' +
+    '<div class="row"><label>哪一顆顯示卡</label><select id="mm-gpu-select"></select>' +
+    '<span id="mm-runtime-vulkan" class="mm-chip">內建引擎：CPU＋GPU</span></div>' +
+    '<p class="hint" id="mm-gpu-hint">偵測顯示卡中…</p>' +
     '<p class="hint"><span id="mm-device-current" class="mm-chip"></span> ' +
-    '裝置選擇隨選即時儲存，下次啟動模型生效（執行中的模型不會被中斷）。</p>' +
-    '<div class="row"><button id="mm-runtime-vulkan">' +
-    '下載 GPU 版 llama-server（Vulkan，約 30 MB）</button></div>' +
+    '隨選即時儲存，下次啟動模型生效（執行中的模型不會被中斷）。GPU 版已內建，不用另外下載。</p>' +
 
-    '<h4 class="mm-step"><span class="mm-step-no">3</span>已下載模型（啟動/停止）</h4>' +
-    '<p class="hint mm-relation">「已下載」只是檔案在這台電腦裡；按「啟動」後才會成為' +
-    '目前模型（<b>使用中</b>），總結/翻譯/對話才會用它。切換模型時會先停舊的再啟動新的。</p>' +
+     '<h4 class="mm-step"><span class="mm-step-no">3</span>我的模型</h4>' +
+    '<p class="hint mm-relation">按「啟動」後才會成為目前模型（<b>使用中</b>），總結/翻譯/對話才會用它。切換模型時會先停舊的再啟動新的。</p>' +
     '<div id="mm-local" class="mm-box">載入中…</div>' +
-    '<details><summary><b>4　搜尋下載新模型</b>（推薦 / HuggingFace）</summary>' +
-    '<h4>推薦模型（一鍵下載）</h4>' +
+     '<details class="mm-details"><summary><b>4　下載新模型</b>（推薦清單 / 搜尋）</summary>' +
+    '<h4>推薦模型（不知道選哪個先用這些）</h4>' +
     '<div id="mm-recommended" class="mm-box">載入中…</div>' +
 
-    '<h4>搜尋 HuggingFace GGUF 模型</h4>' +
-    '<div class="row"><input id="mm-search" type="text" placeholder="例如 qwen2.5、llama、phi（留空看熱門）">' +
+    '<h4>搜尋更多模型</h4>' +
+    '<div class="row"><input id="mm-search" type="text" placeholder="輸入關鍵字，例如 qwen2.5、llama、phi（留空看熱門）">' +
     '<select id="mm-sort">' +
     '<option value="downloads">依下載量</option>' +
     '<option value="likes">依讚數</option>' +
@@ -280,7 +284,12 @@ function buildPanel() {
     '<div id="mm-files"></div>' +
 
     '</details>' +
-    '<details><summary><b>5　進階設定</b>（Ollama / 路徑 / token / port）</summary>' +
+     '<details class="mm-details"><summary><b>5　詳細資訊與進階設定</b>（路徑 / Ollama / token / port）</summary>' +
+    '<h4>顯示卡進階</h4>' +
+    '<div class="row"><label>GPU layers</label>' +
+    '<input id="mm-gpu-layers" type="number" min="0" max="999" style="width:80px" ' +
+    'title="999=全部層放 GPU（最快）；VRAM 不足時調小">' +
+    '<span class="hint">模型放幾層到顯示卡，預設 999＝全部（最快）；顯示卡記憶體不足時調小。</span></div>' +
     '<h4>Ollama 模型</h4>' +
     '<div class="row"><label>Ollama 模型名</label>' +
     '<input id="mm-ollama-model" type="text" placeholder="例如 qwen2.5:7b">' +
@@ -307,7 +316,7 @@ function buildPanel() {
     '<div class="row"><label>llama port</label>' +
     '<input id="mm-port" type="number" min="1024" max="65535" style="width:90px">' +
     '<button id="mm-port-save">儲存</button></div>' +
-    '<div class="row"><button id="mm-runtime-install">一鍵下載 llama-server（約 27 MB）</button></div>' +
+    '<div class="row"><button id="mm-runtime-install">一鍵下載 llama-server（約 30 MB，CPU+GPU）</button></div>' +
     '<p class="hint" id="mm-runtime-hint">還沒有 llama-server 也沒關係：按上面按鈕，' +
     '程式會從 llama.cpp 官方 GitHub Releases（ggml-org/llama.cpp，MIT 授權）下載固定版本 ' +
     'Windows CPU x64 包、驗證 SHA-256 後自動設定路徑，下載完就能按模型的「啟動」。' +
@@ -335,7 +344,12 @@ function buildPanel() {
     }
   });
   $('#mm-ollama-start', back).addEventListener('click', startOllama);
-  $('#mm-runtime-vulkan', back).addEventListener('click', () => installRuntime(true, 'vulkan'));
+  back.querySelectorAll('[data-device-mode]').forEach(b =>
+    b.addEventListener('click', () => {
+      const sel = $('#mm-device-mode', back);
+      sel.value = b.dataset.deviceMode;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    }));
   const saveDevice = async () => {
     prefs().aiDeviceMode = $('#mm-device-mode', back).value;
     prefs().aiGpuIndex = parseInt($('#mm-gpu-select', back).value, 10) || 0;
@@ -344,6 +358,11 @@ function buildPanel() {
     await savePrefs();
     const dc = $('#mm-device-current', back);
     if (dc) dc.textContent = '目前選擇：' + deviceLabel();
+    back.querySelectorAll('[data-device-mode]').forEach(b => {
+      const on = b.dataset.deviceMode === prefs().aiDeviceMode;
+      b.classList.toggle('mm-seg-on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
     msg('執行裝置已設定（隨選即時儲存，下次啟動模型生效）：' + deviceLabel());
   };
   ['#mm-device-mode', '#mm-gpu-select', '#mm-gpu-layers'].forEach(sel =>
@@ -487,13 +506,19 @@ function renderStatusCard(s) {
     '<b id="mm-current-model">' + esc(currentName) + '</b></div>' +
     '<span class="mm-badge mm-badge-' + state + '" id="mm-current-badge">' +
     badge + '</span></div>' +
+    '<div class="mm-chips">' +
+    '<span class="mm-chip">執行裝置 <b>' + esc(device) + '</b></span>' +
+    '<span class="mm-chip">內建引擎 <b>' + (llama.found
+      ? ((s.llamaRuntime && s.llamaRuntime.bundledHasGpu)
+        ? 'CPU＋GPU 已就緒' : '已就緒') : '尚未安裝') + '</b></span>' +
+    '<span class="mm-chip">已下載模型：<b>' + downloaded.length + ' 個</b>' +
+    (partials.length ? '（另有 ' + partials.length + ' 個未完成，可續傳）' : '') +
+    '</span></div>' +
+    '<details class="mm-details" id="mm-status-details">' +
+    '<summary>詳細資訊（引擎路徑 / 端點 / Ollama）</summary>' +
     '<div class="mm-status-grid">' +
     '<span>引擎：<b>' + esc(engine) + '</b></span>' +
-    '<span>執行裝置：<b>' + esc(device) + '</b></span>' +
     '<span>端點：<b>' + esc(endpoint || '—') + '</b></span>' +
-    '<span>已下載模型：<b>' + downloaded.length + ' 個</b>' +
-    (partials.length ? '（另有 ' + partials.length + ' 個未完成，可續傳）' : '') +
-    '</span>' +
     '<span>llama-server：<b>' + (llama.found
       ? '已就緒' + (llama.path ? '（' + esc(llama.path) + '）' : '')
       : '尚未安裝') + '</b></span>' +
@@ -512,18 +537,19 @@ function renderStatusCard(s) {
     llamaPathRow('目前使用', llama.found
       ? '已偵測到' + (llama.source ? '（' + llama.source + '）' : '')
       : '未偵測到（尚未安裝）', curPath, curPath) +
-    llamaPathRow('內建版（CPU）', rt.bundled ? '已偵測到（隨程式附帶）' : '未偵測到',
+    llamaPathRow('內建版（CPU＋GPU）', rt.bundled ? '已偵測到（隨程式附帶）' : '未偵測到',
       rt.bundledPath || '', rt.bundledPath || '') +
-    llamaPathRow('一鍵下載版（CPU）', rt.downloaded ? '已下載' : '未下載',
+    llamaPathRow('一鍵下載備援版', rt.downloaded ? '已下載' : '未下載',
       rt.downloaded ? (rt.downloadedPath || '') :
         (rt.expectedPath ? '預定位置：' + rt.expectedPath : ''),
       rt.downloaded ? (rt.downloadedPath || '') : '') +
-    llamaPathRow('GPU 版（Vulkan）', vk.installed ? '已下載（可使用）'
+    llamaPathRow('GPU 版（Vulkan）', vk.bundled ? '已內建（可使用）'
+      : vk.installed ? '已下載（可使用）'
       : vk.downloaded ? '已下載但檔案不完整（缺 GPU 後端，請重新下載）' : '未下載',
       vk.installed || vk.downloaded ? (vk.path || '') :
         (vk.expectedPath ? '預定位置：' + vk.expectedPath : ''),
       (vk.installed || vk.downloaded) ? (vk.path || '') : '') +
-    '</div>';
+    '</div></details>';
   if (llama.missingFiles && llama.missingFiles.length)
     html += '<div class="hint mm-files-warn">⚠ llama-server 檔案不齊全，缺少：' +
       esc(llama.missingFiles.join('、')) +
@@ -543,7 +569,7 @@ function renderStatusCard(s) {
     : '下載進度：目前沒有下載進行中。') + '</div>';
   if (!llama.found)
     html += '<div class="row"><button id="mm-runtime-install-status">' +
-      '一鍵下載 llama-server（約 27 MB）</button>' +
+      '一鍵下載 llama-server（約 30 MB，CPU+GPU）</button>' +
       '<span class="hint">官方 llama.cpp，自動取得後就能按模型的「啟動」；' +
       '或在進階設定手動指定路徑 / 改用 Ollama。</span></div>';
   box.innerHTML = html;
@@ -564,6 +590,7 @@ async function refreshStatus() {
     effectiveDir = s.dir || effectiveDir;
     renderGpus(s);
     renderDir();
+    if (recommended.length) renderRecommended();
     const inf = s.inference || {};
     runningInf = inf.running ? inf : null;
     lastStatus = s;
@@ -585,12 +612,12 @@ async function refreshStatus() {
       : 'llama-server 偵測狀態：內建版未偵測到、一鍵下載版未下載（預定位置：' +
         (rt.expectedPath || '') + '）。還沒有也沒關係：按「一鍵下載 llama-server」，程式會從 llama.cpp 官方 ' +
         'GitHub Releases（' + rt.source + '，MIT 授權）下載固定版本 ' + rt.version +
-        ' Windows CPU x64 包（約 27 MB）、驗證 SHA-256 後自動設定路徑，' +
+        ' Windows Vulkan x64 包（約 30 MB，CPU+GPU）、驗證 SHA-256 後自動設定路徑，' +
         '下載完就能按模型的「啟動」。也可以手動指定路徑，或改用 Ollama。';
     const rib = $('#mm-runtime-install', panel);
     if (rib) rib.textContent = rt.installed
       ? '重新下載 llama-server（llama.cpp ' + (rt.version || '') + '）'
-      : '一鍵下載 llama-server（約 27 MB）';
+      : '一鍵下載 llama-server（約 30 MB，CPU+GPU）';
     $('#mm-stop', panel).disabled = !inf.running;
     const paneStatus = $('#mm-pane-status');
     if (paneStatus) paneStatus.textContent = inf.running
@@ -640,19 +667,89 @@ function isDownloaded(fileName) {
   return localModels.some(m => !m.partial && m.name === fileName);
 }
 
+/* 依電腦規格推薦：RAM/GPU 顯存/CPU/磁碟逐項判定，標明理由與警告。
+   verdict: best（最適合這台）/ ok（可以跑）/ tight（勉強）/ no（不建議） */
+function modelVerdict(r, system, gpus) {
+  const sys = system || {};
+  const reasons = [], warnings = [];
+  const size = r.sizeBytesApprox || 0;
+  const ramGb = sys.ramTotalBytes ? sys.ramTotalBytes / 1e9 : null;
+  const needRam = Math.max(r.ramGb || 0, size / 1e9 * 1.6 + 2);
+  let score = 0, hardNo = false;
+  if (ramGb == null) warnings.push('偵測不到記憶體大小，請自行確認至少 ' + Math.ceil(needRam) + ' GB');
+  else if (ramGb >= needRam * 1.4) { reasons.push('記憶體 ' + ramGb.toFixed(0) + ' GB 充足（需約 ' + Math.ceil(needRam) + ' GB）'); score += 2; }
+  else if (ramGb >= needRam) { reasons.push('記憶體 ' + ramGb.toFixed(0) + ' GB 夠用（需約 ' + Math.ceil(needRam) + ' GB）'); score += 1; }
+  else if (ramGb >= size / 1e9 + 2) warnings.push('記憶體 ' + ramGb.toFixed(0) + ' GB 偏緊（建議 ' + Math.ceil(needRam) + ' GB），可能變慢或需關其他程式');
+  else { warnings.push('記憶體 ' + ramGb.toFixed(0) + ' GB 不足（需約 ' + Math.ceil(needRam) + ' GB），容易載入失敗'); hardNo = true; }
+  const gpu = (gpus || []).slice().sort((a, b) =>
+    (b.vramBytes || 0) - (a.vramBytes || 0))[0];
+  if (gpu && gpu.vramBytes) {
+    const vramGb = gpu.vramBytes / 1e9;
+    if (size <= gpu.vramBytes * 0.82) { reasons.push('顯存 ' + vramGb.toFixed(0) + ' GB 放得下整個模型，GPU 全速'); score += 3; }
+    else if (size <= gpu.vramBytes * 1.25) { reasons.push('顯存 ' + vramGb.toFixed(0) + ' GB 接近模型大小，部分層放 GPU、其餘 CPU'); score += 1; }
+    else warnings.push('顯存 ' + vramGb.toFixed(0) + ' GB 放不下 ' + fmtBytes(size) + ' 模型，多數層走 CPU 會慢');
+  } else if (gpu) reasons.push('偵測到顯示卡 ' + gpu.name + '（顯存未知），可試 GPU 執行');
+  else warnings.push('未偵測到顯示卡，只能用 CPU，速度較慢');
+  const cores = sys.cpuCores || 0;
+  if (cores && cores < 4 && size > 2.5e9) warnings.push('CPU 只有 ' + cores + ' 執行緒，跑這個大小會很慢');
+  else if (cores >= 8) { reasons.push('CPU ' + cores + ' 執行緒足夠'); score += 1; }
+  if (sys.diskFreeBytes != null) {
+    if (sys.diskFreeBytes < size * 1.15) { warnings.push('模型資料夾磁碟只剩 ' + fmtBytes(sys.diskFreeBytes) + '，放不下 ' + fmtBytes(size) + '，請先清空間或換資料夾'); hardNo = true; }
+    else if (sys.diskFreeBytes < size + 5e9) warnings.push('磁碟只剩 ' + fmtBytes(sys.diskFreeBytes) + '，下載後剩不多');
+    else reasons.push('磁碟剩 ' + fmtBytes(sys.diskFreeBytes) + '，放得下');
+  }
+  return { score, hardNo, reasons, warnings,
+    level: hardNo ? 'no' : (warnings.length ? 'tight' : 'ok') };
+}
+function specsSummary(system, gpus) {
+  const sys = system || {};
+  const gpu = (gpus || [])[0];
+  const parts = [];
+  if (sys.ramTotalBytes) parts.push('記憶體 ' + fmtBytes(sys.ramTotalBytes) +
+    (sys.ramFreeBytes ? '（可用 ' + fmtBytes(sys.ramFreeBytes) + '）' : ''));
+  parts.push(gpu ? '顯示卡 ' + gpu.name + (gpu.vramBytes ? '（顯存約 ' + fmtBytes(gpu.vramBytes) + '）' : '（顯存未知）')
+    : '未偵測到顯示卡（CPU 執行）');
+  if (sys.cpuCores) parts.push('CPU ' + (sys.cpuModel ? sys.cpuModel + '，' : '') + sys.cpuCores + ' 執行緒');
+  if (sys.diskFreeBytes != null) parts.push('模型磁碟剩 ' + fmtBytes(sys.diskFreeBytes));
+  return parts.join('；');
+}
 function renderRecommended() {
   const box = $('#mm-recommended', panel);
   if (!recommended.length) { box.textContent = '（無推薦清單）'; return; }
-  box.innerHTML = recommended.map((r, i) =>
-    '<div class="mm-item"><div class="mm-item-main">' +
-    '<b>' + esc(r.label) + '</b> <span class="hint">' + esc(r.repoId) + '</span><br>' +
-    '<span class="hint">約 ' + fmtBytes(r.sizeBytesApprox) + '・建議記憶體 ' + r.ramGb +
-    'GB・授權 ' + esc(r.license) + '・Ollama 名稱 ' + esc(r.ollamaModel) + '</span><br>' +
-    '<span class="hint">' + esc(r.note) + '</span></div>' +
+  const system = (lastStatus && lastStatus.system) || null;
+  const gpus = (lastStatus && lastStatus.gpus) || detectedGpus;
+  const verdicts = recommended.map(r => modelVerdict(r, system, gpus));
+  /* 最適合這台 = 可跑且分數最高、模型最大者 */
+  let bestIdx = -1, bestKey = -1;
+  verdicts.forEach((v, i) => {
+    if (v.level === 'no') return;
+    const key = v.score * 1e12 + (recommended[i].sizeBytesApprox || 0);
+    if (key > bestKey) { bestKey = key; bestIdx = i; }
+  });
+  const badge = (v, i) => i === bestIdx
+    ? '<span class="mm-badge mm-badge-running">★ 最適合這台電腦</span>'
+    : v.level === 'ok' ? '<span class="mm-badge mm-badge-downloaded">可以跑</span>'
+    : v.level === 'tight' ? '<span class="mm-badge mm-badge-partial">勉強可跑</span>'
+    : '<span class="mm-badge mm-badge-partial">不建議</span>';
+  box.innerHTML =
+    '<div class="mm-specs hint"><b>這台電腦規格：</b>' +
+    esc(specsSummary(system, gpus) || '規格偵測中…') +
+    '<br>以下依記憶體、顯存、CPU、磁碟逐項判定；警告代表可能變慢或載入失敗，不是不准下載。</div>' +
+    recommended.map((r, i) => {
+    const v = verdicts[i];
+    return '<div class="mm-item"><div class="mm-item-main">' +
+    '<b>' + esc(r.label) + '</b> ' + badge(v, i) + '<br>' +
+    '<span class="hint">' + esc(r.note) + '</span>' +
+    (v.reasons.length ? '<div class="hint">✓ ' + v.reasons.map(esc).join('；') + '</div>' : '') +
+    (v.warnings.length ? '<div class="hint mm-verdict-warn">⚠ ' + v.warnings.map(esc).join('；') + '</div>' : '') +
+    '<span class="mm-chips">' +
+    '<span class="mm-chip">大小 約 ' + fmtBytes(r.sizeBytesApprox) + '</span>' +
+    '<span class="mm-chip">建議記憶體 ' + r.ramGb + ' GB</span>' +
+    '<span class="mm-chip">授權 ' + esc(r.license) + '</span></span></div>' +
     (isDownloaded(r.fileName)
-      ? '<span class="mm-badge mm-badge-downloaded">已下載</span>'
-      : '<button data-rec="' + i + '">一鍵下載</button>') +
-    '</div>').join('');
+      ? '<span class="mm-badge mm-badge-downloaded">已下載 ✓</span>'
+      : '<button class="mm-btn-primary" data-rec="' + i + '">下載</button>') +
+    '</div>'; }).join('');
   box.querySelectorAll('[data-rec]').forEach(btn => {
     btn.addEventListener('click', () => {
       const r = recommended[Number(btn.dataset.rec)];
@@ -756,7 +853,7 @@ function renderLocal() {
       ? (downloadingFile === m.name
         ? '下載中（已下載 ' + fmtBytes(m.partSize) + '）'
         : '未完成（已下載 ' + fmtBytes(m.partSize) + '，可續傳）')
-      : fmtBytes(m.size) + '・' + esc(m.path)) +
+      : fmtBytes(m.size)) +
     '</span></div>' +
     (m.partial
       ? '<button data-resume="' + i + '"' +
@@ -766,9 +863,9 @@ function renderLocal() {
             '<button data-stop-model="' + i + '">停止</button>'
           : (mmprojState(m).missing
               ? '<button data-mmproj="' + i + '">補下載視覺 mmproj</button>' : '') +
-            '<button data-start="' + i + '">' +
-            (runningInf ? '切換啟動（先停舊）' : '啟動（llama-server）') + '</button>')) +
-    '<button data-delete-model="' + i + '" title="刪除模型檔案（含 mmproj）">刪除模型</button>' +
+             '<button class="mm-btn-primary" data-start="' + i + '">' +
+            (runningInf ? '切換啟動（先停舊）' : '啟動') + '</button>')) +
+     '<button class="mm-btn-danger" data-delete-model="' + i + '" title="刪除模型檔案（含 mmproj）">刪除</button>' +
     '</div>').join('');
   box.querySelectorAll('[data-delete-model]').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -816,7 +913,7 @@ async function doSearch() {
     box.innerHTML = results.map((r, i) =>
       '<div class="mm-item mm-click" data-result="' + i + '"><div class="mm-item-main">' +
       '<b>' + esc(r.id) + '</b>' +
-      (r.gated ? ' <span class="mm-badge">gated</span>' : '') + '<br>' +
+      (r.gated ? ' <span class="mm-badge">需同意授權</span>' : '') + '<br>' +
       '<span class="hint">下載 ' + fmtNum(r.downloads) + '・讚 ' + fmtNum(r.likes) +
       '・授權 ' + esc(r.license || '未標示') +
       (r.pipelineTag ? '・' + esc(r.pipelineTag) : '') + '</span></div>' +
@@ -841,15 +938,35 @@ async function showFiles(result) {
       box.innerHTML = '<p class="hint">' + esc(result.id) + ' 內沒有 .gguf 檔案。</p>';
       return;
     }
+    const quantNote = q => /Q4_K_M/i.test(q || '') ? '推薦：大小與品質平衡'
+      : /Q8/i.test(q || '') ? '品質較好，檔案較大'
+      : /Q2|Q3/i.test(q || '') ? '檔案較小，品質下降' : 'GGUF 模型檔';
     box.innerHTML =
-      '<div class="row"><label>選擇檔案</label><select id="mm-file-select">' +
+      '<h4>選擇檔案</h4>' +
+      detail.files.map((f, i) =>
+        '<label class="mm-file-opt' + (i === 0 ? ' mm-file-on' : '') + '">' +
+        '<input type="radio" name="mm-file-radio" value="' + i + '"' +
+        (i === 0 ? ' checked' : '') + '>' +
+        '<span class="mm-file-meta"><b>' + esc(f.name) + '</b>' +
+        '<small>' + esc(quantNote(f.quant || f.name)) + '</small></span>' +
+        '<b>' + fmtBytes(f.size) + '</b></label>').join('') +
+      '<select id="mm-file-select" hidden aria-hidden="true" tabindex="-1">' +
       detail.files.map((f, i) =>
         '<option value="' + i + '">' + esc(f.name) + '（' + fmtBytes(f.size) +
         (f.quant ? '・' + esc(f.quant) : '') + '）</option>').join('') +
-      '</select><button id="mm-file-download">下載</button></div>' +
+      '</select>' +
+      '<div class="row"><button class="mm-btn-primary" id="mm-file-download">下載選取檔案</button></div>' +
       '<p class="hint">授權：' + esc(detail.license || result.license || '未標示') +
-      (detail.gated ? '・gated（需同意授權 + HF token）' : '') +
-      '・量化 Q4_K_M 通常是大小/品質平衡點，Q8_0 品質較好但檔案約兩倍。</p>';
+      (detail.gated ? '・需同意授權 + HF token' : '') +
+      '・下載可取消，取消後保留進度，下次自動續傳。</p>';
+    box.querySelectorAll('input[name="mm-file-radio"]').forEach(radio => {
+      radio.addEventListener('change', () => {
+        $('#mm-file-select', box).value = radio.value;
+        box.querySelectorAll('.mm-file-opt').forEach(el =>
+          el.classList.toggle('mm-file-on',
+            el.querySelector('input').checked));
+      });
+    });
     $('#mm-file-download', box).addEventListener('click', () => {
       const f = detail.files[Number($('#mm-file-select', box).value)];
       downloadWithConfirm(detail.id || result.id, f.name,
@@ -1063,7 +1180,7 @@ async function installRuntime(confirmFirst, variant) {
   busy = true;
   activeId = 'runtime-' + Date.now();
   showProgress('準備下載 llama-server（官方 llama.cpp ' +
-    (variant === 'vulkan' ? 'Vulkan GPU 版，約 30 MB' : 'CPU 版，約 27 MB') + '）…', null,
+    (variant === 'vulkan' ? 'Vulkan GPU 版，約 30 MB' : 'CPU+GPU 版，約 30 MB') + '）…', null,
     { title: '下載 llama-server', file: 'llama-server（llama.cpp）' });
   try {
     const r = await window.api.modelRuntimeInstall({
@@ -1120,7 +1237,7 @@ async function startLlama(model) {
     if (wantGpu && !rt.bundledHasGpu && !(rt.vulkan && rt.vulkan.installed)) {
       const installed = await installRuntime(true, 'vulkan');
       if (!installed) {
-        msg('GPU 版 llama-server 未下載，未啟動（避免假裝 GPU 實際 CPU）。' +
+        msg('GPU 後端缺失，未啟動（避免假裝 GPU 實際 CPU）。' +
           '可改選 CPU 執行，或下載 GPU 版後再啟動。');
         return;
       }
@@ -1129,7 +1246,7 @@ async function startLlama(model) {
       const installed = await installRuntime(true);
       if (!installed) {
         msg('尚未安裝 llama-server，所以還不能啟動。按「一鍵下載 llama-server」' +
-          '下載一次（約 27 MB）後，再按「啟動」即可；或改用 Ollama。');
+          '下載一次（約 30 MB）後，再按「啟動」即可；或改用 Ollama。');
         return;
       }
     }
@@ -1211,5 +1328,5 @@ async function stopInference() {
 }
 
 window.ModelManagerUI = { openPanel, refreshAll,
-  _test: { isVisionModel, pairedMmproj, mmprojState, errText, needsVcHelp,
+  _test: { isVisionModel, pairedMmproj, mmprojState, errText, needsVcHelp, modelVerdict, specsSummary,
     VC_REDIST_URL, showVcHelp, showErrorDetail } };

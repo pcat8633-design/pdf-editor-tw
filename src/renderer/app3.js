@@ -118,9 +118,11 @@ async function textToPdf(text, title) {
 let scrollMode = false, scrollScale = 1.1, scrollLayout = null;
 const scrollPool = new Map();
 let scrollAnnTimer = null, scrollAnnHash = '';
-function exitScroll() {
+function exitScroll(opts) {
   const keepScale = scrollScale; // 離開連續保留倍率，不跳回符合寬度放大
   scrollMode = false;
+  // 直接結束連續（✕ 按鈕/換文件）才回單頁；setViewMode 指定目標時 keepState 不覆寫
+  if (!(opts && opts.keepState) && B.leaveScrollModeState) B.leaveScrollModeState('single');
   const wrap0 = $('#viewer-wrap'); wrap0.scrollLeft = 0; wrap0.scrollTop = 0;
   if (scrollAnnTimer) { clearInterval(scrollAnnTimer); scrollAnnTimer = null; }
   delete window.ScrollView;
@@ -435,12 +437,17 @@ function bindScrollPageEdit(holder, idx) {
 }
 function enterScroll() {
   if (!B.needDoc()) return;
-  if (document.querySelector('#scroll-view')) { scrollMode = true; return; }
+  if (document.querySelector('#scroll-view')) {
+    scrollMode = true;
+    if (B.viewMode !== 'scroll' && B.enterScrollModeState) B.enterScrollModeState();
+    if (B.syncViewModeButtons) B.syncViewModeButtons();
+    return; // 已在連續：停在連續，不 toggle
+  }
   const prevScale = B.scale; // 雙頁/分割切連續保留倍率，不放大到符合寬度（206%）
-  // #82 不走 setViewMode('single')（會 render/fit 並排程 rAF，競態下看似跳回單頁）：
-  // 只重置模式狀態與分割 DOM，連續畫面直接接手。
-  if (B.resetViewModeForScroll) B.resetViewModeForScroll();
-  else if (B.viewMode && B.viewMode !== 'single' && B.setViewMode) B.setViewMode('single');
+  // #82 真因修正：連續狀態記為 scroll（舊版記 single，任何以 viewMode 為準的
+  // 非同步路徑/按鈕同步都會以為在單頁）。先寫狀態，再掛 DOM。
+  if (B.enterScrollModeState) B.enterScrollModeState();
+  else if (B.setViewMode) B.setViewMode('scroll');
   scrollMode = true;
   scrollPool.clear();
   const wrap = $('#viewer-wrap');
@@ -545,7 +552,7 @@ function enterScroll() {
 
 /* ---------- v3 動作 ---------- */
 const v3actions = {
-  v3Scroll: async () => { document.querySelector('#scroll-view') ? exitScroll() : enterScroll(); },
+  v3Scroll: async () => { enterScroll(); }, // 明確進入連續，不 toggle（舊入口與 scrollPage 統一）
 
   v3Layout: async () => {
     const presetOpts = Object.keys(Core3.LAYOUT_PRESETS).map(k =>

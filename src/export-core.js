@@ -211,6 +211,18 @@
             color: hexToRgb(PDFLib, '#ffffff') });
           if (borderHex(ann)) page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
             borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
+        } else if (ann.preserveBackground && ctx.erased) {
+          // 翻譯取代底色保留：舊字真刪除後不畫任何底色矩形，
+          // 原警告框底色/表格底色與框線原樣保留（只畫使用者邊框若有）
+          if (borderHex(ann)) page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
+            borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
+        } else if (ann.preserveBackground && !ctx.erased && ann.eraseRect) {
+          // 刪不掉舊字：只以取樣底色遮原文緊貼範圍，不外擴蓋框線/表格線
+          page.drawRectangle({ x: ann.eraseRect.x, y: ann.eraseRect.y,
+            width: ann.eraseRect.w, height: ann.eraseRect.h,
+            color: hexToRgb(PDFLib, ann.bg && ann.bg !== 'transparent' ? ann.bg : '#ffffff') });
+          if (borderHex(ann)) page.drawRectangle({ x: ann.x - 2, y: ann.y - 2, width: ann.w + 4, height: ann.h + 6,
+            borderColor: hexToRgb(PDFLib, ann.borderColor), borderWidth: ann.lineWidth || 1, opacity: 0, borderOpacity: op });
         } else if (ann.bg !== 'transparent' && (ann.cover !== false || ann.bg) && (!ctx.erased || ann.bg)) {
           // 真刪除成功也要畫使用者選的背景色（否則存檔後背景消失、畫面存檔不一致）
           if (ann.cover !== false && ann.eraseRect && !ctx.erased) page.drawRectangle({ x: ann.eraseRect.x, y: ann.eraseRect.y,

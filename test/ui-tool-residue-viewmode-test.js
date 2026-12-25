@@ -125,10 +125,10 @@ app.whenReady().then(async () => {
   ok(m.vm === 'two' && !m.scroll && m.sbTwo, '底部雙頁 -> 雙頁');
   await click('#sb-scroll');
   m = await modeState();
-  ok(m.scroll && m.sbScroll && !m.sbSingle, '雙頁 -> 連續停在連續（不跳單頁）');
+  ok(m.vm === 'scroll' && m.scroll && m.sbScroll && !m.sbSingle, '雙頁 -> 連續停在連續（vm=scroll，不跳單頁）');
   await click('#sb-scroll');
   m = await modeState();
-  ok(m.scroll, '連續再點連續仍停連續（不 toggle 跳走）');
+  ok(m.vm === 'scroll' && m.scroll, '連續再點連續仍停連續（不 toggle 跳走）');
   await click('#btn-twopage');
   m = await modeState();
   ok(m.vm === 'two' && !m.scroll, '連續 -> 頂部雙頁');
@@ -137,7 +137,7 @@ app.whenReady().then(async () => {
   ok(m.vm === 'two' && !m.scroll, '雙頁再點雙頁仍停雙頁');
   await click('#btn-scroll');
   m = await modeState();
-  ok(m.scroll && m.sbScroll, '雙頁 -> 頂部連續停在連續');
+  ok(m.vm === 'scroll' && m.scroll && m.sbScroll, '雙頁 -> 頂部連續停在連續');
   await click('#sb-single');
   m = await modeState();
   ok(m.vm === 'single' && !m.scroll && m.sbSingle, '連續 -> 單頁');
@@ -146,7 +146,7 @@ app.whenReady().then(async () => {
   ok(m.vm === 'split' && !m.scroll, '單頁 -> 分割');
   await click('#sb-scroll');
   m = await modeState();
-  ok(m.scroll, '分割 -> 連續');
+  ok(m.vm === 'scroll' && m.scroll, '分割 -> 連續');
   await click('#btn-split');
   m = await modeState();
   ok(m.vm === 'split' && !m.scroll, '連續 -> 分割');

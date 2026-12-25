@@ -99,18 +99,19 @@ function pidAlive(pid) {
   const verify = FetchLlama.verifyDir(FetchLlama.VENDOR_DIR);
   ok(verify.ok, 'vendor/llama.cpp 逐檔 SHA-256 + PE 驗證通過' +
     (verify.ok ? '' : '：' + verify.problems.join('; ')));
-  ok(verify.totalBytes === 51704093, '內建檔案總大小 51,704,093 bytes（實測 ' + verify.totalBytes + '）');
+  ok(verify.totalBytes === 60215581, '內建檔案總大小 60,215,581 bytes（CPU+GPU，#98）（實測 ' + verify.totalBytes + '）');
   const manifest = JSON.parse(fs.readFileSync(
     path.join(FetchLlama.VENDOR_DIR, 'manifest.json'), 'utf8'));
   ok(manifest.version === 'b13642' &&
      manifest.zipSha256 === MM.LLAMA_RUNTIME.sha256 &&
      manifest.url === MM.LLAMA_RUNTIME.url,
     'manifest 版本/URL/SHA 與 model-manager 固定值一致');
-  ok(Object.keys(manifest.files).length === 23 &&
+  ok(Object.keys(manifest.files).length === 24 &&
      manifest.files['llama-server.exe'] &&
      manifest.files['ggml-cpu-haswell.dll'] &&
+     manifest.files['ggml-vulkan.dll'] &&
      manifest.files['LICENSE-LLVM-OpenMP'],
-    'manifest 含 exe + CPU backend + 授權共 23 檔');
+    'manifest 含 exe + CPU backend + ggml-vulkan.dll GPU backend + 授權共 24 檔（#98）');
   const notice = fs.readFileSync(
     path.join(FetchLlama.VENDOR_DIR, 'NOTICE-llama.cpp.txt'), 'utf8');
   ok(notice.includes('MIT License') && notice.includes('The ggml authors') &&

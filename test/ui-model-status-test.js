@@ -110,13 +110,14 @@ ipcMain.handle('model-status', async () => ({ dir: 'C:\\models', inference,
   llamaServer: { found: true, path: 'C:\\app\\llama.cpp\\llama-server.exe',
     source: '本程式內建（llama.cpp b13642）', filesOk: false, missingFiles: ['ggml.dll'] },
   ollama: { running: false, url: 'http://localhost:11434', models: [] },
-  llamaRuntime: { version: 'b13642', installed: true, bundled: true, bundledHasGpu: false,
+  llamaRuntime: { version: 'b13642', installed: true, bundled: true, bundledHasGpu: true,
     path: 'C:\\app\\llama.cpp\\llama-server.exe',
     bundledPath: 'C:\\app\\llama.cpp\\llama-server.exe',
     downloaded: false, downloadedPath: '',
     expectedPath: 'C:\\models\\runtime\\llama.cpp-b13642\\llama-server.exe',
     runtimeDir: 'C:\\models\\runtime\\llama.cpp-b13642',
-    vulkan: { installed: false, downloaded: false, path: '',
+    vulkan: { installed: true, bundled: true, downloaded: false,
+      path: 'C:\\app\\llama.cpp\\llama-server.exe',
       expectedPath: 'C:\\models\\runtime\\llama.cpp-b13642-vulkan\\llama-server.exe' } },
   gpus: [] }));
 ipcMain.handle('model-files', async () => ({ id: 'org/rec', license: 'mit', gated: false,
@@ -150,27 +151,27 @@ app.whenReady().then(async () => {
   await js('window.ModelManagerUI.openPanel();0');
   await sleep(1200);
   const card = await js(`(()=>{const c=document.getElementById('mm-status');
-    return {current:document.getElementById('mm-current-model').textContent,
+    return {current:document.getElementById('mm-current-model').textContent, all:c.textContent,
       badge:document.getElementById('mm-current-badge').textContent,
       text:c.innerText}})()`);
   ok(card.current === 'model-a.gguf' && card.badge === '使用中',
     '狀態卡目前模型+使用中徽章 ' + JSON.stringify(card.current) + '/' + card.badge);
   ok(card.text.includes('已下載模型：2 個') && card.text.includes('1 個未完成，可續傳'),
     '狀態卡已下載/未完成數量');
-  ok(card.text.includes('llama-server（llama.cpp）') && card.text.includes('CPU 執行') &&
-     card.text.includes('http://localhost:8080/v1'),
-    '狀態卡引擎/裝置/端點');
+  ok(card.all.includes('llama-server（llama.cpp）') && card.text.includes('CPU 執行') &&
+     card.all.includes('http://localhost:8080/v1') &&
+     card.text.includes('CPU＋GPU 已就緒') &&
+     !card.text.includes('llama-server.exe'),
+    '狀態卡第一屏簡潔（裝置/內建引擎），引擎/端點/路徑收詳細資訊');
   ok(card.text.includes('下載進度：目前沒有下載進行中'),
     '狀態卡下載進度欄位（閒置）');
   ok(card.text.includes('檔案不齊全') && card.text.includes('ggml.dll'),
     '狀態卡缺檔警告列出缺哪個 DLL');
-  ok(card.text.includes('llama.cpp 存放位置與下載偵測') &&
-     card.text.includes('C:\\app\\llama.cpp\\llama-server.exe') &&
-     card.text.includes('內建版（CPU）：已偵測到') &&
-     card.text.includes('一鍵下載版（CPU）：未下載') &&
-     card.text.includes('GPU 版（Vulkan）：未下載') &&
-     card.text.includes('llama.cpp-b13642-vulkan'),
-    '狀態卡 llama.cpp 路徑+內建/下載/GPU 偵測狀態明確');
+  ok(card.all.includes('llama.cpp 存放位置與下載偵測') &&
+     card.all.includes('C:\\app\\llama.cpp\\llama-server.exe') &&
+     card.all.includes('內建版（CPU＋GPU）：已偵測到') &&
+     card.all.includes('GPU 版（Vulkan）：已內建（可使用）'),
+    '詳細資訊 llama.cpp 路徑+內建 CPU/GPU 偵測狀態明確');
   const openBtns = await js(`document.querySelectorAll('#mm-llama-paths [data-open-folder]').length`);
   ok(openBtns >= 1, '狀態卡有開啟資料夾按鈕（' + openBtns + '）');
   await js(`document.querySelector('#mm-llama-paths [data-open-folder]').click()`);
@@ -284,6 +285,23 @@ app.whenReady().then(async () => {
      clipText.includes('-1073741515'),
     'AI 面板一鍵複製錯誤詳情到剪貼簿');
 
+  const verdict = await js(`(()=>{const T=window.ModelManagerUI._test;
+    const big={label:'7B',sizeBytesApprox:4.7e9,ramGb:16};
+    const small={label:'1.5B',sizeBytesApprox:1e9,ramGb:4};
+    const strong=T.modelVerdict(big,{ramTotalBytes:32e9,cpuCores:16,diskFreeBytes:200e9},
+      [{name:'RTX',vramBytes:12e9}]);
+    const weak=T.modelVerdict(big,{ramTotalBytes:4e9,cpuCores:2,diskFreeBytes:2e9},[]);
+    const weakSmall=T.modelVerdict(small,{ramTotalBytes:8e9,cpuCores:4,diskFreeBytes:50e9},[]);
+    return {strong,weak,weakSmall,
+      summary:T.specsSummary({ramTotalBytes:16e9,cpuCores:8,diskFreeBytes:50e9},
+        [{name:'RTX 4060',vramBytes:8e9}])}})()`);
+  ok(verdict.strong.level === 'ok' && verdict.strong.reasons.some(r => r.includes('顯存')),
+    '規格強：7B 可以跑+顯存理由 ' + JSON.stringify(verdict.strong));
+  ok(verdict.weak.level === 'no' && verdict.weak.warnings.length >= 3,
+    '規格弱：7B 不建議+多重警告 ' + JSON.stringify(verdict.weak));
+  ok(verdict.summary.includes('記憶體') && verdict.summary.includes('顯存') &&
+    verdict.summary.includes('CPU') && verdict.summary.includes('磁碟'),
+    '規格摘要含 RAM/GPU/CPU/磁碟：' + verdict.summary);
   ok(errors.length === 0, 'console error 0' + (errors[0] ? ' ' + errors[0] : ''));
   console.log(`\nui-model-status-test: ${pass} pass, ${fail} fail`);
   app.exit(fail ? 1 : 0);

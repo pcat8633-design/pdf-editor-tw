@@ -24,22 +24,22 @@ pub const LLAMA_DEFAULT_PORT: u64 = 8080;
 pub const OLLAMA_DEFAULT_URL: &str = "http://localhost:11434";
 
 /// v12：llama-server 內建打包（與 JS 版 LLAMA_RUNTIME 同規格）。
-/// 官方 llama.cpp Windows CPU x64 固定版本二進位隨程式散布
+/// 官方 llama.cpp Windows Vulkan x64 固定版本二進位隨程式散布（CPU+GPU 都內建，#98）
 /// （vendor/llama.cpp/，Tauri bundle.resources 打包到 llama.cpp/，
 /// commands 以 opts.bundledDir 傳入 resource_dir/llama.cpp），
 /// 使用者下載 GGUF 後一鍵啟動，不需安裝 Ollama/llama.cpp。
 /// 取得/驗證：scripts/fetch-llama-server.js（官方 zip 驗 SHA-256，
-/// 只留 llama-server.exe + 相依 DLL + ggml-cpu-* backend + 授權，
-/// 23 檔 51,704,093 bytes；NOTICE 含 MIT 全文）。
+/// 只留 llama-server.exe + 相依 DLL + ggml-cpu-* + ggml-vulkan.dll + 授權，
+/// 24 檔 60,215,581 bytes；NOTICE 含 MIT 全文）。
 /// v11.1 一鍵下載保留為內建檔缺失備援（<模型資料夾>/runtime/）。
 /// 偵測順序：使用者指定 > 內建 > 一鍵下載 runtime > PATH。
 /// 版本/URL/雜湊於 2026-12-23 實際下載核實（大小/SHA-256/PE）。
 pub const LLAMA_RUNTIME_VERSION: &str = "b13642";
-pub const LLAMA_RUNTIME_ASSET: &str = "llama-b13642-bin-win-cpu-x64.zip";
-pub const LLAMA_RUNTIME_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-cpu-x64.zip";
+pub const LLAMA_RUNTIME_ASSET: &str = "llama-b13642-bin-win-vulkan-x64.zip";
+pub const LLAMA_RUNTIME_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip";
 pub const LLAMA_RUNTIME_SHA256: &str =
-    "fc193cab4a3bc2b927936e15d541736d66e7b29946ce5e64304bf9ea42aaafb6";
-pub const LLAMA_RUNTIME_SIZE: u64 = 27_765_248;
+    "bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8";
+pub const LLAMA_RUNTIME_SIZE: u64 = 31_158_122;
 pub const LLAMA_RUNTIME_SOURCE: &str = "https://github.com/ggml-org/llama.cpp";
 /// GPU 版：官方 Vulkan x64 包（與 JS LLAMA_RUNTIME_VULKAN 同規格；
 /// 2026-12-24 實際下載核實大小/SHA-256）。
@@ -290,9 +290,10 @@ pub fn llama_runtime_info(model_dir: &str, bundled_dir: Option<&str>) -> Value {
             "sha256": LLAMA_VULKAN_SHA256, "sizeBytes": LLAMA_VULKAN_SIZE,
             "license": "MIT", "source": LLAMA_RUNTIME_SOURCE,
             "runtimeDir": vulkan_dir,
-            "path": if vulkan_exists { vulkan_path.clone() } else { String::new() },
+            "bundled": bundled_has_gpu,
+            "path": if bundled_has_gpu { bundled_str.clone() } else if vulkan_exists { vulkan_path.clone() } else { String::new() },
             "expectedPath": vulkan_path, "downloaded": vulkan_exists,
-            "installed": vulkan_installed
+            "installed": bundled_has_gpu || vulkan_installed
         }
     })
 }
@@ -1275,7 +1276,7 @@ pub fn install_llama_runtime(
     mut on_progress: impl FnMut(Value),
 ) -> Result<Value, String> {
     let variant = if get_str(opts, "variant") == "vulkan" { "vulkan" } else { "cpu" };
-    // 已內建就不用下載；但內建 CPU 版不能冒充 vulkan
+    // 已內建就不用下載（#98 內建含 GPU）；舊 CPU-only 內建不能冒充 vulkan
     if let Some(bundled) = bundled_llama_server_path(bundled_dir_of(opts)) {
         if variant == "cpu" || server_has_gpu_backend(&bundled) {
             return Ok(json!({
@@ -1876,7 +1877,7 @@ fn start_llama_once(opts: &Value) -> Result<Value, String> {
     if detected["found"] != json!(true) {
         return Err(
             "找不到 llama-server（內建檔案可能遺失）。請在模型管理面板按「一鍵下載 llama-server」\
-             （從 llama.cpp 官方下載，約 27 MB），或手動指定路徑，也可以改用 Ollama 啟動。"
+             （從 llama.cpp 官方下載，約 30 MB，CPU+GPU），或手動指定路徑，也可以改用 Ollama 啟動。"
                 .into(),
         );
     }
@@ -1894,7 +1895,7 @@ fn start_llama_once(opts: &Value) -> Result<Value, String> {
             bundled = false;
         } else {
             return Err(format!(
-                "已選 GPU 執行（{}），但目前的 llama-server 是 CPU 版（無 Vulkan/CUDA 後端）。請在模型管理按「下載 GPU 版 llama-server（Vulkan）」下載一次後再啟動，或把執行裝置改為 CPU。【錯誤詳情】執行裝置：GPU（{}）。",
+                "已選 GPU 執行（{}），但目前的 llama-server 是 CPU 版（無 Vulkan/CUDA 後端）。GPU 版已內建於本程式，請清除進階設定自選的舊路徑後再啟動，或把執行裝置改為 CPU。【錯誤詳情】執行裝置：GPU（{}）。",
                 gpu_name, gpu_name));
         }
     }
@@ -2232,6 +2233,81 @@ fn start_ollama(
 }
 
 /// 綜合狀態：目前推論 + llama-server 偵測 + Ollama 偵測 + 下載中清單。
+/// 電腦規格（推薦模型依 RAM/GPU 顯存/CPU/磁碟判定用）。
+/// Windows 走 PowerShell CIM；其他平台讀 /proc + df。失敗欄位 null，不擋推薦。
+pub fn parse_system_specs(text: &str) -> Value {
+    let mut ram_total: u64 = 0;
+    let mut ram_free: u64 = 0;
+    let mut cpu_model = String::new();
+    let mut cpu_cores: u64 = 0;
+    let mut disk_free: u64 = 0;
+    let mut disk_total: u64 = 0;
+    for line in text.lines() {
+        let mut it = line.splitn(2, '|');
+        let (k, v) = (it.next().unwrap_or("").trim(), it.next().unwrap_or("").trim());
+        match k {
+            "ramTotal" => ram_total = v.parse().unwrap_or(0),
+            "ramFree" => ram_free = v.parse().unwrap_or(0),
+            "cpuModel" => cpu_model = v.to_string(),
+            "cpuCores" => cpu_cores = v.parse().unwrap_or(0),
+            "diskFree" => disk_free = v.parse().unwrap_or(0),
+            "diskTotal" => disk_total = v.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    let nz = |n: u64| if n > 0 { json!(n) } else { Value::Null };
+    json!({
+        "ramTotalBytes": nz(ram_total), "ramFreeBytes": nz(ram_free),
+        "cpuModel": cpu_model, "cpuCores": cpu_cores,
+        "diskFreeBytes": nz(disk_free), "diskTotalBytes": nz(disk_total),
+    })
+}
+pub fn system_specs(dir: &str) -> Value {
+    #[cfg(windows)]
+    {
+        let drive = if dir.len() >= 2 && dir.as_bytes()[1] == b':' {
+            &dir[..2]
+        } else { "C:" };
+        let script = format!(
+            "$os=Get-CimInstance Win32_OperatingSystem; $cpu=Get-CimInstance Win32_Processor | Select-Object -First 1; $d=Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='{drive}'\";              'ramTotal|' + $os.TotalVisibleMemorySize*1024; 'ramFree|' + $os.FreePhysicalMemory*1024;              'cpuModel|' + $cpu.Name; 'cpuCores|' + $cpu.NumberOfLogicalProcessors;              'diskFree|' + $d.FreeSpace; 'diskTotal|' + $d.Size");
+        if let Ok(out) = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output()
+        {
+            return parse_system_specs(&String::from_utf8_lossy(&out.stdout));
+        }
+        return parse_system_specs("");
+    }
+    #[cfg(not(windows))]
+    {
+        let mem = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let kb = |key: &str| -> u64 {
+            mem.lines().find(|l| l.starts_with(key))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) * 1024
+        };
+        let cpu_model = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default()
+            .lines().find(|l| l.starts_with("model name"))
+            .and_then(|l| l.split(':').nth(1)).unwrap_or("").trim().to_string();
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0);
+        let (mut disk_free, mut disk_total) = (0u64, 0u64);
+        let target = if dir.is_empty() { "." } else { dir };
+        if let Ok(out) = std::process::Command::new("df").args(["-kP", target]).output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(line) = text.lines().nth(1) {
+                let f: Vec<&str> = line.split_whitespace().collect();
+                if f.len() >= 4 {
+                    disk_total = f[1].parse::<u64>().unwrap_or(0) * 1024;
+                    disk_free = f[3].parse::<u64>().unwrap_or(0) * 1024;
+                }
+            }
+        }
+        parse_system_specs(&format!(
+            "ramTotal|{}\nramFree|{}\ncpuModel|{}\ncpuCores|{}\ndiskFree|{}\ndiskTotal|{}",
+            kb("MemTotal"), kb("MemAvailable"), cpu_model, cores, disk_free, disk_total))
+    }
+}
+
 pub fn full_status(opts: &Value) -> Value {
     json!({
         "inference": inference_status(),
@@ -2239,6 +2315,7 @@ pub fn full_status(opts: &Value) -> Value {
         "llamaRuntime": llama_runtime_info(get_str(opts, "dir"), bundled_dir_of(opts)),
         "ollama": probe_ollama(&ollama_base(opts)),
         "gpus": detect_gpus(),
+        "system": system_specs(get_str(opts, "dir")),
         "downloads": list_active_downloads(),
     })
 }
@@ -2835,7 +2912,7 @@ HTTPServer(('127.0.0.1', port), H).serve_forever()
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 手動驗證：LLAMA_RUNTIME_ZIP=/tmp/llama-b13642-bin-win-cpu-x64.zip
+    /// 手動驗證：LLAMA_RUNTIME_ZIP=/tmp/llama-b13642-bin-win-vulkan-x64.zip
     /// cargo test -- --ignored real_official_zip_extract
     #[test]
     #[ignore]

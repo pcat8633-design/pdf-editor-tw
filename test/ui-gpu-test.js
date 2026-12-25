@@ -26,8 +26,8 @@ ipcMain.handle('model-list', async () => ({ dir: '/tmp/models', models: [], reco
 ipcMain.handle('model-status', async () => ({ dir: '/tmp/models',
   inference: { running: false }, llamaServer: { found: true, path: 'llama-server.exe' },
   ollama: { running: false, models: [] },
-  llamaRuntime: { version: 'b13642', installed: true, bundledHasGpu: false,
-    vulkan: { installed: false } },
+  llamaRuntime: { version: 'b13642', installed: true, bundledHasGpu: true,
+    vulkan: { installed: true, bundled: true } },
   gpus }));
 let pass = 0, fail = 0;
 const ok = (c, n) => { if (c) { pass++; console.log('  ok', n); } else { fail++; console.log('  FAIL', n); } };
@@ -46,8 +46,17 @@ app.whenReady().then(async () => {
   ok(opts.length === 2 && opts[0].includes('RTX 4060') && opts[1].includes('Intel'),
     'GPU 清單顯示兩顆：' + JSON.stringify(opts));
   const hint = await js(`document.getElementById('mm-gpu-hint').textContent`);
-  ok(hint.includes('偵測到 2 顆 GPU') && hint.includes('CPU 版'),
-    '提示預設 GPU + 需下載 Vulkan 版：' + hint.slice(0, 80));
+  ok(hint.includes('偵測到 2 顆顯示卡') && hint.includes('GPU 版已內建'),
+    '提示預設 GPU + GPU 版已內建不用下載：' + hint.slice(0, 80));
+  ok(await js(`document.querySelector('[data-device-mode="auto"]').classList.contains('mm-seg-on')`),
+    '裝置三段選擇：自動為選定狀態');
+  await js(`document.querySelector('[data-device-mode="cpu"]').click()`);
+  await sleep(400);
+  ok(store.prefs.aiDeviceMode === 'cpu' &&
+     await js(`document.querySelector('[data-device-mode="cpu"]').classList.contains('mm-seg-on')`),
+    '點 CPU 三段按鈕即時儲存並切換選定狀態');
+  await js(`document.querySelector('[data-device-mode="auto"]').click()`);
+  await sleep(400);
   ok(await js(`document.getElementById('mm-device-mode').value`) === 'auto',
     '預設自動（有 GPU 用 GPU）');
   await js(`(()=>{const s=document.getElementById('mm-gpu-select'); s.value='1';
@@ -62,7 +71,7 @@ app.whenReady().then(async () => {
   await js(`document.getElementById('mm-refresh').click()`);
   await sleep(1000);
   const hint2 = await js(`document.getElementById('mm-gpu-hint').textContent`);
-  ok(hint2.includes('未偵測到 GPU') && hint2.includes('CPU'),
+  ok(hint2.includes('未偵測到顯示卡') && hint2.includes('CPU'),
     '無 GPU 明確提示用 CPU：' + hint2.slice(0, 60));
   ok(errors.length === 0, 'console error 0' + (errors.length ? '：' + errors[0] : ''));
   console.log(`\nui-gpu: ${pass} passed, ${fail} failed`);

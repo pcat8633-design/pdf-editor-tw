@@ -105,7 +105,7 @@ app.whenReady().then(async () => {
       ['two', `window.AppBridge.setViewMode('two')`],
       ['split', `window.AppBridge.setViewMode('split')`],
       ['scroll', `document.querySelector('#btn-scroll').click()`],
-      ['single', `document.querySelector('#btn-scroll').click()`],
+      ['single', `document.querySelector('#sb-single').click()`],
       ['scroll', `document.querySelector('#btn-scroll').click()`],
       ['split', `window.AppBridge.setViewMode('split')`],
       ['two', `window.AppBridge.setViewMode('two')`],
@@ -124,7 +124,7 @@ app.whenReady().then(async () => {
         ink: p.scroll ? p.scrollInk : p.mainInk,
         holders: p.holders.map(h => h.idx) }));
       if (name === 'scroll') {
-        check(label + ' 連續模式成立', p.scroll);
+        check(label + ' 連續模式成立', p.scroll && p.mode === 'scroll', p.mode + '/' + p.scroll);
         check(label + ' 連續倍率不放大（保留切換前）', p.scrollScale &&
           p.scrollScale * 595 <= p.wrapW - 20,
           'scrollScale=' + p.scrollScale + ' wrapW=' + p.wrapW);

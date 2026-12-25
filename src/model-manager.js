@@ -18,37 +18,40 @@ const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const net = require('net');
+const os = require('os');
 const LlmCore = require('./llm-core.js');
 
 const HF_DEFAULT_BASE = 'https://huggingface.co';
 const LLAMA_DEFAULT_PORT = 8080;
 const OLLAMA_DEFAULT_URL = 'http://localhost:11434';
 
-/* v12：llama-server 內建打包。官方 llama.cpp Windows CPU x64 固定版本
+/* v12：llama-server 內建打包。官方 llama.cpp Windows Vulkan x64 固定版本
    二進位隨程式散布（vendor/llama.cpp/，Electron extraResources /
    Tauri bundle.resources 打包到 llama.cpp/），使用者下載 GGUF 後
-   一鍵啟動，不需安裝 Ollama/llama.cpp。取得/驗證腳本
-   scripts/fetch-llama-server.js（下載官方 zip、驗 SHA-256、只留
-   llama-server.exe + import 相依 DLL + ggml-cpu-* CPU backend +
-   授權檔，共 23 檔 51,704,093 bytes，zip 內約 19.9 MB；
-   NOTICE-llama.cpp.txt 含 MIT 全文，LICENSE-LLVM-OpenMP 隨附）。
+   一鍵啟動，不需安裝 Ollama/llama.cpp，也不用另外下載 GPU 版（#98）。
+   取得/驗證腳本 scripts/fetch-llama-server.js（下載官方 zip、驗
+   SHA-256、只留 llama-server.exe + import 相依 DLL + ggml-cpu-*
+   CPU backend + ggml-vulkan.dll GPU backend + 授權檔，共 24 檔
+   60,215,581 bytes；NOTICE-llama.cpp.txt 含 MIT 全文，
+   LICENSE-LLVM-OpenMP 隨附）。Vulkan 包與 CPU 包核心檔案逐檔相同，
+   只多 ggml-vulkan.dll（zip 內約 2.5 MB），單包 CPU+GPU 都內建。
    v11.1 的一鍵下載保留為內建檔缺失時的備援（解到
    <模型資料夾>/runtime/llama.cpp-<版本>/）。
    版本/URL/雜湊於 2026-12-23 實際下載核實：大小與 SHA-256 相符，
    逐檔 PE x86-64 檢查通過（真實 Windows 執行仍待實機驗證）。
    偵測順序：使用者指定 > 內建 > 一鍵下載 runtime > PATH。 */
 const LLAMA_RUNTIME = {
-  version: 'b13642',
-  assetName: 'llama-b13642-bin-win-cpu-x64.zip',
-  url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-cpu-x64.zip',
-  sha256: 'fc193cab4a3bc2b927936e15d541736d66e7b29946ce5e64304bf9ea42aaafb6',
-  sizeBytes: 27765248,
+  version: 'b13642', variant: 'cpu+vulkan',
+  assetName: 'llama-b13642-bin-win-vulkan-x64.zip',
+  url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip',
+  sha256: 'bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8',
+  sizeBytes: 31158122,
   license: 'MIT',
   source: 'https://github.com/ggml-org/llama.cpp'
 };
 /* GPU 版：官方 Vulkan x64 包（NVIDIA/AMD/Intel 通用；CUDA 包需另配
-   cudart DLL，故選 Vulkan）。內建包只有 CPU backend；選 GPU 且缺
-   ggml-vulkan.dll 時一鍵下載此包到 runtime/llama.cpp-<版本>-vulkan/。
+   cudart DLL，故選 Vulkan）。#98 起內建包就是此包（CPU+GPU），
+   此常數保留供內建檔缺失時一鍵下載備援（runtime/...-vulkan/）。
    大小/SHA-256 於 2026-12-24 實際下載核實。 */
 const LLAMA_RUNTIME_VULKAN = {
   version: 'b13642', variant: 'vulkan',
@@ -162,11 +165,15 @@ function llamaRuntimeInfo(modelDir, opts) {
     vulkan: (() => {
       const vp = modelDir ? llamaRuntimeServerPath(modelDir, 'vulkan') : '';
       const exists = !!(vp && fs.existsSync(vp));
+      const bundledGpu = !!(bundledPath && serverHasGpuBackend(bundledPath));
       return Object.assign({}, LLAMA_RUNTIME_VULKAN, {
         runtimeDir: modelDir ? llamaRuntimeDir(modelDir, 'vulkan') : '',
-        path: exists ? vp : '', expectedPath: vp,
+        /* #98：GPU 版已內建，installed 以內建為準，不要求另外下載 */
+        bundled: bundledGpu,
+        path: bundledGpu ? bundledPath : (exists ? vp : ''),
+        expectedPath: vp,
         downloaded: exists,
-        installed: !!(exists && serverHasGpuBackend(vp))
+        installed: !!(bundledGpu || (exists && serverHasGpuBackend(vp)))
       });
     })(),
     bundledHasGpu: bundledPath ? serverHasGpuBackend(bundledPath) : false
@@ -716,7 +723,7 @@ function detectLlamaServerInner(opts) {
   const bundledPath = bundledLlamaServerPath(opts);
   if (bundledPath) {
     return { found: true, path: bundledPath, bundled: true,
-      source: '本程式內建（llama.cpp ' + LLAMA_RUNTIME.version + '）' };
+      source: '本程式內建（llama.cpp ' + LLAMA_RUNTIME.version + '，CPU+GPU）' };
   }
   /* v11.1：一鍵下載的 runtime 優先於 PATH（版本固定、已驗雜湊） */
   if (opts.dir && exists(llamaRuntimeServerPath(opts.dir))) {
@@ -835,7 +842,7 @@ async function installLlamaRuntime(opts) {
   opts = opts || {};
   const variant = opts.variant === 'vulkan' ? 'vulkan' : 'cpu';
   const spec = runtimeSpec(variant);
-  /* 已內建就不用下載；但內建是 CPU 版，vulkan 需求不能用內建冒充 */
+  /* 已內建就不用下載（#98 內建含 GPU）；舊 CPU-only 內建不能冒充 vulkan */
   const bundledPath = bundledLlamaServerPath(opts);
   if (bundledPath && (variant === 'cpu' || serverHasGpuBackend(bundledPath))) {
     return { path: bundledPath, runtimeDir: path.dirname(bundledPath),
@@ -1124,6 +1131,22 @@ function describeLlamaExit(exited, logTail, context) {
   return err;
 }
 
+/* 電腦規格（推薦模型依 RAM/GPU 顯存/CPU/磁碟判定用） */
+function systemSpecs(dir) {
+  let diskFree = null, diskTotal = null;
+  try {
+    const st = fs.statfsSync(dir && fs.existsSync(dir) ? dir : os.homedir());
+    diskFree = st.bavail * st.bsize;
+    diskTotal = st.blocks * st.bsize;
+  } catch (e) { /* 磁碟查詢失敗標未知，不擋推薦 */ }
+  const cpus = os.cpus() || [];
+  return {
+    ramTotalBytes: os.totalmem(), ramFreeBytes: os.freemem(),
+    cpuModel: cpus.length ? cpus[0].model.trim() : '',
+    cpuCores: cpus.length, diskFreeBytes: diskFree, diskTotalBytes: diskTotal
+  };
+}
+
 /* 推論狀態機（單例供主程序用；測試以 factory 建獨立實例）。
    state: {kind:'llama'|'ollama', model, modelPath, port, baseUrl, pid, startedAt} */
 function createInferenceManager(deps) {
@@ -1227,12 +1250,12 @@ function createInferenceManager(deps) {
     });
     if (!detected.found) {
       throw new Error('找不到 llama-server（內建檔案可能遺失）。' +
-        '請在模型管理面板按「一鍵下載 llama-server」（從 llama.cpp 官方下載，約 27 MB），' +
+        '請在模型管理面板按「一鍵下載 llama-server」（從 llama.cpp 官方下載，約 30 MB，CPU+GPU），' +
         '或手動指定路徑，也可以改用 Ollama 啟動。');
     }
-    /* GPU 執行需要含 Vulkan/CUDA backend 的 server：內建 CPU 版不夠，
-       優先用已下載的 Vulkan runtime；都沒有就明確報錯讓 UI 一鍵下載，
-       不假裝 GPU（實際 CPU 跑卻顯示 GPU）。 */
+    /* GPU 執行需要含 Vulkan/CUDA backend 的 server：#98 內建已含，
+       直接用內建；使用者自選舊 CPU-only server 時改用已下載 Vulkan
+       runtime，都沒有就明確報錯，不假裝 GPU。 */
     let serverPath = detected.path, serverSource = detected.source || '';
     if (dev.device === 'gpu' && !serverHasGpuBackend(serverPath)) {
       const vp = opts.dir ? llamaRuntimeServerPath(opts.dir, 'vulkan') : '';
@@ -1242,9 +1265,8 @@ function createInferenceManager(deps) {
           LLAMA_RUNTIME_VULKAN.version + '）';
       } else {
         const err = new Error('已選 GPU 執行（' + dev.gpuName + '），但目前的 ' +
-          'llama-server 是 CPU 版（無 Vulkan/CUDA 後端）。請在模型管理按' +
-          '「下載 GPU 版 llama-server（Vulkan）」下載一次後再啟動，' +
-          '或把執行裝置改為 CPU。');
+          'llama-server 是 CPU 版（無 Vulkan/CUDA 後端）。GPU 版已內建於' +
+          '本程式，請清除進階設定自選的舊路徑後再啟動，或把執行裝置改為 CPU。');
         err.code = 'gpu-runtime-missing';
         err.device = 'gpu';
         throw err;
@@ -1454,6 +1476,7 @@ function createInferenceManager(deps) {
       llamaServer: detectLlamaServer({ explicitPath: opts.serverPath, extraDirs: opts.extraDirs, dir: opts.dir, bundledDir: opts.bundledDir }),
       llamaRuntime: llamaRuntimeInfo(opts.dir, opts),
       ollama, gpus,
+      system: opts.system || systemSpecs(opts.dir),
       downloads: listActiveDownloads()
     };
   }
@@ -1476,7 +1499,7 @@ module.exports = {
   bundledLlamaDirs, bundledLlamaServerPath, findFreePort, isPortInUseLog,
   installLlamaRuntime, extractRuntimeZip, isRuntimeEntry, buildLlamaArgs,
   isMmproj, findMmprojPair, siblingMmproj,
-  createInferenceManager, defaultInference, describeLlamaExit,
+  createInferenceManager, defaultInference, describeLlamaExit, systemSpecs,
   LLAMA_CORE_FILES, checkLlamaServerFiles, llamaFilesError,
   VC_REDIST_URL: LlmCore.VC_REDIST_URL
 };

@@ -1,0 +1,44 @@
+llama-server 來源與授權（本程式內建）
+====================================
+本目錄的 llama-server.exe 與相依 DLL 來自 llama.cpp 官方
+GitHub Releases，未經修改、僅挑選必要檔案打包：
+  來源：https://github.com/ggml-org/llama.cpp
+  版本：b13642（Windows Vulkan x64，含 CPU backend，CPU/GPU 都可用）
+  下載檔：llama-b13642-bin-win-vulkan-x64.zip（31158122 bytes）
+  下載 URL：https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip
+  ZIP SHA-256：bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8
+  逐檔 SHA-256 見同目錄 manifest.json；
+  重新取得/驗證：node scripts/fetch-llama-server.js [--check]
+
+llama.cpp 授權：MIT License（全文如下）
+libomp.dll（LLVM OpenMP runtime）授權：
+  Apache License 2.0 WITH LLVM-exception，
+  全文見同目錄 LICENSE-LLVM-OpenMP（官方包內原檔）。
+
+執行期相依（未隨附）：Microsoft Visual C++ Redistributable
+（MSVCP140.dll / VCRUNTIME140.dll 等，官方包本身亦未含）。
+多數 Windows 電腦已安裝；若啟動失敗提示缺 DLL，
+請安裝 Microsoft 官方 VC++ 2015-2022 x64 Redistributable。
+
+----------------------------------------
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

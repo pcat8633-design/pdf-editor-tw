@@ -22,7 +22,8 @@ let calloutArrowSize = 1;
 let calloutLeaderStyle = 'solid';
 let fontBytes = null, pendingPlace = null, curViewport = null, curDims = null, renderToken = 0, uid = 1;
 let store = { stamps: [], recent: [], prefs: { author: '', dark: false }, dict: [] };
-let viewMode = 'single'; // single | two | split
+let viewMode = 'single'; // single | two | scroll | split（#82 單一狀態來源，連續不再記成 single）
+let viewModeGen = 0; // 模式世代：非同步開檔/渲染完成時不得覆寫使用者剛切的模式
 let splitPage = 1, loupeOn = false, rulersOn = false;
 let splitOrient = 'row', splitRatio = 0.5, coverAlone = false; // v12 分割方向/比例、雙頁封面單獨
 let guides = { v: [], h: [] }; // v7 可拖曳參考線（PDF 座標）
@@ -296,6 +297,7 @@ function commitTextEditor() {
   if (window.TextEdit && window.TextEdit.commitEditor) window.TextEdit.commitEditor(true);
 }
 async function openDocument(name, bytes, path, newTab) {
+  const openGen = viewModeGen;
   commitTextEditor();
   status('開啟中…');
   try {
@@ -331,10 +333,11 @@ async function openDocument(name, bytes, path, newTab) {
     if (path) addRecent(name, path);
     // #9 偏好接線：預設檢視模式 + 預設縮放（0=符合寬度）
     const prefs = store.prefs || {};
-    if (prefs.defaultView === 'two' && pages.length > 1 && viewMode !== 'two') {
-      setViewMode('two');
-    } else if (prefs.defaultView === 'single' && viewMode !== 'single') {
-      setViewMode('single');
+    // 使用者在開檔非同步期間已切模式（例如雙頁→連續），預設檢視不得把他打回單頁
+    if (viewModeGen === openGen) {
+      if (prefs.defaultView === 'two' && pages.length > 1 && viewMode !== 'two') setViewMode('two');
+      else if (prefs.defaultView === 'scroll' && viewMode !== 'scroll') setViewMode('scroll');
+      else if (prefs.defaultView === 'single' && viewMode !== 'single') setViewMode('single');
     }
     if (prefs.defaultZoom > 0) setScale(Math.max(0.1, prefs.defaultZoom / 100));
     else {
@@ -344,8 +347,7 @@ async function openDocument(name, bytes, path, newTab) {
       requestAnimationFrame(() => requestAnimationFrame(() => { if (fitMode === 'width') fitWidth(); }));
       setTimeout(() => { if (fitMode === 'width') fitWidth(); }, 160);
     }
-    if (prefs.defaultView === 'scroll' && window.ScrollMode && !window.ScrollMode.active)
-      window.ScrollMode.enter();
+    // defaultView=scroll 已在上方以 setViewMode('scroll') 處理（舊 ScrollMode 不存在）
     if (prefs.showRulers && !rulersOn) actions.rulers();
     status('已開啟 ' + name + '（' + src.pageCount + ' 頁）');
   } catch (err) {
@@ -972,11 +974,17 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
       const bg2 = a.type === 'callout' ? (a.bg || a.fill) : a.bg;
       if (bg2 && bg2 !== 'transparent') {
         ctx.fillStyle = bg2;
-        if (a.type === 'textblock' && a.cover !== false && a.eraseRect)
+        if (a.type === 'textblock' && a.preserveBackground && a.eraseRect) {
+          // 翻譯取代取樣底色：只遮原文緊貼範圍，不外擴蓋警告框/表格線
           ctx.fillRect(X(a.eraseRect.x), Y(a.eraseRect.y + a.eraseRect.h),
             a.eraseRect.w * k, a.eraseRect.h * k);
-        ctx.fillRect(X(a.x - 2), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) + 3),
-          ((a.w || 300) + 4) * k, ((a.h || (a.size || 14) * 1.4) + 6) * k);
+        } else {
+          if (a.type === 'textblock' && a.cover !== false && a.eraseRect)
+            ctx.fillRect(X(a.eraseRect.x), Y(a.eraseRect.y + a.eraseRect.h),
+              a.eraseRect.w * k, a.eraseRect.h * k);
+          ctx.fillRect(X(a.x - 2), Y((a.yTop != null ? a.yTop : a.y + (a.h || 0)) + 3),
+            ((a.w || 300) + 4) * k, ((a.h || (a.size || 14) * 1.4) + 6) * k);
+        }
       } else if (a.type === 'textblock' && a.cover !== false && !a.bg) {
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(X(a.x - 2), Y(a.y + a.h + 3), (a.w + 4) * k, (a.h + 6) * k);
@@ -1275,12 +1283,17 @@ function drawAnn(ctx, a) {
     case 'textblock': {
       if (a.bg !== 'transparent' && (a.cover !== false || a.bg)) {
         ctx.fillStyle = a.bg || '#ffffff';
-        if (a.cover !== false && a.eraseRect) { // 區塊拖移後原文處也要遮住（#53）
+        if (a.preserveBackground && a.eraseRect) {
           const [ex, ey] = pdfToView(a.eraseRect.x, a.eraseRect.y + a.eraseRect.h);
           ctx.fillRect(ex, ey, a.eraseRect.w * scale, a.eraseRect.h * scale);
+        } else {
+          if (a.cover !== false && a.eraseRect) { // 區塊拖移後原文處也要遮住（#53）
+            const [ex, ey] = pdfToView(a.eraseRect.x, a.eraseRect.y + a.eraseRect.h);
+            ctx.fillRect(ex, ey, a.eraseRect.w * scale, a.eraseRect.h * scale);
+          }
+          const [cx, cy] = pdfToView(a.x - 2, a.y + a.h + 3);
+          ctx.fillRect(cx, cy, (a.w + 4) * scale, (a.h + 6) * scale);
         }
-        const [cx, cy] = pdfToView(a.x - 2, a.y + a.h + 3);
-        ctx.fillRect(cx, cy, (a.w + 4) * scale, (a.h + 6) * scale);
       }
       if (/^#[0-9a-f]{6}$/i.test(a.borderColor || '')) { ctx.strokeStyle = a.borderColor;
         ctx.lineWidth = Math.max(0.5, (a.lineWidth || 1) * scale);
@@ -3126,23 +3139,53 @@ function bindOverlay() {
     if (ann.type === 'redact') status('已標記遮蔽區。用「保護 → 套用遮蔽」永久移除內容');
   });
 }
+async function finishSnapshot(out, label) {
+  const dataUrl = out.toDataURL('image/png');
+  let copied = false, copyErr = '';
+  try { await window.api.clipboardImage(dataUrl); copied = true; }
+  catch (e) { copyErr = (e && e.message) || String(e); }
+  // 剪貼簿失敗（舊版 Tauri fetch(data:) Failed to fetch）不得讓快照整件失敗：
+  // 明說原因，仍提供存 PNG。
+  const ok = await showModal('快照完成',
+    (copied
+      ? '<p>' + label + '已複製到剪貼簿，可貼到其他程式。</p>'
+      : '<p>複製到剪貼簿失敗：' + esc(copyErr) + '</p><p class="hint">快照圖片本身已產生，可按確定存成 PNG 檔。</p>') +
+    '<p class="hint">按確定另外存成 PNG 檔，取消則' + (copied ? '只複製' : '不儲存') + '。</p>');
+  if (ok) {
+    const saved = await window.api.saveFile(dataUrlToBytes(dataUrl),
+      '快照-第' + (current + 1) + '頁.png');
+    status(saved ? '快照已儲存：' + saved
+      : copied ? '已取消儲存（剪貼簿仍有圖片）' : '已取消儲存');
+  } else status(copied ? '快照已複製到剪貼簿' : '快照未複製也未儲存');
+}
+function compositeAnns(canvas, pageIdx, renderScale) {
+  const annCanvas = document.createElement('canvas');
+  annCanvas.width = canvas.width; annCanvas.height = canvas.height;
+  annCanvas.style.width = (canvas.width / renderScale) + 'px';
+  annCanvas.style.height = (canvas.height / renderScale) + 'px';
+  const keepSel = selectedId; selectedId = null; // 快照不畫選取框
+  try { drawAnnsToCanvas(annCanvas, pageIdx, renderScale); }
+  finally { selectedId = keepSel; }
+  canvas.getContext('2d').drawImage(annCanvas, 0, 0);
+  return canvas;
+}
 async function snapshotRect(rect) {
-  const { canvas, vs } = await renderPageToCanvas(curPage(), scale * 2);
+  const { canvas } = await renderPageToCanvas(curPage(), scale * 2);
+  compositeAnns(canvas, current, scale * 2);
   const c1 = pdfToView(rect.x, rect.y + rect.h), c2 = pdfToView(rect.x + rect.w, rect.y);
   const sx = Math.min(c1[0], c2[0]) * 2, sy = Math.min(c1[1], c2[1]) * 2;
   const sw = Math.abs(c2[0] - c1[0]) * 2, sh = Math.abs(c2[1] - c1[1]) * 2;
   const out = document.createElement('canvas');
   out.width = Math.max(1, Math.round(sw)); out.height = Math.max(1, Math.round(sh));
   out.getContext('2d').drawImage(canvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
-  const dataUrl = out.toDataURL('image/png');
-  await window.api.clipboardImage(dataUrl);
-  const ok = await showModal('快照完成', '<p>框選區域已複製到剪貼簿，可貼到其他程式。</p><p class="hint">按確定另外存成 PNG 檔，取消則只複製。</p>');
-  if (ok) {
-    const bytes = dataUrlToBytes(dataUrl);
-    const saved = await window.api.saveFile(bytes, '快照-第' + (current + 1) + '頁.png');
-    status(saved ? '快照已儲存：' + saved : '已取消儲存（剪貼簿仍有圖片）');
-  } else status('快照已複製到剪貼簿');
-  void vs;
+  await finishSnapshot(out, '框選區域');
+}
+async function snapshotWholePage() {
+  if (!needDoc()) return;
+  const renderScale = 2; // 整頁固定 2 倍，含註解
+  const { canvas } = await renderPageToCanvas(curPage(), renderScale);
+  compositeAnns(canvas, current, renderScale);
+  await finishSnapshot(canvas, '整頁（第 ' + (current + 1) + ' 頁）');
 }
 function dataUrlToBytes(dataUrl) {
   const bin = atob(dataUrl.split(',')[1]);
@@ -3578,7 +3621,7 @@ function applySplitLayout() {
   }
 }
 function syncViewModeButtons() {
-  const scroll = !!document.querySelector('#scroll-view');
+  const scroll = viewMode === 'scroll'; // 以狀態為準，不以 DOM 是否已掛上為準
   const map = { '#sb-single': !scroll && viewMode === 'single',
     '#sb-two': !scroll && viewMode === 'two',
     '#sb-scroll': scroll, '#btn-singlepage': !scroll && viewMode === 'single',
@@ -3590,13 +3633,23 @@ function syncViewModeButtons() {
   }
 }
 function setViewMode(mode) {
+  if (!['single', 'two', 'scroll', 'split'].includes(mode)) return;
   if (!pages.length && mode !== 'single') { status('請先開啟 PDF'); return; }
-  if (document.querySelector('#scroll-view')) {
-    if (window.ScrollView) window.ScrollView.exit(); // 先離開連續（保留倍率）
-    if (mode === 'single') { viewMode = 'single'; syncViewModeButtons(); return; }
+  if (mode === 'scroll') {
+    if (viewMode === 'scroll' && document.querySelector('#scroll-view')) {
+      syncViewModeButtons(); return; // 重複點連續停在連續，絕不 toggle 跳走
+    }
+    if (window.__scrollModeCtl) window.__scrollModeCtl.enter();
+    else status('連續捲動尚未載入，請稍候再試');
+    return;
   }
   const prev = viewMode;
-  viewMode = mode;
+  viewMode = mode; viewModeGen++;
+  if (prev === 'scroll' || document.querySelector('#scroll-view')) {
+    // 先把目標模式寫入狀態再離開連續，exit 過程不得把狀態改回 single
+    if (window.__scrollModeCtl) window.__scrollModeCtl.exit({ keepState: true });
+    else if (window.ScrollView) window.ScrollView.exit({ keepState: true });
+  }
   const wrap = $('#viewer-wrap');
   if (mode === 'split') {
     if (prev !== 'split') {
@@ -4515,6 +4568,7 @@ const actions = {
     drawOverlay(); buildAnnotList(); updateProps();
     status('註解已複製');
   },
+  snapshotPage: () => snapshotWholePage(),
   copySel: async () => {
     if (!selection) {
       setTool('textsel');
@@ -4552,7 +4606,7 @@ const actions = {
      重複點同一模式停在該模式，不跳回單頁。 */
   singlePage: () => setViewMode('single'),
   twoPage: () => setViewMode('two'),
-  scrollPage: () => { if (window.__scrollModeCtl) window.__scrollModeCtl.enter(); },
+  scrollPage: () => setViewMode('scroll'),
   twoPageCover: () => {
     coverAlone = !coverAlone;
     const b = $('#btn-cover-alone');
@@ -6210,11 +6264,16 @@ window.AppBridge = {
   loadSource, markDirty, markClean, showProgress, setProgress, hideProgress,
   get viewMode() { return viewMode; },
   setViewMode, syncViewModeButtons, secondPageIndex,
-  resetViewModeForScroll: () => { viewMode = 'single';
+  // #82 連續模式狀態：進入即記 scroll（不再記 single），離開由呼叫端指定目標模式
+  enterScrollModeState: () => { viewMode = 'scroll'; viewModeGen++;
     const pane = $('#split-pane');
     if (pane) { pane.hidden = true; const d = $('#split-divider'); if (d) d.hidden = true; }
     const h2 = $('#page-holder2'); if (h2) $('#viewer').appendChild(h2);
     applySplitLayout(); syncViewModeButtons(); },
+  leaveScrollModeState: (nextMode) => {
+    if (['single', 'two', 'split'].includes(nextMode)) { viewMode = nextMode; viewModeGen++; }
+    syncViewModeButtons(); },
+  get viewModeGen() { return viewModeGen; },
   get splitPage() { return splitPage; },
   opts, addAnnToPage: (ann, i) => addAnn(ann, i),
   addAnnNoHistory: (ann, i) => addAnn(ann, i, { noHistory: true }),

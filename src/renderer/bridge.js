@@ -662,9 +662,16 @@
       return true;
     },
     clipboardImage: async function (dataUrl) {
-      var blob = await (await fetch(dataUrl)).blob();
+      // Tauri/WebView2 下 fetch(data:...) 會 Failed to fetch（快照實機 bug）：
+      // 直接把 dataURL 的 base64 解成 Blob，不走網路/fetch。
+      var m = String(dataUrl || '').match(/^data:([^;,]+)?(;base64)?,([\s\S]*)$/);
+      if (!m) throw new Error('圖片資料格式不正確，無法複製到剪貼簿');
+      var mime = m[1] || 'image/png';
+      var bytes = m[2] ? base64ToBytes(m[3])
+        : new TextEncoder().encode(decodeURIComponent(m[3]));
+      var blob = new Blob([bytes], { type: mime });
       var item = {};
-      item[blob.type || 'image/png'] = blob;
+      item[mime] = blob;
       await navigator.clipboard.write([new ClipboardItem(item)]);
       return true;
     },

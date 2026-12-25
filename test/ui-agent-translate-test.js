@@ -12,6 +12,11 @@ async function makeFixture() {
   const font = await doc.embedFont(L.StandardFonts.Helvetica);
   const p1 = doc.addPage([595, 842]);
   p1.drawText('Safety Guidelines', { x: 60, y: 760, size: 20, font });
+  // 警告框：淺橘底 + 橘框線（wang 截圖底色被白底蓋掉）
+  p1.drawRectangle({ x: 50, y: 685, width: 420, height: 34,
+    color: L.rgb(1, 0.95, 0.88), borderColor: L.rgb(0.95, 0.55, 0.1), borderWidth: 1.5 });
+  // 表格線（底色保留不得遮線）
+  p1.drawLine({ start: { x: 50, y: 680 }, end: { x: 470, y: 680 }, thickness: 1 });
   p1.drawText('Warning: read the safety guide before flight.', { x: 60, y: 700, size: 13, font });
   p1.drawText('12345', { x: 60, y: 660, size: 13, font });
   const p2 = doc.addPage([595, 842]);
@@ -132,6 +137,14 @@ app.whenReady().then(async () => {
       JSON.stringify({beforeView, afterView}));
     check('譯文 textblock 原地寫入', await ev(
       `window.AppBridge.pages[0].anns.some(a=>a.type==='textblock'&&a.text==='安全須知'&&a.translatedByAgent&&a.eraseRect)`));
+    const warnAnn = await ev(`(()=>{const a=window.AppBridge.pages[0].anns.find(a=>a.type==='textblock'&&a.text.includes('警告'));
+      return a?{bg:a.bg,preserve:!!a.preserveBackground,erase:a.eraseRect,w:a.w,h:a.h}:null})()`);
+    check('警告框譯文底色取樣保留（非白底）', !!warnAnn && warnAnn.preserve &&
+      warnAnn.bg && warnAnn.bg !== '#ffffff' && warnAnn.bg !== 'transparent',
+      JSON.stringify(warnAnn));
+    check('eraseRect 緊貼不外擴蓋框線', !!warnAnn &&
+      warnAnn.erase.w <= warnAnn.w + 2.1 && warnAnn.erase.h <= warnAnn.h + 2.1,
+      JSON.stringify(warnAnn));
     check('未勾選段未取代', await ev(
       `!window.AppBridge.pages[1].anns.some(a=>a.type==='textblock')`));
     // 存檔真移除：輸出 PDF 不含舊英文明文、且可重開

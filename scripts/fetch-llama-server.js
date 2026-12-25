@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-/* 取得/驗證內建 llama-server（llama.cpp 官方 Windows CPU x64 release）。
+/* 取得/驗證內建 llama-server（llama.cpp 官方 Windows Vulkan x64 release，
+ * 同包含 CPU backend + ggml-vulkan.dll GPU backend，CPU/GPU 都內建）。
  *
  * 用法：
  *   node scripts/fetch-llama-server.js           已有且驗證通過就跳過；否則下載
@@ -10,8 +11,11 @@
  *
  * 固定版本與雜湊與 src/model-manager.js 的 LLAMA_RUNTIME 同步
  * （b13642，2026-12-23 實際下載核實：大小與 SHA-256 相符）。
- * 只保留 llama-server.exe、其 import 相依 DLL、ggml-cpu-* 執行期
- * CPU backend DLL 與授權檔；其餘工具 exe/dll 不打包。
+ * 只保留 llama-server.exe、其 import 相依 DLL、ggml-cpu-* CPU backend、
+ * ggml-vulkan.dll GPU backend 與授權檔；其餘工具 exe/dll 不打包。
+ * Vulkan 包與 CPU 包核心檔案逐檔相同，只多 ggml-vulkan.dll
+ * （8,511,488 bytes，zip 內約 2.5 MB），故單包內建 CPU+GPU，
+ * 不必兩份、使用者不用另外下載 GPU 版（#98）。
  * 產出：vendor/llama.cpp/（二進位 + NOTICE-llama.cpp.txt +
  * LICENSE-LLVM-OpenMP + manifest.json 逐檔 SHA-256）。
  * Electron 以 extraResources、Tauri 以 bundle.resources 打包此目錄。
@@ -28,10 +32,10 @@ const VENDOR_DIR = path.join(ROOT, 'vendor', 'llama.cpp');
 
 const RUNTIME = {
   version: 'b13642',
-  assetName: 'llama-b13642-bin-win-cpu-x64.zip',
-  url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-cpu-x64.zip',
-  sha256: 'fc193cab4a3bc2b927936e15d541736d66e7b29946ce5e64304bf9ea42aaafb6',
-  sizeBytes: 27765248,
+  assetName: 'llama-b13642-bin-win-vulkan-x64.zip',
+  url: 'https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-win-vulkan-x64.zip',
+  sha256: 'bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8',
+  sizeBytes: 31158122,
   license: 'MIT',
   source: 'https://github.com/ggml-org/llama.cpp'
 };
@@ -48,6 +52,7 @@ const BUNDLED_FILES = [
   'ggml.dll',
   'ggml-base.dll',
   'libomp.dll',
+  'ggml-vulkan.dll',
   'ggml-cpu-alderlake.dll',
   'ggml-cpu-cannonlake.dll',
   'ggml-cpu-cascadelake.dll',
@@ -97,7 +102,7 @@ function noticeText() {
     '本目錄的 llama-server.exe 與相依 DLL 來自 llama.cpp 官方',
     'GitHub Releases，未經修改、僅挑選必要檔案打包：',
     '  來源：' + RUNTIME.source,
-    '  版本：' + RUNTIME.version + '（Windows CPU x64）',
+    '  版本：' + RUNTIME.version + '（Windows Vulkan x64，含 CPU backend，CPU/GPU 都可用）',
     '  下載檔：' + RUNTIME.assetName + '（' + RUNTIME.sizeBytes + ' bytes）',
     '  下載 URL：' + RUNTIME.url,
     '  ZIP SHA-256：' + RUNTIME.sha256,
@@ -262,7 +267,7 @@ async function main() {
     }
     fs.writeFileSync(path.join(staging, 'NOTICE-llama.cpp.txt'), noticeText());
     fs.writeFileSync(path.join(staging, 'manifest.json'), JSON.stringify({
-      name: 'llama.cpp llama-server（內建）',
+      name: 'llama.cpp llama-server（內建，CPU+GPU Vulkan）',
       version: RUNTIME.version,
       assetName: RUNTIME.assetName,
       url: RUNTIME.url,

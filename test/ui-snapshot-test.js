@@ -49,7 +49,7 @@ app.whenReady().then(async () => {
     return {copy:items.filter(t=>t==='複製選取文字').length,
       clip:items.filter(t=>t.includes('剪貼簿建立')).length,
       snap:items.filter(t=>t.includes('快照')).length}})()`);
-  ok(splits.copy === 1 && splits.clip === 1 && splits.snap === 1,
+  ok(splits.copy === 1 && splits.clip === 1 && splits.snap === 2,
     '下拉合併成一組 ' + JSON.stringify(splits));
   // 複製選取文字：無選取 -> 切文字選取工具+提示；有選取 -> 剪貼簿收到文字
   await js(`document.querySelector('.split-item[data-act="copySel"]').click()`);
@@ -100,6 +100,13 @@ app.whenReady().then(async () => {
   mouse2('mouseMove', 0.5, 0.2); await sleep(200);
   mouse2('mouseUp', 0.5, 0.2); await sleep(1200);
   ok(!!clipImage && clipImage.startsWith('data:image/png'), '快照 PNG 進剪貼簿');
+  await js(`document.getElementById('modal-cancel').click()`);
+  await sleep(300);
+  // 整頁快照：選單項目 -> 剪貼簿收到整頁 PNG（尺寸為頁面 2 倍）
+  clipImage = null;
+  await js(`document.querySelector('.split-item[data-act="snapshotPage"]').click()`);
+  await sleep(1500);
+  ok(!!clipImage && clipImage.startsWith('data:image/png'), '整頁快照 PNG 進剪貼簿');
   await js(`document.getElementById('modal-cancel').click()`);
   await sleep(300);
   ok(errors.length === 0, 'console error 0' + (errors[0] ? ' ' + errors[0] : ''));

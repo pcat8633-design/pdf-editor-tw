@@ -38,12 +38,38 @@ ok('buildLlamaArgs GPU/CPU 參數白名單', () => {
   assert.ok(c.includes('--n-gpu-layers') && c[c.length - 1] === '0');
   assert.ok(!c.includes('--device'));
 });
+ok('#98 GPU 版內建隨包（vendor 含 ggml-vulkan.dll）', () => {
+  const vendor = path.join(__dirname, '..', 'vendor', 'llama.cpp');
+  assert.ok(fs.existsSync(path.join(vendor, 'ggml-vulkan.dll')),
+    'vendor/llama.cpp/ggml-vulkan.dll 存在');
+  assert.ok(fs.statSync(path.join(vendor, 'ggml-vulkan.dll')).size > 1000000);
+  const info = M.llamaRuntimeInfo('/tmp/models', { bundledDir: vendor });
+  assert.strictEqual(info.bundledHasGpu, true);
+  assert.strictEqual(info.vulkan.installed, true);
+  assert.strictEqual(info.vulkan.bundled, true);
+  assert.strictEqual(M.LLAMA_RUNTIME.assetName,
+    'llama-b13642-bin-win-vulkan-x64.zip');
+  const fetchScript = require('../scripts/fetch-llama-server.js');
+  assert.ok(fetchScript.BUNDLED_FILES.includes('ggml-vulkan.dll'));
+  assert.strictEqual(fetchScript.RUNTIME.assetName,
+    'llama-b13642-bin-win-vulkan-x64.zip');
+  const manifest = JSON.parse(fs.readFileSync(
+    path.join(vendor, 'manifest.json'), 'utf8'));
+  assert.ok(manifest.files['ggml-vulkan.dll']);
+  assert.strictEqual(manifest.assetName,
+    'llama-b13642-bin-win-vulkan-x64.zip');
+});
 ok('Vulkan runtime 規格（官方包已核實）', () => {
   assert.strictEqual(M.LLAMA_RUNTIME_VULKAN.assetName,
     'llama-b13642-bin-win-vulkan-x64.zip');
   assert.strictEqual(M.LLAMA_RUNTIME_VULKAN.sha256,
     'bc28e0f0d391e16449a807cea6ff3ab49b036aaab85c621f5e629d81a30db3b8');
   assert.ok(M.llamaRuntimeDir('/m', 'vulkan').endsWith('llama.cpp-b13642-vulkan'));
+});
+ok('systemSpecs 回 RAM/CPU/磁碟規格', () => {
+  const s = M.systemSpecs(os.tmpdir());
+  assert.ok(s.ramTotalBytes > 0 && s.cpuCores >= 1);
+  assert.ok(s.diskFreeBytes === null || s.diskFreeBytes >= 0);
 });
 (async () => {
   // 缺 GPU 後端：start 必須明確報錯 gpu-runtime-missing，不啟動 CPU 冒充
