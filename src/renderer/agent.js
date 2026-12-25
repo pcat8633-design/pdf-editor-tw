@@ -56,7 +56,8 @@ if (host) {
     '<div id="ai-tr-progress" hidden><div style="height:8px;background:#ddd;border-radius:4px">' +
     '<div id="ai-tr-bar" style="height:8px;width:0;background:#1976d2;border-radius:4px"></div></div></div>' +
     '<p class="hint" id="ai-tr-status"></p>' +
-    '<div id="ai-tr-preview"></div>';
+    '<div id="ai-tr-preview"></div>' +
+    '<div id="ai-tr-log" class="ai-log" style="white-space:pre-wrap"></div>';
   trHost.appendChild(trBox);
 }
 function setStatus(m) { const el = $('#ai-agent-status'); if (el) el.textContent = m || ''; }
@@ -66,7 +67,7 @@ const agentDocStates = new Map();
 let agentDocKey = null;
 function blankAgentState() {
   return { plan: null, log: '', input: '', status: '',
-    trItems: null, trStatus: '', planPicks: null, trPicks: null, trTexts: null };
+    trItems: null, trStatus: '', trLog: '', planPicks: null, trPicks: null, trTexts: null };
 }
 function saveAgentDocState() {
   if (!agentDocKey) return;
@@ -77,6 +78,7 @@ function saveAgentDocState() {
   st.status = ($('#ai-agent-status') || {}).textContent || '';
   st.trItems = trItems;
   st.trStatus = ($('#ai-tr-status') || {}).textContent || '';
+  st.trLog = ($('#ai-tr-log') || {}).textContent || '';
   st.planPicks = [...document.querySelectorAll('.ai-agent-pick')].map(c => c.checked);
   st.trPicks = [...document.querySelectorAll('.ai-tr-pick')].map(c => c.checked);
   st.trTexts = [...document.querySelectorAll('.ai-tr-text')].map(t => t.value);
@@ -101,6 +103,7 @@ function loadAgentDocState(key, name) {
   if (st.trTexts) [...document.querySelectorAll('.ai-tr-text')]
     .forEach((t, i) => { if (st.trTexts[i] != null) t.value = st.trTexts[i]; });
   trStatus(st.trStatus || '');
+  const trLogEl = $('#ai-tr-log'); if (trLogEl) trLogEl.textContent = st.trLog || '';
 }
 window.addEventListener('pdf-doc-changed', (e) => {
   saveAgentDocState();
@@ -114,6 +117,20 @@ function log(m, docKey) {
     return;
   }
   const el = $('#ai-agent-log');
+  if (el) el.textContent += (el.textContent ? '\n' : '') + m;
+}
+function errText(e) {
+  let m = '';
+  if (window.LlmCore && window.LlmCore.normalizeError) m = window.LlmCore.normalizeError(e, '');
+  else if (typeof e === 'string') m = e;
+  else if (e && e.message) m = e.message;
+  m = String(m || '').trim();
+  if (!m || m === 'undefined' || m === 'null')
+    return '模型沒有回應或回覆格式不正確。請確認模型已啟動（使用中）後再試一次，或換大一點的模型、把指令寫得更具體。';
+  return m;
+}
+function logTranslate(m) {
+  const el = $('#ai-tr-log');
   if (el) el.textContent += (el.textContent ? '\n' : '') + m;
 }
 async function llmReply(messages) {
@@ -169,7 +186,7 @@ async function makePlan() {
         messages = Core.repairMessages(messages, reply, v.errors);
         setStatus('計畫未通過驗證，自動要求模型修正（' + (attempt + 1) + '/2）…');
       } catch (e) {
-        lastErr = [e.message];
+        lastErr = [errText(e)];
         messages = Core.repairMessages(messages, reply, lastErr);
         setStatus('回覆不是有效 JSON，自動要求模型修正（' + (attempt + 1) + '/2）…');
       }
@@ -186,7 +203,7 @@ async function makePlan() {
     renderPreview();
     setStatus('共 ' + plan.actions.length + ' 項動作，勾選要執行的再按「執行勾選項目」。');
   } catch (e) {
-    setStatus('產生清單失敗：' + e.message);
+    setStatus('產生清單失敗：' + errText(e));
   } finally { busy = false; }
 }
 function renderPreview() {
@@ -356,8 +373,8 @@ async function runPlan() {
     plan = null; renderPreview();
   } catch (e) {
     if (before) B.restoreState(before); // 失敗 rollback，不留半套
-    log('✗ 執行失敗，已整批回復：' + e.message, docKey0);
-    setStatus('執行失敗，已回復到執行前狀態：' + e.message);
+    log('✗ 執行失敗，已整批回復：' + errText(e), docKey0);
+    setStatus('執行失敗，已回復到執行前狀態：' + errText(e));
   } finally { busy = false; }
 }
 
@@ -700,14 +717,14 @@ async function runTranslateReplace() {
     B.drawOverlay(); B.buildAnnotList();
     trStatus('已取代 ' + picks.length + ' 段。存檔時舊英文真移除；' +
       '不滿意按一次 Ctrl+Z 整批復原。');
-    log('✓ 翻譯取代 ' + picks.length + ' 段（第 ' +
+    logTranslate('✓ 翻譯取代 ' + picks.length + ' 段（第 ' +
       [...new Set(picks.map(p => p.page + 1))].join('、') + ' 頁）');
     trItems = null; renderTrPreview();
     restoreViewState(viewBefore); // #74 停留原頁/原捲動
   } catch (e) {
     B.restoreState(before);
     restoreViewState(viewBefore);
-    trStatus('取代失敗，已整批回復：' + e.message);
+    trStatus('取代失敗，已整批回復：' + errText(e));
   } finally { busy = false; }
 }
 

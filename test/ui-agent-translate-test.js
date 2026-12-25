@@ -154,6 +154,9 @@ app.whenReady().then(async () => {
       return a?{w:a.w,bold:!!a.bold,lh:a.lineHeight}:null})()`);
     check('標題欄寬擴展+粗體+行距', !!headAnn && headAnn.w>=300 && headAnn.bold && headAnn.lh>=1.28,
       JSON.stringify(headAnn));
+    check('翻譯紀錄在翻譯取代頁籤不在 Agent', await ev(
+      `document.querySelector('#ai-tr-log').textContent.includes('翻譯取代') &&
+       !document.querySelector('#ai-agent-log').textContent.includes('翻譯取代')`));
     check('未勾選段未取代', await ev(
       `!window.AppBridge.pages[1].anns.some(a=>a.type==='textblock')`));
     // 存檔真移除：輸出 PDF 不含舊英文明文、且可重開
