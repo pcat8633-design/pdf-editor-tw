@@ -598,13 +598,43 @@
           page.drawImage(simg, { x: ann.x, y: ann.y, width: ann.w, height: ann.h, opacity: op });
           break;
         }
-        if (ann.bg && ann.bg !== 'transparent')
-          page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
-            color: hexToRgb(PDFLib, ann.bg), opacity: op });
+        var stampShapeDraw = function (inset, borderOnly, width) {
+          var bx = ann.x + inset, by = ann.y + inset, bw = ann.w - inset * 2, bh = ann.h - inset * 2;
+          var bc = borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : color;
+          if (ann.shape === 'oval' || ann.shape === 'circle') {
+            page.drawEllipse({ x: bx + bw / 2, y: by + bh / 2, xScale: bw / 2, yScale: bh / 2,
+              color: borderOnly ? undefined : (ann.bg && ann.bg !== 'transparent' ? hexToRgb(PDFLib, ann.bg) : undefined),
+              borderColor: borderOnly ? bc : undefined, borderWidth: borderOnly ? width : 0,
+              opacity: borderOnly ? 0 : op, borderOpacity: op });
+          } else {
+            page.drawRectangle({ x: bx, y: by, width: bw, height: bh,
+              color: borderOnly ? undefined : (ann.bg && ann.bg !== 'transparent' ? hexToRgb(PDFLib, ann.bg) : undefined),
+              borderColor: borderOnly ? bc : undefined, borderWidth: borderOnly ? width : 0,
+              opacity: borderOnly ? 0 : op, borderOpacity: op });
+          }
+        };
+        if (ann.bg && ann.bg !== 'transparent') stampShapeDraw(0, false, 0);
         if (ann.borderColor !== 'none') {
-          var stampBorder = borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : color;
-          page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, borderColor: stampBorder, borderWidth: lw, opacity: 0, borderOpacity: op });
-          page.drawRectangle({ x: ann.x + 3, y: ann.y + 3, width: ann.w - 6, height: ann.h - 6, borderColor: stampBorder, borderWidth: 0.8, opacity: 0, borderOpacity: op });
+          if (ann.borderStyle === 'dashed') {
+            var bc2 = borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : color;
+            var dashSeg = function (x1, y1, x2, y2) {
+              var len = Math.hypot(x2 - x1, y2 - y1), n = Math.max(2, Math.floor(len / 9));
+              for (var d = 0; d < n; d += 2)
+                page.drawLine({ start: { x: x1 + (x2 - x1) * d / n, y: y1 + (y2 - y1) * d / n },
+                  end: { x: x1 + (x2 - x1) * Math.min(d + 1, n) / n, y: y1 + (y2 - y1) * Math.min(d + 1, n) / n },
+                  thickness: lw, color: bc2, opacity: op });
+            };
+            if (ann.shape === 'oval' || ann.shape === 'circle') stampShapeDraw(0, true, lw);
+            else {
+              dashSeg(ann.x, ann.y, ann.x + ann.w, ann.y);
+              dashSeg(ann.x + ann.w, ann.y, ann.x + ann.w, ann.y + ann.h);
+              dashSeg(ann.x + ann.w, ann.y + ann.h, ann.x, ann.y + ann.h);
+              dashSeg(ann.x, ann.y + ann.h, ann.x, ann.y);
+            }
+          } else {
+            stampShapeDraw(0, true, lw);
+            if (ann.borderStyle === 'double' || !ann.borderStyle) stampShapeDraw(3.5, true, 0.8);
+          }
         }
         var lines = String(ann.text || '').split('\n');
         var size = ann.size || 18;

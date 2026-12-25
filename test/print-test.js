@@ -24,6 +24,17 @@ ok(nup.sheets.length === 2 && nup.sheets[0].pages.length === 4, '每張多頁 4�
 const bk = P.printPlan({ total: 8, rangeKind: 'all', scaleType: 'booklet', paper: 'a4', orient: 'landscape' },
   Array(8).fill({ w: 595, h: 842 }));
 ok(eq(bk.sheets.map(s => s.pages), [[7,0],[1,6],[5,2],[3,4]]), '小冊子拼版順序');
+// #106 wang 截圖回歸：9 頁 A3 直向、A4 自動方向小冊子不得直向壓窄（舊 31%）
+const bk9 = P.printPlan({ total: 9, rangeKind: 'all', scaleType: 'booklet', paper: 'a4', orient: 'auto', autoRotate: true },
+  Array(9).fill({ w: 842, h: 1190 }));
+ok(bk9.sheet.landscape && bk9.sheet.mm[0] === 297 && bk9.sheet.mm[1] === 210, '小冊子自動橫向 A4 297x210');
+ok(bk9.scalePercent >= 45, '小冊子縮放不再 31%（' + bk9.scalePercent + '%）');
+ok(bk9.sheets.length === 6 && eq(bk9.sheets[0].pages, [-1, 0]), '9頁小冊子6張首張空白+第1頁');
+const bkCopies = P.printPlan({ total: 8, rangeKind: 'all', scaleType: 'booklet', paper: 'a4', orient: 'auto', copies: 2 },
+  Array(8).fill({ w: 595, h: 842 }));
+ok(eq(bkCopies.sheets.map(x => x.pages), [[7,0],[1,6],[5,2],[3,4],[7,0],[1,6],[5,2],[3,4]]), '小冊子多份各自拼版不混份');
+const bkExplicit = P.printPlan({ total: 4, rangeKind: 'all', scaleType: 'booklet', paper: 'a4', orient: 'portrait' }, a4);
+ok(!bkExplicit.sheet.landscape, '小冊子明確直向仍尊重使用者');
 const tile = P.printPlan({ total: 1, rangeKind: 'all', scaleType: 'tile', paper: 'a4', orient: 'portrait' },
   [{ w: 1190, h: 1684 }]);
 ok(tile.sheets.length >= 4, '分塊多張 ' + tile.sheets.length);
@@ -57,5 +68,11 @@ ok(!fs.existsSync(target)&&!fs.existsSync(path.join(sub,'mmproj.gguf'))&&fs.exis
 const mm=fs.readFileSync('src/renderer/model-manager.js','utf8');
 ok(mm.includes('data-delete-model')&&mm.includes('confirm(')&&mm.includes('modelDelete'),'刪除按鈕+確認+呼叫後端');
 ok(fs.readFileSync('src-tauri/src/commands.rs','utf8').includes('model_delete'),'Rust model_delete');
+ok(appJs.includes('setupPrintModalResize') && appJs.includes('printModalSize') &&
+  css.includes('modal-resize-handle'), '列印視窗可拉伸並記住大小');
+ok(appJs.includes('pr-booklet-hint') && appJs.includes('空白頁') &&
+  appJs.includes('對折線'), '小冊子提示/空白頁/對折線');
+ok(appJs.includes('splitContinuous') && appJs.includes('split-cont-btn') &&
+  css.includes('.split-cont-page'), '分割+連續兩區清單');
 console.log(`print-test: ${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

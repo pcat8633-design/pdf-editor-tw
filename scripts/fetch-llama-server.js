@@ -192,7 +192,9 @@ function extractBundled(zipBuf, destDir) {
     const localOff = zipBuf.readUInt32LE(off + 42);
     const name = zipBuf.toString('utf8', off + 46, off + 46 + nameLen);
     off += 46 + nameLen + extraLen + commentLen;
-    if (!want.has(name)) continue; /* 白名單外（含子目錄路徑）一律跳過 */
+    const baseName = name.split(/[\\/]/).pop();
+    if (!want.has(baseName)) continue; /* 白名單外一律跳過；容忍 ./ 或子目錄前綴 */
+    const entryName = baseName;
     if (zipBuf.readUInt32LE(localOff) !== 0x04034b50)
       throw new Error('ZIP 本機檔頭損壞（' + name + '）。');
     const lNameLen = zipBuf.readUInt16LE(localOff + 26);
@@ -203,8 +205,8 @@ function extractBundled(zipBuf, destDir) {
     if (method === 0) data = Buffer.from(comp);
     else if (method === 8) data = zlib.inflateRawSync(comp);
     else throw new Error('ZIP 使用不支援的壓縮方式（' + method + '，' + name + '）。');
-    fs.writeFileSync(path.join(destDir, name), data);
-    extracted.push(name);
+    fs.writeFileSync(path.join(destDir, entryName), data);
+    extracted.push(entryName);
   }
   const missing = BUNDLED_FILES.filter(f => !extracted.includes(f));
   if (missing.length)
@@ -217,10 +219,19 @@ async function obtainZip() {
     console.log('使用本機 ZIP：' + process.env.LLAMA_ZIP_PATH);
     return fs.readFileSync(process.env.LLAMA_ZIP_PATH);
   }
-  console.log('下載 ' + RUNTIME.url + ' …');
-  const res = await fetch(RUNTIME.url, { redirect: 'follow' });
-  if (!res.ok) throw new Error('下載失敗（HTTP ' + res.status + '）：' + RUNTIME.url);
-  return Buffer.from(await res.arrayBuffer());
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      console.log('下載 ' + RUNTIME.url + '（第 ' + attempt + ' 次）…');
+      const res = await fetch(RUNTIME.url, { redirect: 'follow' });
+      if (!res.ok) throw new Error('下載失敗（HTTP ' + res.status + '）：' + RUNTIME.url);
+      return Buffer.from(await res.arrayBuffer());
+    } catch (e) {
+      lastErr = e;
+      if (attempt < 3) await new Promise(r => setTimeout(r, attempt * 3000));
+    }
+  }
+  throw lastErr;
 }
 
 async function main() {
@@ -278,9 +289,10 @@ async function main() {
       totalBytes: total,
       files
     }, null, 2) + '\n');
-    fs.rmSync(VENDOR_DIR, { recursive: true, force: true });
-    fs.mkdirSync(path.dirname(VENDOR_DIR), { recursive: true });
-    fs.renameSync(staging, VENDOR_DIR);
+    fs.mkdirSync(VENDOR_DIR, { recursive: true });
+    for (const name of fs.readdirSync(staging))
+      fs.copyFileSync(path.join(staging, name), path.join(VENDOR_DIR, name));
+    fs.rmSync(staging, { recursive: true, force: true });
     console.log('完成：vendor/llama.cpp 共 ' + extracted.length +
       ' 檔、' + total + ' bytes（+ NOTICE/manifest）。');
   } catch (e) {

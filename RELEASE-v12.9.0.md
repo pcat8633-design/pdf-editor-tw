@@ -22,6 +22,12 @@
 - 整體新 UI 逐頁落實：偏好設定（分類目標加大、標籤固定寬、控制項不裁切）、列印（分區標題、標籤固定寬、分段按鈕加大、預覽黏性）、AI 面板（控制項同規格、4 頁籤）套用同一設計規格；模型管理與色彩選擇、標註樣式庫為本版先前已落實。誠實標示：ribbon 各分頁、側邊窗格（縮圖/書籤/註解等）、深色模式目前是設計系統層（間距/字級/圓角/按鈕狀態一致），不是逐像素重建每一頁；未完成頁不假裝完成，待後續逐頁推進並經實機確認。
 - Windows CI 修復：test/v11.1-runtime-test.js 的 mock llama runtime 補齊核心 DLL（llama-common/mtmd/ggml-base/libomp/ggml-vulkan），win32 啟動前 DLL 齊全檢查不放寬；CI 的 test 與 build-tauri 為獨立 job，Tauri artifact 不被測試失敗擋下。
 
+- 列印小冊子與視窗（#106）：小冊子自動橫向兩頁拼版、對折線與空白頁標示，預覽縮放與實際一致，無關控制停用；列印視窗邊緣/角落可拖曳拉伸並記住大小。
+- 分割＋連續（#107）：分割中按連續不離開分割，主區與分割區各自連續捲動、獨立頁碼，再按連續只關連續保留分割。
+- 連續選字書籤（#108）：連續/分割連續/雙頁可選取文字看高亮，右鍵加入書籤（標題=選取文字、指向該頁位置），空白右鍵也可加入書籤。
+- 圖章預覽（#109）：29 種圖章 5 分類（核准審閱/文件狀態/財務收發/簽署提示/動態），調色盤以實際形狀顏色邊框預覽卡片呈現，點選即用，畫面與存檔一致。
+- Windows CI 圖示修復：icon.png/icon.ico 以 base64 文字入版控，Tauri 建置前自動還原驗證，fresh clone 不缺圖示。
+
 ## 下載與開啟方式
 - Tauri 版（建議）：`PDF-Editor-TW-Windows-v12.9.0-Tauri.zip`。解壓後進入 `PDF-Editor-TW-Tauri` 資料夾，點 `PDF-Editor-TW.exe` 即可開啟（同資料夾的 `WebView2Loader.dll`、`llama.cpp/`、`assets/` 都要留在旁邊）。
 - Electron 版：`PDF-Editor-TW-Windows-v12.9.0.zip`（檔案較大，未附於 Release 時請見專案頁面）。

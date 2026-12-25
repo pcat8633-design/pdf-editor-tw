@@ -1100,3 +1100,41 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 .print-settings .row:has(>label.chk){grid-template-columns:96px minmax(0,1fr) auto}
 .print-settings .row:has(>label.chk)>label.chk{white-space:nowrap}
 .ai-tab{font-size:12.5px;padding:8px 1px;word-break:keep-all}
+
+/* #106 列印視窗自由拉伸＋小冊子預覽跟著視窗大小 */
+#modal.modal-wide{width:min(1100px,96vw);max-width:98vw;max-height:96vh;display:flex;flex-direction:column}
+#modal.modal-wide #modal-body{flex:1 1 auto;min-height:0;max-height:none;overflow-y:auto}
+#modal.modal-resizable{position:relative;min-width:min(720px,98vw);min-height:min(520px,96vh)}
+.modal-resize-handle{position:absolute;z-index:5;touch-action:none}
+.modal-resize-handle.handle-e{top:0;right:-4px;width:10px;height:100%;cursor:ew-resize}
+.modal-resize-handle.handle-s{left:0;bottom:-4px;width:100%;height:10px;cursor:ns-resize}
+.modal-resize-handle.handle-se{right:-4px;bottom:-4px;width:20px;height:20px;cursor:nwse-resize}
+.modal-resize-handle.handle-se::after{content:"";position:absolute;right:5px;bottom:5px;width:10px;height:10px;
+  border-right:2px solid var(--muted,#8a919c);border-bottom:2px solid var(--muted,#8a919c);opacity:.7}
+.print-layout{align-items:stretch}
+.print-preview{flex:1 1 440px;min-width:300px;display:flex;flex-direction:column;align-items:center}
+.pr-sheet{width:auto;max-width:100%}
+.pr-sheet canvas{display:block;max-width:100%}
+.pr-nav{align-self:stretch}
+@media (max-width:900px){.print-preview{min-width:0;width:100%}}
+
+/* #107 分割+連續：兩區各自連續清單 */
+.split-cont{overflow:auto;height:100%;min-height:0;padding:18px 10px;box-sizing:border-box;
+  display:flex;flex-direction:column;align-items:center;gap:18px;background:#5a5f6a}
+#split-scroll .split-cont{flex:1 1 auto;width:100%}
+.split-cont-page{position:relative;flex:none;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.4)}
+.split-cont-page canvas.page{display:block}
+.split-cont-page canvas.ann{position:absolute;left:0;top:0;cursor:crosshair}
+.split-cont-pnum{height:26px;line-height:26px;text-align:center;font-size:12px;color:#e8eaf0;background:#5a5f6a}
+#split-cont-btn.active{background:var(--accent);color:var(--on-accent,#fff)}
+.sel-box-continuous{position:absolute;z-index:3;pointer-events:none}
+
+/* #109 圖章預覽調色盤 */
+.stamp-cat{margin:14px 0 7px;font-size:12px;color:var(--muted)}
+.stamp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
+.stamp-card{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 7px;background:var(--surface);border:1px solid var(--border);border-radius:10px;cursor:pointer;color:var(--text)}
+.stamp-card:hover{border-color:var(--accent);transform:translateY(-1px)}
+.stamp-card.active{background:var(--surface);color:var(--text);border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 35%,transparent)}
+.stamp-card small{font-size:11px;color:var(--muted)}
+.stamp-preview{display:flex;align-items:center;justify-content:center;min-width:76px;min-height:40px;padding:5px 7px;font-weight:800;font-size:14px;line-height:1.25;text-align:center;background:var(--surface,#fff)}
+.stamp-preview-img{max-width:100px;max-height:52px;object-fit:contain}

@@ -266,11 +266,11 @@ function bindScrollPageEdit(holder, idx) {
       const sv = $('#scroll-view');
       drag = { kind: 'pan', startX: e.clientX, startY: e.clientY,
         scrollLeft: sv ? sv.scrollLeft : 0, scrollTop: sv ? sv.scrollTop : 0 };
-      ov.setPointerCapture(e.pointerId);
+      try { ov.setPointerCapture(e.pointerId); } catch (err) { /* 合成事件無 active pointer */ }
       return;
     }
     e.preventDefault(); e.stopPropagation();
-    ov.setPointerCapture(e.pointerId);
+    try { ov.setPointerCapture(e.pointerId); } catch (err) { /* 合成事件無 active pointer */ }
     B.setCurrent(idx);
     $('#page-input').value = idx + 1;
     scrollPool.forEach((h, i) => h.classList.toggle('active', i === idx));

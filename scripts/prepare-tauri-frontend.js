@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
+require('./materialize-icons.js'); /* CI fresh clone 還原 icon.png/icon.ico */
 const out = path.join(root, 'dist-tauri');
 
 function copyFile(src, dest) {
@@ -36,7 +37,7 @@ for (const name of fs.readdirSync(rendererDir)) {
   if (!fs.statSync(src).isFile()) continue;
   if (name === 'index.html' || name === 'app.js') {
     let text = fs.readFileSync(src, 'utf8');
-    text = text.split('../../node_modules/').join('vendor-libs/');
+    text = text.split('../../node_modules/').join('node_modules/');
     text = text.replace(/\.\.\/([a-z0-9\-]+\.js)/g, 'lib/$1');
     /* app.js 在 dist 根目錄，pdfjs 路徑需往上一層 */
     if (name === 'app.js')
@@ -51,7 +52,7 @@ for (const name of fs.readdirSync(rendererDir)) {
 /* src/ 共用核心（renderer 以 <script src="../x.js"> 載入者） */
 const coreFiles = ['content-rewrite.js', 'barcode.js', 'v8-core.js', 'v9-core.js',
   'llm-core.js', 'image-core.js', 'engine.js', 'export-core.js', 'core2.js', 'core3.js',
-  'v6-core.js', 'v7-core.js', 'dxf-core.js', 'print-core.js', 'callout-core.js', 'search-core.js', 'agent-core.js'];
+  'v6-core.js', 'v7-core.js', 'dxf-core.js', 'print-core.js', 'callout-core.js', 'stamp-core.js', 'search-core.js', 'agent-core.js'];
 for (const name of coreFiles)
   copyFile(path.join(root, 'src', name), path.join(out, 'lib', name));
 
@@ -74,11 +75,11 @@ const nmFiles = [
   'tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm.js'
 ];
 for (const rel of nmFiles)
-  copyFile(path.join(root, 'node_modules', rel), path.join(out, 'vendor-libs', rel));
+  copyFile(path.join(root, 'node_modules', rel), path.join(out, 'node_modules', rel));
 copyDir(path.join(root, 'node_modules', 'pdfjs-dist', 'cmaps'),
-  path.join(out, 'vendor-libs', 'pdfjs-dist', 'cmaps'));
+  path.join(out, 'node_modules', 'pdfjs-dist', 'cmaps'));
 copyDir(path.join(root, 'node_modules', 'pdfjs-dist', 'standard_fonts'),
-  path.join(out, 'vendor-libs', 'pdfjs-dist', 'standard_fonts'));
+  path.join(out, 'node_modules', 'pdfjs-dist', 'standard_fonts'));
 
 /* OCR 語言資料（best_int）：bridge 以 langPath 目錄讀取
    <lang>.traineddata.gz，平放於 @tesseract.js-data/ 下 */
@@ -86,7 +87,7 @@ for (const lang of ['chi_tra', 'eng']) {
   copyFile(
     path.join(root, 'node_modules', '@tesseract.js-data', lang,
       '4.0.0_best_int', lang + '.traineddata.gz'),
-    path.join(out, 'vendor-libs', '@tesseract.js-data', lang + '.traineddata.gz'));
+    path.join(out, 'node_modules', '@tesseract.js-data', lang + '.traineddata.gz'));
 }
 
 /* 字型 / ICC（bridge.js 以 fetch('assets/...') 讀取） */

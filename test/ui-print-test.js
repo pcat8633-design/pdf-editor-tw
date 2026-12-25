@@ -68,6 +68,42 @@ app.whenReady().then(async () => {
   await sleep(600);
   const nav2 = await js(`document.getElementById('pr-nav-label').textContent`);
   ok(/紙張 1 \/ 2/.test(nav2), '自定義範圍更新預覽 ' + nav2);
+  // #106 小冊子預覽：自動橫向、提示、無關控制停用、空白頁標示
+  await js(`(()=>{document.querySelector('#pr-range-seg button[data-v="all"]').click();
+    const t=document.getElementById('pr-type');t.value='booklet';
+    t.dispatchEvent(new Event('change'));})()`);
+  await sleep(800);
+  const bk = await js(`(()=>({paper:document.getElementById('pr-paper-label').textContent,
+    scale:document.getElementById('pr-scale-label').textContent,
+    nav:document.getElementById('pr-nav-label').textContent,
+    hint:!document.getElementById('pr-booklet-hint').hidden,
+    zoomDis:document.getElementById('pr-zoom').disabled,
+    nupDis:document.getElementById('pr-nup').disabled,
+    cw:document.getElementById('pr-canvas').width,
+    ch:document.getElementById('pr-canvas').height}))()`);
+  ok(/297 x 210/.test(bk.paper) && /小冊子/.test(bk.paper), '小冊子預覽橫向紙 ' + bk.paper);
+  ok(bk.cw > bk.ch, '小冊子預覽畫布橫向 ' + bk.cw + 'x' + bk.ch);
+  ok(bk.hint && bk.zoomDis && bk.nupDis, '小冊子提示+縮放/多頁停用');
+  ok(/空白頁/.test(bk.nav), '小冊子首張空白頁標示 ' + bk.nav);
+  // #106 列印視窗真實滑鼠拖右下角拉伸 + 記住大小
+  const rect = await js(`(()=>{const r=document.getElementById('modal').getBoundingClientRect();
+    return {x:r.right-3,y:r.bottom-3,w:r.width,h:r.height}})()`);
+  win.webContents.sendInputEvent({ type: 'mouseDown', x: Math.round(rect.x), y: Math.round(rect.y), button: 'left', clickCount: 1 });
+  win.webContents.sendInputEvent({ type: 'mouseMove', x: Math.round(rect.x) - 160, y: Math.round(rect.y) - 90 });
+  await sleep(300);
+  win.webContents.sendInputEvent({ type: 'mouseUp', x: Math.round(rect.x) - 160, y: Math.round(rect.y) - 90, button: 'left' });
+  await sleep(500);
+  const resized = await js(`(()=>{const m=document.getElementById('modal');
+    return {w:m.offsetWidth,h:m.offsetHeight,
+      saved:JSON.parse(localStorage.getItem('printModalSize')||'null'),
+      cw:document.getElementById('pr-canvas').width}})()`);
+  ok(resized.w < rect.w - 80 && resized.h < rect.h - 40,
+    '列印視窗拖曳拉伸 ' + rect.w + 'x' + rect.h + ' -> ' + resized.w + 'x' + resized.h);
+  ok(resized.saved && Math.abs(resized.saved.w - resized.w) <= 2, '列印視窗大小已記住');
+  await js(`(()=>{const t=document.getElementById('pr-type');t.value='fit';
+    t.dispatchEvent(new Event('change'));
+    document.querySelector('#pr-range-seg button[data-v="custom"]').click();})()`);
+  await sleep(500);
   await js(`document.getElementById('modal-ok').click()`);
   await sleep(2500);
   ok(printed && printed.printer === '測試印表機 B' && printed.duplex === 'long',

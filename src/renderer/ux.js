@@ -355,7 +355,7 @@
       if (a) showMenu(e.clientX, e.clientY, annMenuItems(a));
       return;
     }
-    const scrollHolder = e.target.closest && e.target.closest('#scroll-view .scroll-page');
+    const scrollHolder = e.target.closest && e.target.closest('#scroll-view .scroll-page, .split-cont-page');
     if (e.target.id === 'overlay' || e.target.id === 'overlay2' || scrollHolder) {
       e.preventDefault();
       const rect = e.target.getBoundingClientRect();
@@ -363,14 +363,14 @@
       const pageIdx = e.target.id === 'overlay2' ? B.secondPageIndex()
         : scrollHolder ? Number(scrollHolder.dataset.idx || B.current) : B.current;
       const holder = scrollHolder || (e.target.id === 'overlay2' ? $('#page-holder2') : $('#page-holder'));
-      const scaleVal = scrollHolder && window.ScrollView ? window.ScrollView.getScale() : B.scale;
+      const scaleVal = scrollHolder && scrollHolder.closest('#scroll-view') && window.ScrollView ? window.ScrollView.getScale() : B.scale;
       const pv = isAlt && B.viewToPdfAlt
         ? B.viewToPdfAlt(e.clientX - rect.left, e.clientY - rect.top, B.pages[pageIdx], scaleVal)
         : B.viewToPdf(e.clientX - rect.left, e.clientY - rect.top);
     const p = { x: pv[0], y: pv[1] };
       const page = B.pages && B.pages[pageIdx];
       const sel = B.selection;
-      if (!isAlt && sel && sel.page === B.current &&
+      if (sel && sel.page === pageIdx &&
           sel.rects.some(r => p.x >= r.x - 2 && p.x <= r.x + r.w + 2 && p.y >= r.y - 2 && p.y <= r.y + r.h + 2)) {
         showMenu(e.clientX, e.clientY, [
           { label: '複製選取文字', fn: () => B.actions.copySel && B.actions.copySel() },
@@ -379,7 +379,7 @@
           { label: '底線標記', fn: () => B.actions.ulSel && B.actions.ulSel() },
           { label: '刪除線標記', fn: () => B.actions.stSel && B.actions.stSel() },
           { label: '對選取文字加註解', fn: () => B.actions.noteSel && B.actions.noteSel() },
-          { label: '加入書籤', fn: () => B.actions.addBookmarkFromSelection && B.actions.addBookmarkFromSelection() },
+          { label: '加入書籤', fn: () => B.actions.addBookmarkFromSelection && B.actions.addBookmarkFromSelection({ page: pageIdx, y: p.y }) },
           { label: '翻譯選取文字', fn: () => B.actions.v10TranslateSelection && B.actions.v10TranslateSelection() },
           '-',
           { label: '全選本頁文字', fn: () => B.selectAllText && B.selectAllText() }
@@ -400,7 +400,7 @@
       } else {
         showMenu(e.clientX, e.clientY, [
           { label: '貼上註解', fn: () => B.actions.pasteAnn && B.actions.pasteAnn() },
-          { label: '加入書籤', fn: () => B.actions.addBookmarkFromSelection && B.actions.addBookmarkFromSelection() },
+          { label: '加入書籤', fn: () => B.actions.addBookmarkFromSelection && B.actions.addBookmarkFromSelection({ page: pageIdx, y: p.y }) },
           { label: '翻譯本頁', fn: () => B.actions.v10TranslatePage && B.actions.v10TranslatePage() },
           { label: '全選註解', fn: () => B.actions.selectAllAnns && B.actions.selectAllAnns() },
           '-',
@@ -565,7 +565,7 @@
   document.addEventListener('wheel', e => {
     if (!(e.ctrlKey || e.metaKey) || !e.target.closest) return;
     const inScroll = e.target.closest('#scroll-view');
-    const inSplit = e.target.closest('#split-pane');
+    const inSplit = e.target.closest('#split-pane') || e.target.closest('.split-cont');
     if (!inScroll && !inSplit) return;
     e.preventDefault(); e.stopPropagation();
     const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
@@ -577,7 +577,7 @@
   document.addEventListener('wheel', e => {
     if (!e.target.closest || !e.target.closest('#viewer-wrap')) return;
     if (e.target.closest('#scroll-view')) return; // 連續捲動自行處理（capture 攔截見下）
-    if (e.target.closest('#split-pane')) return; // 分割區自行捲動/翻頁
+    if (e.target.closest('#split-pane') || e.target.closest('.split-cont')) return; // 分割/分割連續自行捲動
     const dy = e.deltaMode === 1 ? e.deltaY * 33 : (e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY);
     if (e.ctrlKey || e.metaKey) {
       if (!e.target.closest('#viewer')) return;

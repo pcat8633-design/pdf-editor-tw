@@ -685,12 +685,54 @@ function buildStampsPane() {
   const box = $('#stamps-pane-body');
   if (!box) return;
   const sel = $('#opt-stamp');
-  const presets = sel ? [...sel.options].map(o => ({ value: o.value, label: o.textContent })) : [];
-  box.innerHTML = '<h4>圖章調色盤（點選後在頁面蓋章）</h4>' +
-    presets.map(p => '<div class="pane-row" data-stamp="' + esc(p.value) + '">🔖 ' + esc(p.label) + '</div>').join('') +
-    '<div class="row"><button id="v6-stamp-custom">＋ 自訂圖章</button></div>';
+  const catalog = window.StampCore ? window.StampCore.STAMPS : [];
+  const cats = window.StampCore ? window.StampCore.CATEGORIES : [];
+  const preview = (st) => {
+    const radius = st.shape === 'oval' || st.shape === 'circle' ? '50%'
+      : st.shape === 'rounded' ? '12px' : '3px';
+    const border = st.border === 'dashed' ? '2.5px dashed ' + st.color
+      : '2.5px solid ' + st.color;
+    const inner = st.border === 'double'
+      ? 'box-shadow:inset 0 0 0 3px var(--surface,#fff),inset 0 0 0 4.5px ' + st.color + ';' : '';
+    const today = new Date().toISOString().slice(0, 10);
+    const author = (B.store.prefs && B.store.prefs.author) || '姓名';
+    const text = String(st.text).replace('{日期}', today).replace('{姓名}', author)
+      .replace('{時間}', '09:30').split('\n').join('<br>');
+    return '<span class="stamp-preview" style="border:' + border + ';border-radius:' + radius +
+      ';color:' + st.color + ';' + inner + '">' + text + '</span>';
+  };
+  let html = '<h4>圖章調色盤（點預覽，立即在頁面蓋章）</h4>' +
+    '<p class="hint">共 ' + catalog.length + ' 種內建樣式，依用途分類；顏色、形狀與邊框就是蓋下去的樣子。</p>';
+  cats.forEach(cat => {
+    html += '<h5 class="stamp-cat">' + esc(cat) + '</h5><div class="stamp-grid">';
+    catalog.filter(st => st.category === cat).forEach(st => {
+      html += '<button type="button" class="stamp-card' +
+        (sel && sel.value === st.id ? ' active' : '') + '" data-stamp="' + esc(st.id) +
+        '" title="' + esc(st.label) + '">' + preview(st) +
+        '<small>' + esc(st.label) + '</small></button>';
+    });
+    html += '</div>';
+  });
+  const customs = B.store.stamps || [];
+  if (customs.length) {
+    html += '<h5 class="stamp-cat">自訂圖章</h5><div class="stamp-grid">';
+    customs.forEach((cs, i) => {
+      const label = cs.text || '圖片圖章';
+      const inner = cs.dataUrl
+        ? '<img class="stamp-preview-img" src="' + cs.dataUrl + '" alt="">'
+        : '<span class="stamp-preview" style="border:2.5px solid #c62828;border-radius:3px;color:#c62828">' +
+          esc(label.slice(0, 12)) + '</span>';
+      html += '<button type="button" class="stamp-card' +
+        (sel && sel.value === 'custom:' + i ? ' active' : '') +
+        '" data-stamp="custom:' + i + '">' + inner + '<small>' + esc(label.slice(0, 16)) + '</small></button>';
+    });
+    html += '</div>';
+  }
+  html += '<div class="row"><button id="v6-stamp-custom">＋ 自訂圖章</button></div>';
+  box.innerHTML = html;
   box.querySelectorAll('[data-stamp]').forEach(el => el.addEventListener('click', () => {
     if (sel) sel.value = el.dataset.stamp;
+    box.querySelectorAll('.stamp-card').forEach(c => c.classList.toggle('active', c === el));
     B.setTool('stamp');
     B.status('已選圖章，點頁面蓋章');
   }));

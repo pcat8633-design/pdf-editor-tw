@@ -57,7 +57,9 @@
   /* 縮放類型：none=實際大小、fit=符合邊界、shrink=拉遠(只縮小不放大)、
      custom=自定義%、tile=分塊(實際大小切多張)、nup=每張多頁、booklet=小冊子 */
   function scaleFor(opts, pageW, pageH, sheetW, sheetH) {
-    var margin = opts.ignoreMargins ? 0 : 36; // 印表機邊界約 12.7mm
+    // 拼版格子只扣外側邊界的一半，避免每格重複扣整圈邊距把小冊子縮太小
+    var margin = opts.ignoreMargins ? 0
+      : (opts.scaleType === 'nup' || opts.scaleType === 'booklet' ? 18 : 36);
     var availW = sheetW - margin, availH = sheetH - margin;
     var fit = Math.min(availW / pageW, availH / pageH);
     switch (opts.scaleType) {
@@ -84,14 +86,25 @@
   function printPlan(opts, pageSizes) {
     var po = pageOrder(opts);
     var first = pageSizes[po.indices[0]] || { w: 595, h: 842 };
-    var sheet = paperDims(opts.paper, opts.orient, first.w, first.h, opts.autoRotate);
+    // 小冊子：兩頁左右拼在同一面，紙張方向必須與頁面相反
+    // （直向頁→橫向紙、橫向頁→直向紙），否則預覽/實印都被壓成窄欄。
+    // 使用者明確選直向/橫向仍尊重；自動時才依小冊子規則決定。
+    var orient = opts.orient;
+    if (opts.scaleType === 'booklet' && (!orient || orient === 'auto'))
+      orient = first.w > first.h ? 'portrait' : 'landscape';
+    var sheet = paperDims(opts.paper, orient, first.w, first.h,
+      opts.scaleType === 'booklet' ? false : opts.autoRotate);
     var per = 1, cols = 1, rows = 1;
     if (opts.scaleType === 'nup') { cols = opts.nupCols || 2; rows = opts.nupRows || 2; per = cols * rows; }
     if (opts.scaleType === 'booklet') { cols = 2; rows = 1; per = 2; }
     var order = po.order.slice();
     if (opts.scaleType === 'booklet') {
-      var bo = bookletOrder(order.length);
-      order = bo.map(function (i) { return i < 0 ? -1 : order[i]; });
+      // 每份各自拼小冊子，不能把多份頁面混在一起重新排序
+      var copies = Math.max(1, Math.min(99, opts.copies || 1));
+      var bo = bookletOrder(po.indices.length);
+      order = [];
+      for (var c = 0; c < copies; c++)
+        bo.forEach(function (i) { order.push(i < 0 ? -1 : po.indices[i]); });
     }
     var sheets = [];
     if (opts.scaleType === 'tile') {
@@ -109,7 +122,7 @@
       opts.scaleType === 'nup' || opts.scaleType === 'booklet' ? sheet.w / cols : sheet.w,
       opts.scaleType === 'nup' || opts.scaleType === 'booklet' ? sheet.h / rows : sheet.h);
     return {
-      indices: po.indices, order: po.order, sheets: sheets,
+      indices: po.indices, order: order, sheets: sheets,
       sheet: sheet, cols: cols, rows: rows, perSheet: per,
       scale: scale, scalePercent: Math.round(scale * 100)
     };
