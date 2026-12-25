@@ -1076,7 +1076,7 @@
       b.text = b.lines.map(function (l) { return l.text; }).join('\n');
       var sizes = b.lines.map(function (l) { return l.size; }).sort(function (a, c) { return a - c; });
       b.fontSize = Math.round(sizes[Math.floor(sizes.length / 2)] * 10) / 10;
-      b.bold = b.lines.every(function (l) { return l.bold; });
+      b.bold = b.lines.filter(function (l) { return l.bold; }).length * 2 >= b.lines.length;
       b.italic = b.lines.every(function (l) { return l.italic; });
       b.lineHeight = b.lines.length > 1
         ? Math.round(((b.lines[0].y - b.lines[b.lines.length - 1].y) / (b.lines.length - 1)) / b.fontSize * 100) / 100

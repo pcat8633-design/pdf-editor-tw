@@ -1626,12 +1626,22 @@ function wrapCanvas(ctx, text, maxW) {
   const out = [];
   String(text || '').split('\n').forEach(para => {
     if (!para) { out.push(''); return; }
+    // 英文單字不斷字：Latin 詞整體換行，CJK 逐字可斷
+    const tokens = para.match(/[A-Za-z0-9][A-Za-z0-9._%+\/-]*|\s+|./g) || [];
     let line = '';
-    for (const ch of para) {
-      if (ctx.measureText(line + ch).width > maxW && line) { out.push(line); line = ch; }
-      else line += ch;
+    const push = () => { out.push(line.replace(/\s+$/, '')); line = ''; };
+    for (const tok of tokens) {
+      if (/^\s+$/.test(tok)) { if (line && ctx.measureText(line + ' ').width <= maxW) line += ' '; continue; }
+      if (ctx.measureText(line + tok).width <= maxW || !line) {
+        if (!line && ctx.measureText(tok).width > maxW) {
+          for (const ch of tok) {
+            if (ctx.measureText(line + ch).width > maxW && line) push();
+            line += ch;
+          }
+        } else line += tok;
+      } else { push(); line = tok; }
     }
-    out.push(line);
+    if (line || !out.length) out.push(line.replace(/\s+$/, ''));
   });
   return out;
 }

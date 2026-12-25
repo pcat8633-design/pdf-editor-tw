@@ -30,13 +30,23 @@
     var lines = [];
     String(text || '').split('\n').forEach(function (para) {
       if (!para) { lines.push(''); return; }
+      var tokens = para.match(/[A-Za-z0-9][A-Za-z0-9._%+\/-]*|\s+|./g) || [];
       var line = '';
-      for (var i = 0; i < para.length; i++) {
-        var ch = para[i];
-        if (font.widthOfTextAtSize(line + ch, size) > maxWidth && line) { lines.push(line); line = ch; }
-        else line += ch;
-      }
-      lines.push(line);
+      var push = function () { lines.push(line.replace(/\s+$/, '')); line = ''; };
+      tokens.forEach(function (tok) {
+        if (/^\s+$/.test(tok)) {
+          if (line && font.widthOfTextAtSize(line + ' ', size) <= maxWidth) line += ' ';
+          return;
+        }
+        if (font.widthOfTextAtSize(line + tok, size) <= maxWidth) line += tok;
+        else if (!line) {
+          for (var i = 0; i < tok.length; i++) {
+            if (font.widthOfTextAtSize(line + tok[i], size) > maxWidth && line) push();
+            line += tok[i];
+          }
+        } else { push(); line = tok; }
+      });
+      if (line || !lines.length) lines.push(line.replace(/\s+$/, ''));
     });
     return lines;
   }

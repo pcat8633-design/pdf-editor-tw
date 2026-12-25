@@ -150,6 +150,10 @@ app.whenReady().then(async () => {
     check('eraseRect 緊貼不外擴蓋框線', !!warnAnn &&
       warnAnn.erase.w <= warnAnn.w + 2.1 && warnAnn.erase.h <= warnAnn.h + 2.1,
       JSON.stringify(warnAnn));
+    const headAnn = await ev(`(()=>{const a=window.AppBridge.pages[0].anns.find(a=>a.type==='textblock'&&a.text==='安全須知');
+      return a?{w:a.w,bold:!!a.bold,lh:a.lineHeight}:null})()`);
+    check('標題欄寬擴展+粗體+行距', !!headAnn && headAnn.w>=300 && headAnn.bold && headAnn.lh>=1.28,
+      JSON.stringify(headAnn));
     check('未勾選段未取代', await ev(
       `!window.AppBridge.pages[1].anns.some(a=>a.type==='textblock')`));
     // 存檔真移除：輸出 PDF 不含舊英文明文、且可重開

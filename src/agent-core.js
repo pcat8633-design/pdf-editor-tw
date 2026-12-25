@@ -314,7 +314,15 @@
     while (size > 6) {
       // 逐顯式行估算＋換行損耗，避免清單/段落譯文擠出原框蓋到下文
       var lines = String(translated || '').split('\n').reduce(function (n, para) {
-        return n + Math.max(1, Math.ceil(estimateWidth(para, size) * 1.05 / w));
+        // 英文詞不斷字估行數（與畫面/匯出換行一致）
+        var tokens = para.match(/[A-Za-z0-9][A-Za-z0-9._%+\/-]*|\s+|./g) || [];
+        var count = 1, cur = 0;
+        tokens.forEach(function (tok) {
+          var tw = estimateWidth(tok, size) * 1.05;
+          if (cur > 0 && cur + tw > w) { count++; cur = /^\s+$/.test(tok) ? 0 : tw; }
+          else cur += tw;
+        });
+        return n + count;
       }, 0);
       if (size + (lines - 1) * size * lh <= h + size * 0.2) break; // 首行佔字級、其後每行佔行距
       size = Math.round((size - 0.5) * 10) / 10;

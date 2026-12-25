@@ -428,6 +428,18 @@ async function collectSegments(scope) {
       units.forEach((u, ui) => {
         const text = String(u.text || '').trim();
         if (!Core.isTranslatable(text)) return;
+        /* 標題欄寬：原文短標題寬度不足放譯文（擠壓斷字），向右擴到
+           同高其他區塊/頁邊前；一般段落維持原欄寬不侵入圖片欄 */
+        const pageW = pg.w || 612;
+        let rightLimit = pageW - 36;
+        blocks.forEach(o => {
+          if (o === b) return;
+          const overlapY = Math.min(o.y + o.h, u.y + u.h) - Math.max(o.y, u.y);
+          if (overlapY > 2 && o.x > u.x + u.w) rightLimit = Math.min(rightLimit, o.x - 12);
+        });
+        const isHeading = (u.fontSize || 12) >= 13 || u.h <= (u.fontSize || 12) * 1.6;
+        if (isHeading && u.w < 300)
+          u.w = Math.max(u.w, Math.min(rightLimit - u.x, Math.max(300, u.w * 2.4)));
         segs.push({ id: 'p' + (pi + 1) + 'b' + bi + (parts ? 's' + ui : ''), page: pi,
           x: u.x, y: u.y, w: u.w, h: u.h, lines: u.lines || null,
           fontSize: u.fontSize || 12, lineHeight: u.lineHeight || 1.3,
@@ -672,9 +684,9 @@ async function runTranslateReplace() {
       B.addAnnNoHistory({ type: 'textblock',
         x: p.x, y: p.y, w: p.w, h: p.h, text: p.translated,
         size: Core.fitFontSize(p.fontSize, p.translated, p.w, p.h, p.lineHeight),
-        color: '#000000', align: 'left', lineHeight: p.lineHeight || 1.3,
-        lineSpacing: p.lineHeight || 1.3,
-        bold: !!p.bold, italic: !!p.italic,
+        color: '#000000', align: 'left', lineHeight: Math.min(1.5, Math.max(1.28, p.lineHeight || 1.35)),
+        lineSpacing: Math.min(1.5, Math.max(1.28, p.lineHeight || 1.35)),
+        bold: !!p.bold || (p.fontSize || 0) >= 15, italic: !!p.italic,
         fontFamily: 'sans', cover: true,
         bg: sampleBg(p), preserveBackground: true,
         /* 白底貼合文字：逐行緊貼遮蓋，不用整塊框（遮分隔線/表格線/框線） */
