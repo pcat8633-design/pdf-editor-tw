@@ -35,14 +35,13 @@ const rendererDir = path.join(root, 'src', 'renderer');
 for (const name of fs.readdirSync(rendererDir)) {
   const src = path.join(rendererDir, name);
   if (!fs.statSync(src).isFile()) continue;
-  if (name === 'index.html' || name === 'app.js') {
+  if (name.endsWith('.html') || name.endsWith('.js')) {
     let text = fs.readFileSync(src, 'utf8');
-    text = text.split('../../node_modules/').join('vendor-libs/');
+    /* v12.9.1 緊急修復：module import 必須是 ./vendor-libs/，
+       裸路徑 vendor-libs/ 會讓 app.js 整支載入失敗、首頁卡片全無反應 */
+    text = text.split('../../node_modules/').join(name.endsWith('.html') ? 'vendor-libs/' : './vendor-libs/');
+    text = text.split("'node_modules/").join("'vendor-libs/");
     text = text.replace(/\.\.\/([a-z0-9\-]+\.js)/g, 'lib/$1');
-    /* app.js 在 dist 根目錄，pdfjs 路徑需往上一層 */
-    if (name === 'app.js')
-      text = text.split("'node_modules/").join("'./vendor-libs/")
-                 .split('new URL(\'vendor-libs/').join('new URL(\'./vendor-libs/');
     fs.writeFileSync(path.join(out, name), text);
   } else {
     fs.copyFileSync(src, path.join(out, name));
@@ -103,4 +102,11 @@ for (const m of html.matchAll(/<script[^>]+src="([^"]+)"/g)) {
   if (!fs.existsSync(path.join(out, m[1]))) missing.push(m[1]);
 }
 if (missing.length) throw new Error('dist-tauri 缺少 script：' + missing.join(', '));
+/* 打包驗證：dist 不得殘留 node_modules 路徑或裸 vendor-libs import */
+for (const name of fs.readdirSync(out)) {
+  if (!/\.(js|html)$/.test(name) || name === 'acad-ts.min.js') continue;
+  const t = fs.readFileSync(path.join(out, name), 'utf8');
+  if (t.includes('node_modules/')) throw new Error('dist-tauri/' + name + ' 殘留 node_modules 路徑');
+  if (/from\s+'vendor-libs\//.test(t)) throw new Error('dist-tauri/' + name + ' 裸 vendor-libs import（module 載入會失敗）');
+}
 console.log('Tauri 前端已組裝到 dist-tauri/（script 引用全部存在）');
