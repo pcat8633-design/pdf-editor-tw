@@ -146,7 +146,7 @@ pub fn friendly_error(cfg: &LlmConfig, status: Option<u16>, raw: &str) -> String
     let lower = raw.to_lowercase();
     let conn_fail = lower.contains("connection refused")
         || lower.contains("failed to connect")
-        || lower.contains("dns")
+        || lower.contains("actively refused") || lower.contains("no connection could be made") || lower.contains("os error 10061") || lower.contains("dns")
         || lower.contains("timed out")
         || lower.contains("timeout");
     if cfg.engine == "ollama" {
