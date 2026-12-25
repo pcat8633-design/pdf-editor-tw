@@ -302,6 +302,20 @@ app.whenReady().then(async () => {
   ok(verdict.summary.includes('記憶體') && verdict.summary.includes('顯存') &&
     verdict.summary.includes('CPU') && verdict.summary.includes('磁碟'),
     '規格摘要含 RAM/GPU/CPU/磁碟：' + verdict.summary);
+  const sync1 = await js(`(()=>{window.dispatchEvent(new CustomEvent(
+      'model-inference-changed',{detail:{running:true,kind:'llama',model:'model-b.gguf',port:8080}}));
+    return {current:document.querySelector('#ai-current-model').textContent,
+      badge:document.querySelector('#ai-current-badge').textContent,
+      status:document.querySelector('#ai-llama-status').textContent}})()`);
+  ok(sync1.current === 'model-b.gguf' && sync1.badge === '使用中' &&
+    sync1.status.includes('model-b.gguf'),
+    '單一來源：模型管理啟動同步 AI 面板 ' + JSON.stringify(sync1));
+  const sync2 = await js(`(()=>{window.dispatchEvent(new CustomEvent(
+      'model-inference-changed',{detail:{running:false}}));
+    return {current:document.querySelector('#ai-current-model').textContent,
+      badge:document.querySelector('#ai-current-badge').textContent}})()`);
+  ok(sync2.current.includes('尚未啟動') && sync2.badge === '未啟動',
+    '單一來源：停止同步 AI 面板 ' + JSON.stringify(sync2));
   ok(errors.length === 0, 'console error 0' + (errors[0] ? ' ' + errors[0] : ''));
   console.log(`\nui-model-status-test: ${pass} pass, ${fail} fail`);
   app.exit(fail ? 1 : 0);

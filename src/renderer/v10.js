@@ -276,23 +276,36 @@ async function refreshLlamaBox() {
     if (idx >= 0) sel.value = String(idx);
     const s = await window.api.modelStatus({ serverPath: (B.store.prefs || {}).llamaServerPath || '' });
     const inf = s.inference || {};
-    if (inf.running && inf.kind === 'llama') setAiCurrentModel(inf.model, 'running');
-    else setAiCurrentModel('', 'idle');
-    const rel = $('#ai-llama-relation');
-    if (rel) rel.textContent = inf.running && inf.kind === 'llama'
-      ? '目前模型使用中，總結/翻譯/對話都用它。要換模型，先在選單選已下載模型再按「啟動 llama.cpp」。'
-      : llamaModels.length
-        ? '下方選單是「已下載、準備啟動」的模型（目前選：' +
-          (llamaModels[Number(sel.value)] ? llamaModels[Number(sel.value)].name : '—') +
-          '）；按「啟動 llama.cpp」成功後，才會成為目前模型（使用中）。'
-        : '尚無已下載模型：到模型管理下載後，這裡就能選模型啟動。';
-    if (st) st.textContent = inf.running && inf.kind === 'llama'
-      ? 'llama.cpp 就緒：' + inf.model + '（http://localhost:' + inf.port + '/v1），總結/翻譯/對話可直接使用。'
-      : llamaModels.length
-        ? 'llama.cpp 尚未啟動：選好模型按「啟動 llama.cpp」，等就緒後即可總結/翻譯/對話。'
-        : '尚無已下載 GGUF 模型：到 AI 設定「AI / LLM」分類的模型管理搜尋/下載模型後回來啟動。';
+    applyInferenceStatus(inf);
   } catch (e) { if (st) st.textContent = 'llama.cpp 狀態讀取失敗：' + errText(e); }
 }
+/* 模型啟動狀態單一來源（wang 截圖兩處不一致）：後端 inference 是唯一真相，
+   模型管理或 AI 面板任一處啟動/停止都廣播事件，兩處即時同步同一狀態。 */
+function applyInferenceStatus(inf) {
+  inf = inf || {};
+  const sel = $('#ai-llama-model'), st = $('#ai-llama-status'), rel = $('#ai-llama-relation');
+  if (inf.running && inf.kind === 'llama') {
+    setAiCurrentModel(inf.model, 'running');
+    const idx = llamaModels.findIndex(m => m.name === inf.model);
+    if (sel && idx >= 0) sel.value = String(idx);
+    if (rel) rel.textContent = '目前模型使用中，總結/翻譯/對話都用它。要換模型，先在選單選已下載模型再按「啟動 llama.cpp」。';
+    if (st) st.textContent = 'llama.cpp 就緒：' + inf.model + '（http://localhost:' + (inf.port || 8080) + '/v1），總結/翻譯/對話可直接使用。';
+  } else {
+    setAiCurrentModel('', 'idle');
+    if (rel) rel.textContent = llamaModels.length
+      ? '下方選單是「已下載、準備啟動」的模型（目前選：' +
+        (llamaModels[Number(sel && sel.value)] ? llamaModels[Number(sel.value)].name : '—') +
+        '）；按「啟動 llama.cpp」成功後，才會成為目前模型（使用中）。'
+      : '尚無已下載模型：到模型管理下載後，這裡就能選模型啟動。';
+    if (st) st.textContent = llamaModels.length
+      ? 'llama.cpp 尚未啟動：選好模型按「啟動 llama.cpp」，等就緒後即可總結/翻譯/對話。'
+      : '尚無已下載 GGUF 模型：到 AI 設定「AI / LLM」分類的模型管理搜尋/下載模型後回來啟動。';
+  }
+}
+window.addEventListener('model-inference-changed', (e) => {
+  applyInferenceStatus(e.detail || {});
+  refreshPrivacyNote();
+});
 $('#ai-llama-model').addEventListener('change', () => {
   const m = llamaModels[Number($('#ai-llama-model').value)];
   const rel = $('#ai-llama-relation');
@@ -341,6 +354,8 @@ $('#ai-llama-start').addEventListener('click', async () => {
     Object.assign(B.store.prefs, r.llmPrefs || { llmEngine: 'llama',
       llmLlamaUrl: 'http://localhost:' + (r.port || 8080) + '/v1', llmLlamaModel: m.name });
     await savePrefs(); refreshPrivacyNote(); await refreshLlamaBox();
+    window.dispatchEvent(new CustomEvent('model-inference-changed',
+      { detail: { running: true, kind: 'llama', model: m.name, port: r.port || 8080 } }));
     showAiVcHelp(false);
     B.status('內建 llama.cpp 已就緒：' + m.name);
   } catch (e) {
@@ -355,6 +370,7 @@ $('#ai-llama-stop').addEventListener('click', async () => {
   try { await window.api.modelStop(); } catch (e) { /* ignore */ }
   showAiVcHelp(false);
   await refreshLlamaBox();
+  window.dispatchEvent(new CustomEvent('model-inference-changed', { detail: { running: false } }));
   B.status('llama.cpp 已停止');
 });
 $('#ai-lang').addEventListener('change', async (e) => {

@@ -619,6 +619,7 @@ async function refreshStatus() {
       ? '重新下載 llama-server（llama.cpp ' + (rt.version || '') + '）'
       : '一鍵下載 llama-server（約 30 MB，CPU+GPU）';
     $('#mm-stop', panel).disabled = !inf.running;
+    window.dispatchEvent(new CustomEvent('model-inference-changed', { detail: inf }));
     const paneStatus = $('#mm-pane-status');
     if (paneStatus) paneStatus.textContent = inf.running
       ? '本機推論執行中：' + (inf.kind === 'llama' ? 'llama-server' : 'Ollama') +
@@ -1327,6 +1328,14 @@ async function stopInference() {
   await refreshStatus();
 }
 
+let lastInferenceSig = '';
+window.addEventListener('model-inference-changed', (e) => {
+  const inf = e.detail || {};
+  const sig = [inf.running, inf.kind, inf.model, inf.port].join('|');
+  if (sig === lastInferenceSig) return;
+  lastInferenceSig = sig;
+  if (panel && !panel.hidden) refreshStatus();
+});
 window.ModelManagerUI = { openPanel, refreshAll,
   _test: { isVisionModel, pairedMmproj, mmprojState, errText, needsVcHelp, modelVerdict, specsSummary,
     VC_REDIST_URL, showVcHelp, showErrorDetail } };
