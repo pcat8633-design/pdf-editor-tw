@@ -20,6 +20,7 @@ let calloutStyleName = '紅色'; // #60 標註樣式庫目前選取
 let calloutArrowStyle = 'solid'; // #94 標註箭頭樣式預設（樣式庫/屬性同步）
 let calloutArrowSize = 1;
 let calloutLeaderStyle = 'solid';
+let calloutLeaderShape = 'elbow';
 let fontBytes = null, pendingPlace = null, curViewport = null, curDims = null, renderToken = 0, uid = 1;
 let store = { stamps: [], recent: [], prefs: { author: '', dark: false }, dict: [] };
 let viewMode = 'single'; // single | two | scroll | split（#82 單一狀態來源，連續不再記成 single）
@@ -34,6 +35,8 @@ let selection = null;    // {text, rects:[{x,y,w,h}], page}
 let compareResults = [], compareName = '';
 let styleClipboard = null, measureScale = null; // {unitPerPt, unit}
 let selectedBookmark = -1;
+let selectedBookmarks = new Set();
+let bookmarkAnchor = -1;
 let lastHighlight = null; // {rects, cls, page} 縮放後重繪高亮用
 let lastRenderedKey = null;
 let zoomPreview = null;   // Ctrl+滾輪預覽狀態（錨點/目標倍率）
@@ -58,7 +61,7 @@ function opts() {
     fillOpacity: Math.max(0, Math.min(100,
       parseInt(($('#opt-fill-opacity-num') || {}).value, 10) || 0)) / 100,
     arrowStyle: $('#opt-arrow-style') ? $('#opt-arrow-style').value : 'solid',
-    arrowSize: calloutArrowSize, leaderStyle: calloutLeaderStyle
+    arrowSize: calloutArrowSize, leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape
   };
 }
 function esc(s) { return Core2.esc(s); }
@@ -173,7 +176,7 @@ async function switchDoc(i) {
   sources = d.sources; pages = d.pages; current = d.current; formValues = d.formValues;
   metadata = d.metadata; extras = d.extras; undoStack = d.undoStack; redoStack = d.redoStack;
   scale = d.scale || 1.2;
-  selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1;
+  selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1; selectedBookmarks.clear(); bookmarkAnchor = -1;
   if (typeof disarmDrawingTool === 'function') disarmDrawingTool();
   $('#docname').textContent = d.name + '（' + pages.length + ' 頁）';
   $('#welcome').hidden = true; $('#viewer').hidden = false;
@@ -212,7 +215,7 @@ async function closeDoc(i) {
   if (!docs.length) {
     activeDoc = -1; sources = []; pages = []; current = 0;
     undoStack = []; redoStack = []; extras = freshExtras(); formValues = {}; metadata = {};
-    selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1;
+    selectedId = null; multiSel.clear(); selection = null; selectedBookmark = -1; selectedBookmarks.clear(); bookmarkAnchor = -1;
     docDirty = false; draftAnn = null; drag = null;
     renderDocTabs(); buildThumbs(); buildFormPanel(); buildAnnotList();
     renderOutline(); updateProps();
@@ -745,7 +748,7 @@ async function altCreateAnn(pageIdx, kind, data) {
       text: '標註文字', color: cst.color, fill: cst.fill, cloud: cst.cloud,
       dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor, styleName: cst.name, lineWidth: o.lineWidth, size: 12,
       arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
-      leaderStyle: calloutLeaderStyle }, pageIdx);
+      leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape }, pageIdx);
     inlineEditAnn(pageIdx, created, data.ctx || {});
     return created;
   }
@@ -910,7 +913,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
           color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
           styleName: cst.name, lineWidth: o.lineWidth, size: 12,
           arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
-          leaderStyle: calloutLeaderStyle };
+          leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
       }
       else if (drag.tool.startsWith('field'))
         altDraft = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };
@@ -1479,7 +1482,7 @@ function drawAnn(ctx, a) {
       const col = a.color || (st && st.color) || '#d32f2f';
       ctx.strokeStyle = col; ctx.fillStyle = col;
       if (a.points && a.points[0] && window.CalloutCore) {
-        const lp = window.CalloutCore.leaderPoints(a.points[0], a);
+        const lp = window.CalloutCore.leaderPoints(a.points[0], a, a.leaderShape);
         const leaderStyle = window.CalloutCore.normalizeLeaderStyle(a.leaderStyle);
         ctx.save();
         ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * scale);
@@ -1487,8 +1490,8 @@ function drawAnn(ctx, a) {
         else if (leaderStyle === 'dotted') ctx.setLineDash([1.5 * scale, 4 * scale]);
         if (window.CalloutCore.normalizeArrowStyle(a.arrowStyle, 'solid') === 'curved') {
           const vt = pdfToView(lp[0][0], lp[0][1]);
-          const vb = pdfToView(lp[3][0], lp[3][1]);
-          const vc = pdfToView(lp[1][0], lp[3][1]);
+          const vb = pdfToView(lp[lp.length-1][0], lp[lp.length-1][1]);
+          const vc = pdfToView(lp[1][0], lp[lp.length-1][1]);
           ctx.beginPath(); ctx.moveTo(vt[0], vt[1]);
           ctx.quadraticCurveTo(vc[0], vc[1], vb[0], vb[1]); ctx.stroke();
         } else for (let i = 1; i < lp.length; i++) lineSeg(lp[i - 1], lp[i]);
@@ -1502,8 +1505,8 @@ function drawAnn(ctx, a) {
         arrowHead(v0, ang,
           ['curved', 'double'].includes(astyle) ? 'solid' : astyle);
         if (astyle === 'double') {
-          const v2 = pdfToView(lp[2][0], lp[2][1]);
-          const v3 = pdfToView(lp[3][0], lp[3][1]);
+          const v2 = pdfToView(lp[lp.length-2][0], lp[lp.length-2][1]);
+          const v3 = pdfToView(lp[lp.length-1][0], lp[lp.length-1][1]);
           arrowHead(v3, Math.atan2(v3[1] - v2[1], v3[0] - v2[0]), 'solid');
         }
       } else if (a.points && a.points[0]) lineSeg(a.points[0], [a.x, a.y + a.h / 2]);
@@ -1790,6 +1793,7 @@ function applyBookmarkChange(result, msg) {
   pushHistory();
   extras.bookmarks = result.bookmarks;
   if (result.index != null) selectedBookmark = result.index;
+  if (result.indices) { selectedBookmarks = new Set(result.indices); selectedBookmark = result.indices[0] ?? -1; bookmarkAnchor = selectedBookmark; }
   markDirty(); renderOutline(); status(msg);
 }
 function renderOutline() {
@@ -1807,16 +1811,20 @@ function renderOutline() {
     '<button type="button" data-bm="indent" title="縮排為子書籤（Tab）">⇥ 降層</button>' +
     '<button type="button" data-bm="expand" title="全部展開">展開</button>' +
     '<button type="button" data-bm="collapse" title="全部收合">收合</button>' +
-    '<span class="hint">拖曳改順序/層級</span>';
+    '<button type="button" data-bm="delete" title="刪除已選書籤（Delete）">刪除</button>' +
+    '<span class="hint bm-count"></span><span class="hint">Ctrl/Shift 複選，拖曳改順序/層級</span>';
   bar.addEventListener('click', e => {
     const act = e.target.dataset && e.target.dataset.bm; if (!act) return;
     if (act === 'expand' || act === 'collapse') {
       bms.forEach(b => { b.collapsed = act === 'collapse'; }); renderOutline(); return;
     }
-    if (selectedBookmark < 0) { status('請先點選一個書籤'); return; }
-    applyBookmarkChange(act === 'indent' ? V6Core.bmIndent(bms, selectedBookmark)
-      : V6Core.bmOutdent(bms, selectedBookmark), act === 'indent' ? '書籤已降為子層' : '書籤已升層');
+    const picked = selectedBookmarks.size ? [...selectedBookmarks] : (selectedBookmark >= 0 ? [selectedBookmark] : []);
+    if (!picked.length) { status('請先點選書籤（Ctrl/Shift 可複選）'); return; }
+    if (act === 'delete') { applyBookmarkChange(V6Core.bmDeleteMany(bms, picked), '已刪除 ' + picked.length + ' 個書籤'); return; }
+    applyBookmarkChange(act === 'indent' ? V6Core.bmIndentMany(bms, picked)
+      : V6Core.bmOutdentMany(bms, picked), picked.length + ' 個書籤已' + (act === 'indent' ? '降層' : '升層'));
   });
+  bar.querySelector('.bm-count').textContent = selectedBookmarks.size ? '已選 ' + selectedBookmarks.size + ' 個' : '';
   box.appendChild(bar);
   let hideDepth = null;
   bms.forEach((bm, i) => {
@@ -1825,7 +1833,8 @@ function renderOutline() {
     hideDepth = bm.collapsed ? depth : null;
     const hasKids = i + 1 < bms.length && (bms[i + 1].depth || 0) > depth;
     const div = document.createElement('div');
-    div.className = 'outline-item' + (i === selectedBookmark ? ' selected' : '');
+    div.className = 'outline-item' + (selectedBookmarks.has(i) || i === selectedBookmark ? ' selected' : '');
+    div.setAttribute('aria-selected', selectedBookmarks.has(i) ? 'true' : 'false');
     div.dataset.bmIndex = i;
     div.tabIndex = 0;
     div.draggable = true;
@@ -1840,10 +1849,26 @@ function renderOutline() {
       bm.collapsed = !bm.collapsed;
       renderOutline();
     });
+    const check = document.createElement('input');
+    check.type = 'checkbox'; check.className = 'bm-check'; check.checked = selectedBookmarks.has(i);
+    check.title = '複選此書籤'; check.setAttribute('aria-label', '複選書籤 ' + bm.title);
+    check.addEventListener('click', e => { e.stopPropagation();
+      selectedBookmarks.has(i) ? selectedBookmarks.delete(i) : selectedBookmarks.add(i);
+      selectedBookmark = i; bookmarkAnchor = i; renderOutline(); });
+    div.appendChild(check);
     div.appendChild(toggle);
     div.appendChild(document.createTextNode(bm.title + '　（第 ' + (bm.page + 1) + ' 頁）' + (bm.actionUrl ? ' 🔗' : '')));
-    div.addEventListener('click', async () => {
-      selectedBookmark = i; renderOutline();
+    div.addEventListener('click', async (e) => {
+      if (e.ctrlKey || e.metaKey) {
+        selectedBookmarks.has(i) ? selectedBookmarks.delete(i) : selectedBookmarks.add(i);
+        selectedBookmark = i; bookmarkAnchor = i; renderOutline(); return;
+      }
+      if (e.shiftKey && bookmarkAnchor >= 0) {
+        const [a,b] = [Math.min(bookmarkAnchor,i), Math.max(bookmarkAnchor,i)];
+        selectedBookmarks = new Set(Array.from({length:b-a+1},(_,k)=>a+k));
+        selectedBookmark = i; renderOutline(); return;
+      }
+      selectedBookmark = i; selectedBookmarks = new Set([i]); bookmarkAnchor = i; renderOutline();
       await goPage(bm.page);
       if (bm.zoom) setScale(bm.zoom);
       if (bm.y != null && viewMode === 'single') {
@@ -1853,18 +1878,25 @@ function renderOutline() {
       }
     });
     div.addEventListener('keydown', e => {
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        const picked = selectedBookmarks.has(i) ? [...selectedBookmarks] : [i];
+        applyBookmarkChange(V6Core.bmDeleteMany(bms, picked), '已刪除 ' + picked.length + ' 個書籤'); return;
+      }
       if (e.key === 'Tab') {
         e.preventDefault(); selectedBookmark = i;
-        applyBookmarkChange(e.shiftKey ? V6Core.bmOutdent(bms, i) : V6Core.bmIndent(bms, i),
-          e.shiftKey ? '書籤已升層' : '書籤已降為子層');
+        const picked = selectedBookmarks.has(i) ? [...selectedBookmarks] : [i];
+        applyBookmarkChange(e.shiftKey ? V6Core.bmOutdentMany(bms, picked) : V6Core.bmIndentMany(bms, picked),
+          picked.length + ' 個書籤已' + (e.shiftKey ? '升層' : '降層'));
         const el = box.querySelector('[data-bm-index="' + selectedBookmark + '"]');
         if (el) el.focus();
       }
     });
     // #66 拖曳改順序與層級（子樹一起搬）
     div.addEventListener('dragstart', e => {
-      selectedBookmark = i;
-      e.dataTransfer.setData('text/plain', String(i));
+      if (!selectedBookmarks.has(i)) { selectedBookmarks = new Set([i]); }
+      selectedBookmark = i; bookmarkAnchor = i;
+      e.dataTransfer.setData('text/plain', JSON.stringify([...selectedBookmarks]));
       e.dataTransfer.effectAllowed = 'move';
     });
     div.addEventListener('dragover', e => {
@@ -1878,13 +1910,14 @@ function renderOutline() {
       div.classList.remove('bm-drop-before', 'bm-drop-child', 'bm-drop-after'));
     div.addEventListener('drop', e => {
       e.preventDefault();
-      const from = parseInt(e.dataTransfer.getData('text/plain'), 10);
+      let from; try { from = JSON.parse(e.dataTransfer.getData('text/plain')); } catch (_) { from = [parseInt(e.dataTransfer.getData('text/plain'),10)]; }
+      if (!Array.isArray(from)) from = [from];
       const r = div.getBoundingClientRect(), y = (e.clientY - r.top) / r.height;
       const where = y < 0.3 ? 'before' : (y > 0.7 ? 'after' : 'child');
       div.classList.remove('bm-drop-before', 'bm-drop-child', 'bm-drop-after');
-      if (isNaN(from)) return;
-      applyBookmarkChange(V6Core.bmMove(bms, from, i, where),
-        where === 'child' ? '書籤已成為子書籤' : '書籤順序已調整');
+      if (!from.length || from.some(isNaN)) return;
+      applyBookmarkChange(V6Core.bmMoveMany(bms, from, i, where),
+        from.length + ' 個書籤' + (where === 'child' ? '已成為子書籤' : '順序已調整'));
     });
     box.appendChild(div);
   });
@@ -2335,7 +2368,11 @@ function updateProps() {
                 .map(st => '<option value="' + st.value + '"' +
                   (window.CalloutCore.normalizeLeaderStyle(a.leaderStyle) === st.value
                     ? ' selected' : '') + '>' + st.label + '</option>').join('') +
-              '</select>')
+              '</select>') +
+            prow('引線形狀', '<select id="prop-leader-shape" title="直線或折線（隨選即時生效）">' +
+              window.CalloutCore.LEADER_SHAPES.map(st => '<option value="' + st.value + '"' +
+                (window.CalloutCore.normalizeLeaderShape(a.leaderShape) === st.value ? ' selected' : '') +
+                '>' + st.label + '</option>').join('') + '</select>')
           : '')
       : '') +
     (a.type === 'callout'
@@ -2452,6 +2489,8 @@ function updateProps() {
     }
     if ($('#prop-leader-style')) { a.leaderStyle = $('#prop-leader-style').value;
       calloutLeaderStyle = a.leaderStyle; }
+    if ($('#prop-leader-shape')) { a.leaderShape = $('#prop-leader-shape').value;
+      calloutLeaderShape = a.leaderShape; }
     if ($('#prop-dashed')) a.dashed = $('#prop-dashed').checked;
     if ($('#prop-font')) a.fontFamily = $('#prop-font').value;
     if (e && e.target && e.target.id === 'prop-textcolor') a.textColor = e.target.value;
@@ -3234,7 +3273,7 @@ function bindOverlay() {
         color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
         arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
-        leaderStyle: calloutLeaderStyle };
+        leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
       drawOverlay();
     } else if (drag.kind === 'line') {
       draftAnn = { type: tool, points: [drag.start, [px, py]], color: o.color, lineWidth: o.lineWidth, opacity: o.opacity, arrowStyle: o.arrowStyle, fill: o.fill, fillOpacity: o.fillOpacity };
@@ -3629,7 +3668,7 @@ function fitWidth(opts) {
     fitMode = 'width'; // 連續模式也要記住，窗格/視窗變化時 ResizeObserver 才會重算（#11）
     const wrap = $('#viewer-wrap');
     const vs = pageViewSize(curPage());
-    window.ScrollView.setScale((wrap.clientWidth - 44) / vs.w);
+    window.ScrollView.setScale((wrap.clientWidth - 44 - ((window.ScrollView.getColumns ? window.ScrollView.getColumns() : 1) - 1) * 18) / (vs.w * (window.ScrollView.getColumns ? window.ScrollView.getColumns() : 1)));
     $('#zoom-label').textContent = Math.round(window.ScrollView.getScale() * 100) + '%';
     status('連續捲動符合寬度：' +
       Math.round(window.ScrollView.getScale() * 100) + '%');
@@ -3992,37 +4031,39 @@ function applySplitLayout() {
   }
 }
 function syncViewModeButtons() {
-  const scroll = viewMode === 'scroll' || (viewMode === 'split' && splitContinuous);
-  const map = { '#sb-single': !scroll && viewMode === 'single',
-    '#sb-two': !scroll && viewMode === 'two',
-    '#sb-scroll': scroll, '#btn-singlepage': !scroll && viewMode === 'single',
-    '#btn-twopage': !scroll && viewMode === 'two',
-    '#btn-split': viewMode === 'split',
-    '#btn-scroll': scroll };
+  const map = { '#sb-single': viewMode === 'single',
+    '#sb-scroll': viewMode === 'scroll' || (viewMode === 'split' && splitContinuous),
+    '#sb-two': viewMode === 'two',
+    '#sb-two-scroll': viewMode === 'two-scroll',
+    '#sb-split': viewMode === 'split',
+    '#btn-singlepage': viewMode === 'single',
+    '#btn-scroll': viewMode === 'scroll' || (viewMode === 'split' && splitContinuous),
+    '#btn-twopage': viewMode === 'two',
+    '#btn-two-scroll': viewMode === 'two-scroll',
+    '#btn-split': viewMode === 'split' };
   for (const [sel, on] of Object.entries(map)) {
     const b = $(sel); if (b) b.classList.toggle('active', on);
   }
 }
 function setViewMode(mode) {
-  if (!['single', 'two', 'scroll', 'split'].includes(mode)) return;
+  if (!['single', 'two', 'scroll', 'two-scroll', 'split'].includes(mode)) return;
   if (!pages.length && mode !== 'single') { status('請先開啟 PDF'); return; }
-  if (mode === 'scroll') {
-    if (viewMode === 'split') { // #107 分割中按連續：開/關連續，不離開分割
-      setSplitContinuous(!splitContinuous);
-      return;
+  if (mode === 'scroll' || mode === 'two-scroll') {
+    if (viewMode === 'split') { setSplitContinuous(!splitContinuous); return; }
+    if (viewMode === mode && document.querySelector('#scroll-view')) {
+      syncViewModeButtons(); return;
     }
-    if (viewMode === 'scroll' && document.querySelector('#scroll-view')) {
-      syncViewModeButtons(); return; // 重複點連續停在連續，絕不 toggle 跳走
-    }
-    if (window.__scrollModeCtl) window.__scrollModeCtl.enter();
+    if (window.__scrollModeCtl) window.__scrollModeCtl.enter(mode === 'two-scroll' ? 2 : 1);
     else status('連續捲動尚未載入，請稍候再試');
+    status(mode === 'two-scroll' ? '雙頁連續瀏覽：兩頁一列連續捲動，可選字與編輯'
+      : '單頁連續瀏覽：逐頁連續捲動，可選字與編輯');
     return;
   }
   const prev = viewMode;
-  if (mode === 'split' && prev === 'scroll') splitContinuous = true; // 連續中按分割=分割+連續
+  if (mode === 'split' && (prev === 'scroll' || prev === 'two-scroll')) splitContinuous = true; // 連續中按分割=分割+連續
   if (mode !== 'split' && splitContinuous) { splitContinuous = false; teardownSplitContinuous(); }
   viewMode = mode; viewModeGen++;
-  if (prev === 'scroll' || document.querySelector('#scroll-view')) {
+  if (prev === 'scroll' || prev === 'two-scroll' || document.querySelector('#scroll-view')) {
     // 先把目標模式寫入狀態再離開連續，exit 過程不得把狀態改回 single
     if (window.__scrollModeCtl) window.__scrollModeCtl.exit({ keepState: true });
     else if (window.ScrollView) window.ScrollView.exit({ keepState: true });
@@ -4802,6 +4843,7 @@ async function calloutStylesFlow() {
   const arrowOpts = window.CalloutCore.ARROW_STYLES.map(st =>
     '<option value="' + st.value + '"' +
     (calloutArrowStyle === st.value ? ' selected' : '') + '>' + st.label + '</option>').join('');
+  const leaderShapeOpts = window.CalloutCore.LEADER_SHAPES.map(st => '<option value="' + st.value + '"' + (calloutLeaderShape === st.value ? ' selected' : '') + '>' + st.label + '</option>').join('');
   const leaderOpts = window.CalloutCore.LEADER_STYLES.map(st =>
     '<option value="' + st.value + '"' +
     (calloutLeaderStyle === st.value ? ' selected' : '') + '>' + st.label + '</option>').join('');
@@ -4809,23 +4851,25 @@ async function calloutStylesFlow() {
     '<div class="callout-lib-controls">' +
     '<label class="clc-field"><span>箭頭樣式</span><select id="callout-lib-arrow">' + arrowOpts + '</select></label>' +
     '<label class="clc-field"><span>箭頭大小</span><input id="callout-lib-arrow-size" type="number" min="0.4" max="3" step="0.1" value="' + calloutArrowSize + '"></label>' +
-    '<label class="clc-field"><span>引線線型</span><select id="callout-lib-leader">' + leaderOpts + '</select></label></div>' +
+     '<label class="clc-field"><span>引線線型</span><select id="callout-lib-leader">' + leaderOpts + '</select></label>' +
+    '<label class="clc-field"><span>引線形狀</span><select id="callout-lib-leader-shape">' + leaderShapeOpts + '</select></label></div>' +
     '<p class="hint">點選樣式即用：之後在頁面上先點目標、再拖出文字框。已選取標註時直接套用到該標註；箭頭樣式/大小/引線隨選即時套用。</p>', '關閉');
   const applyLibArrow = () => {
     calloutArrowStyle = $('#callout-lib-arrow').value;
     calloutArrowSize = window.CalloutCore.clampArrowSize($('#callout-lib-arrow-size').value);
     calloutLeaderStyle = $('#callout-lib-leader').value;
+    calloutLeaderShape = $('#callout-lib-leader-shape').value;
     setArrowStyle(calloutArrowStyle, false);
     const sel = selectedAnn();
     if (sel && sel.type === 'callout') {
       pushHistory();
       sel.arrowStyle = calloutArrowStyle; sel.arrowSize = calloutArrowSize;
-      sel.leaderStyle = calloutLeaderStyle;
+      sel.leaderStyle = calloutLeaderStyle; sel.leaderShape = calloutLeaderShape;
       drawOverlay(); updateProps();
       status('標註箭頭已更新：' + calloutArrowStyle);
     }
   };
-  ['callout-lib-arrow', 'callout-lib-arrow-size', 'callout-lib-leader'].forEach(id => {
+  ['callout-lib-arrow', 'callout-lib-arrow-size', 'callout-lib-leader', 'callout-lib-leader-shape'].forEach(id => {
     const el = document.getElementById(id);
     if (el) { el.addEventListener('change', applyLibArrow);
       el.addEventListener('input', applyLibArrow); }
@@ -4840,7 +4884,7 @@ async function calloutStylesFlow() {
         sel.styleName = st.name; sel.color = st.color; sel.fill = st.fill;
         sel.cloud = st.cloud; sel.dashed = st.dashed; sel.shape = st.shape; sel.borderStyle = st.borderStyle; sel.lineWidthMul = st.lineWidthMul; sel.textColor = st.textColor;
         sel.arrowStyle = calloutArrowStyle; sel.arrowSize = calloutArrowSize;
-        sel.leaderStyle = calloutLeaderStyle;
+        sel.leaderStyle = calloutLeaderStyle; sel.leaderShape = calloutLeaderShape;
         drawOverlay(); updateProps();
         status('已套用標註樣式：' + st.name);
       } else {
@@ -4852,8 +4896,35 @@ async function calloutStylesFlow() {
   });
   await p;
 }
+async function pasteClipboardAt(pageIdx, px, py) {
+  if (!pages.length) { status('請先開啟 PDF'); return null; }
+  const clip = await window.api.clipboardRead().catch(() => null);
+  if (!clip || (!clip.imageDataUrl && !(clip.text || '').trim())) { status('剪貼簿是空的，請先複製圖片或文字'); return null; }
+  const pi = pageIdx == null ? current : pageIdx;
+  const page = pages[pi]; const dims = (page.blank || page.imageDataUrl ? { w: page.w, h: page.h } : (sources[page.src] && sources[page.src].dims[page.srcIndex])) || curDims || { w: 595, h: 842 };
+  const cx = px == null ? dims.w / 2 : px, cy = py == null ? dims.h / 2 : py;
+  if (clip.imageDataUrl) {
+    const ann = await new Promise(resolve => {
+      const el = new Image();
+      el.onload = () => {
+        const w = Math.min(320, dims.w * 0.8, el.naturalWidth || 320);
+        const h = w * (el.naturalHeight || 240) / (el.naturalWidth || 320);
+        resolve(addAnn({ type: 'image', dataUrl: clip.imageDataUrl, x: cx - w / 2, y: cy - h / 2, w, h }, pi));
+      };
+      el.onerror = () => resolve(null);
+      el.src = clip.imageDataUrl;
+    });
+    if (ann) status('已貼上圖片，可拖曳移動、拉控制點調整大小');
+    return ann;
+  }
+  const text = clip.text.trim();
+  const ann = addAnn({ type: 'text', text, x: Math.max(36, cx - 150), yTop: cy + 40, w: 300, size: 14, color: '#000000', bg: null }, pi);
+  status('已貼上文字，可拖曳移動、右鍵編輯');
+  return ann;
+}
 const actions = {
   calloutStyles: () => calloutStylesFlow(),
+  pasteClipboard: (pi, x, y) => pasteClipboardAt(pi, x, y),
   closeDoc: () => closeDoc(),
   open: () => openFlow(false),
   openTab: () => openFlow(true),
@@ -5078,13 +5149,13 @@ const actions = {
   singlePage: () => setViewMode('single'),
   twoPage: () => setViewMode('two'),
   scrollPage: () => setViewMode('scroll'),
+  twoScrollPage: () => setViewMode('two-scroll'),
   twoPageCover: () => {
     coverAlone = !coverAlone;
     const b = $('#btn-cover-alone');
     if (b) b.classList.toggle('active', coverAlone);
-    if (viewMode === 'two') {
-      if (fitMode) fitWidth(); else renderPage();
-    }
+    if (viewMode === 'two') { if (fitMode) fitWidth(); else renderPage(); }
+    if (viewMode === 'two-scroll' && window.ScrollView) window.ScrollView.setColumns(2);
     status('雙頁封面單獨顯示：' + (coverAlone ? '開（第 1 頁單獨，之後兩頁一組）' : '關'));
   },
   splitView: () => setViewMode('split'),
@@ -5808,7 +5879,7 @@ Object.assign(actions, {
     if (selectedBookmark < 0 || !(extras.bookmarks || [])[selectedBookmark]) { status('請先在左側書籤清單點選一個書籤'); return; }
     pushHistory();
     extras.bookmarks.splice(selectedBookmark, 1);
-    selectedBookmark = -1;
+    selectedBookmark = -1; selectedBookmarks.clear(); bookmarkAnchor = -1;
     renderOutline();
     status('書籤已刪除');
   },
@@ -6500,7 +6571,7 @@ Object.assign(actions, {
     status('偏好設定已儲存');
   },
   about: async () => {
-    await showModal('關於繁中 PDF 編輯器 v12.9.2',
+    await showModal('關於繁中 PDF 編輯器 v12.9.1',
       '<p>原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +
       'OCR 使用開源 Tesseract（繁中+英文），準確率可能低於商業引擎。AI 助理依需求不做。</p>');
@@ -6745,6 +6816,7 @@ window.AppBridge = {
   updateProps, showSide, renderPageToCanvas, pageViewSize, loadImage,
   get selectedBookmark() { return selectedBookmark; },
   set selectedBookmark(v) { selectedBookmark = v; },
+  get selectedBookmarks() { return [...selectedBookmarks]; },
   setScaleValue: (v) => { scale = v; fitMode = null; },
   setFitMode: (v) => { fitMode = v; },
   get fitMode() { return fitMode; },
@@ -6754,17 +6826,18 @@ window.AppBridge = {
   get viewMode() { return viewMode; },
   setViewMode, syncViewModeButtons, secondPageIndex,
   // #82 連續模式狀態：進入即記 scroll（不再記 single），離開由呼叫端指定目標模式
-  enterScrollModeState: () => { viewMode = 'scroll'; viewModeGen++;
+  enterScrollModeState: (columns) => { viewMode = columns === 2 ? 'two-scroll' : 'scroll'; viewModeGen++;
     const pane = $('#split-pane');
     if (pane) { pane.hidden = true; const d = $('#split-divider'); if (d) d.hidden = true; }
     const h2 = $('#page-holder2'); if (h2) $('#viewer').appendChild(h2);
     applySplitLayout(); syncViewModeButtons(); },
   leaveScrollModeState: (nextMode) => {
-    if (['single', 'two', 'split'].includes(nextMode)) { viewMode = nextMode; viewModeGen++; }
+    if (['single', 'two', 'scroll', 'two-scroll', 'split'].includes(nextMode)) { viewMode = nextMode; viewModeGen++; }
     syncViewModeButtons(); },
   get viewModeGen() { return viewModeGen; },
   get splitPage() { return splitPage; },
   get splitContinuous() { return splitContinuous; }, setSplitContinuous,
+  get coverAlone() { return coverAlone; },
   opts, addAnnToPage: (ann, i) => addAnn(ann, i),
   addAnnNoHistory: (ann, i) => addAnn(ann, i, { noHistory: true }),
   snapshotState: () => snapshot(), restoreState: (j) => restore(j),

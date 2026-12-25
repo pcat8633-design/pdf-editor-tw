@@ -63,6 +63,36 @@ app.whenReady().then(async () => {
   await sleep(300);
   bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title+':'+b.depth)`);
   check('Tab 縮排', bms.some(x => x === '第二章:1'), bms.join(','));
+  // 複選：Ctrl 點選第二、三章後一起降層，再一起刪除
+  await js(`window.AppBridge.extras.bookmarks=[{title:'A',page:0,depth:0},{title:'B',page:1,depth:0},{title:'C',page:2,depth:0},{title:'D',page:3,depth:0}];window.AppBridge.renderOutline();document.querySelector('[data-bm-index="1"]').click();`);
+  await sleep(200);
+  await js(`document.querySelector('[data-bm-index="2"]').dispatchEvent(new MouseEvent('click',{bubbles:true,ctrlKey:true}));`);
+  await sleep(200);
+  check('Ctrl複選2個', await js(`window.AppBridge.selectedBookmarks.length===2 && document.querySelectorAll('.bm-check:checked').length===2`));
+  await js(`document.querySelector('[data-bm="indent"]').click()`);
+  await sleep(200);
+  bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title+':'+b.depth)`);
+  check('複選一起降層', bms.join(',')==='A:0,B:1,C:1,D:0', bms.join(','));
+  await js(`document.querySelector('[data-bm="outdent"]').click()`);
+  await sleep(200);
+  bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title+':'+b.depth)`);
+  check('複選一起升層', bms.join(',')==='A:0,B:0,C:0,D:0', bms.join(','));
+  // Shift 範圍選取 B-D，拖到 A 成子書籤
+  await js(`document.querySelector('[data-bm-index="1"]').click()`);
+  await sleep(200);
+  await js(`document.querySelector('[data-bm-index="3"]').dispatchEvent(new MouseEvent('click',{bubbles:true,shiftKey:true}))`);
+  await sleep(200);
+  check('Shift範圍複選3個', await js(`window.AppBridge.selectedBookmarks.length===3`));
+  await js(`(()=>{const from=document.querySelector('[data-bm-index="1"]');const to=document.querySelector('[data-bm-index="0"]');const dt=new DataTransfer();
+    from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));const r=to.getBoundingClientRect();
+    to.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:dt,clientY:r.top+r.height/2}));})()`);
+  await sleep(200);
+  bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title+':'+b.depth)`);
+  check('複選一起拖曳成子層', bms.join(',')==='A:0,B:1,C:1,D:1', bms.join(','));
+  await js(`document.querySelector('[data-bm="delete"]').click()`);
+  await sleep(200);
+  bms = await js(`window.AppBridge.extras.bookmarks.map(b=>b.title)`);
+  check('複選一起刪除', bms.join(',')==='A', bms.join(','));
   check('console error 0', errs.length === 0, errs[0] || '');
   const ok = results.every(Boolean);
   console.log('ui-bookmark: ' + (ok ? 'PASS' : 'FAIL') + ' ' + results.filter(Boolean).length + '/' + results.length);

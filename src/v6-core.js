@@ -139,6 +139,55 @@ function bmMove(bms, i, target, where) {
   return { bookmarks: bmNormalize(out), index: insertAt, changed: true };
 }
 
+function bmRoots(bms, indices) {
+  var picked = {};
+  (indices || []).forEach(function (i) { if (i >= 0 && i < bms.length) picked[i] = true; });
+  return Object.keys(picked).map(Number).sort(function (a,b){return a-b;}).filter(function (i) {
+    return !Object.keys(picked).some(function (j) { j=+j; return j < i && i < bmSubtreeEnd(bms,j); });
+  });
+}
+function bmIndentMany(bms, indices) {
+  var out=bmList(bms), roots=bmRoots(out,indices), changed=false, inSub={};
+  roots.forEach(function(i){ for(var j=i;j<bmSubtreeEnd(out,i);j++) inSub[j]=true; });
+  if(roots.some(function(i){return i<=0||(out[i].depth||0)>(out[i-1].depth||0)+(inSub[i-1]?1:0);}))
+    return {bookmarks:out,changed:false,indices:roots};
+  roots.forEach(function(i){
+    for(var j=i;j<bmSubtreeEnd(out,i);j++){out[j].depth=(out[j].depth||0)+1;changed=true;}
+  });
+  return {bookmarks:bmNormalize(out),changed:changed,indices:roots};
+}
+function bmOutdentMany(bms, indices) {
+  var out=bmList(bms), roots=bmRoots(out,indices), changed=false;
+  if(roots.some(function(i){return !(out[i].depth>0);}))return{bookmarks:out,changed:false,indices:roots};
+  roots.forEach(function(i){
+    for(var j=i;j<bmSubtreeEnd(out,i);j++){out[j].depth=Math.max(0,(out[j].depth||0)-1);changed=true;} });
+  return {bookmarks:bmNormalize(out),changed:changed,indices:roots};
+}
+function bmDeleteMany(bms, indices) {
+  var out=bmList(bms), roots=bmRoots(out,indices), drop={};
+  roots.forEach(function(i){for(var j=i;j<bmSubtreeEnd(out,i);j++)drop[j]=true;});
+  var kept=out.filter(function(_,i){return !drop[i];});
+  return {bookmarks:bmNormalize(kept),changed:roots.length>0,removed:Object.keys(drop).length,indices:[]};
+}
+function bmMoveMany(bms, indices, target, where) {
+  var out=bmList(bms), roots=bmRoots(out,indices);
+  if(!roots.length||target<0||target>=out.length)return{bookmarks:out,changed:false,indices:roots};
+  var drop={}, groups=[];
+  roots.forEach(function(i){var g=out.slice(i,bmSubtreeEnd(out,i));groups.push(g);
+    for(var j=i;j<bmSubtreeEnd(out,i);j++)drop[j]=true;});
+  if(drop[target])return{bookmarks:out,changed:false,indices:roots};
+  var targetBm=out[target], kept=out.filter(function(_,i){return !drop[i];}), t=kept.indexOf(targetBm);
+  var insertAt, baseDepth;
+  if(where==='child'){insertAt=bmSubtreeEnd(kept,t);baseDepth=(kept[t].depth||0)+1;kept[t].collapsed=false;}
+  else if(where==='after'){insertAt=bmSubtreeEnd(kept,t);baseDepth=kept[t].depth||0;}
+  else{insertAt=t;baseDepth=kept[t].depth||0;}
+  var moved=[]; groups.forEach(function(g){moved=moved.concat(g);});
+  var delta=baseDepth-(moved[0].depth||0);
+  moved.forEach(function(b){b.depth=Math.max(0,(b.depth||0)+delta);});
+  kept.splice.apply(kept,[insertAt,0].concat(moved));
+  var newIndices=[],pos=insertAt; groups.forEach(function(g){newIndices.push(pos);pos+=g.length;});
+  return {bookmarks:bmNormalize(kept),changed:true,index:insertAt,indices:newIndices};
+}
 function bmSetZoom(bms, zoom) {
   return bmList(bms).map(function (b) {
     if (zoom == null || zoom === '' || zoom === 0) delete b.zoom;
@@ -333,7 +382,7 @@ var api = {
   bmChangeCase: bmChangeCase, bmAddPageNumbers: bmAddPageNumbers,
   bmSort: bmSort, bmDedupe: bmDedupe, bmDeleteLevel: bmDeleteLevel,
   bmSetZoom: bmSetZoom, bmSubtreeEnd: bmSubtreeEnd, bmNormalize: bmNormalize,
-  bmIndent: bmIndent, bmOutdent: bmOutdent, bmMove: bmMove, bmValidate: bmValidate,
+  bmIndent: bmIndent, bmOutdent: bmOutdent, bmMove: bmMove, bmRoots: bmRoots, bmIndentMany: bmIndentMany, bmOutdentMany: bmOutdentMany, bmDeleteMany: bmDeleteMany, bmMoveMany: bmMoveMany, bmValidate: bmValidate,
   bmExportText: bmExportText, bmExportHtml: bmExportHtml, bmParseImport: bmParseImport,
   bmEveryNPages: bmEveryNPages, bmFromHeadingLines: bmFromHeadingLines,
   pageDuplicate: pageDuplicate, pageReverse: pageReverse, pageSwap: pageSwap,

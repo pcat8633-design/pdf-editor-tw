@@ -110,6 +110,12 @@ app.whenReady().then(async () => {
       ['split', `window.AppBridge.setViewMode('split')`],
       ['two', `window.AppBridge.setViewMode('two')`],
       ['scroll', `document.querySelector('#btn-scroll').click()`],
+      ['two-scroll', `document.querySelector('#sb-two-scroll').click()`],
+      ['scroll', `document.querySelector('#sb-scroll').click()`],
+      ['two-scroll', `document.querySelector('#btn-two-scroll').click()`],
+      ['two', `document.querySelector('#sb-two').click()`],
+      ['two-scroll', `window.AppBridge.setViewMode('two-scroll')`],
+      ['split', `window.AppBridge.setViewMode('split')`],
       ['single', `window.AppBridge.setViewMode('single')`]
     ];
     let prev = '', prevEff = null;
@@ -123,18 +129,21 @@ app.whenReady().then(async () => {
         Math.round(p.scrollScale * 100), zoom: p.zoomLabel, wrapW: p.wrapW,
         ink: p.scroll ? p.scrollInk : p.mainInk,
         holders: p.holders.map(h => h.idx) }));
-      if (name === 'scroll' && prev === 'split') {
+      if ((name === 'scroll' || name === 'two-scroll') && prev === 'split') {
         check(label + ' 分割+連續成立', p.mode === 'split' && p.cont, p.mode + '/' + p.cont);
-      } else if (name === 'scroll') {
-        check(label + ' 連續模式成立', p.scroll && p.mode === 'scroll', p.mode + '/' + p.scroll);
+      } else if (name === 'scroll' || name === 'two-scroll') {
+        check(label + ' 連續模式成立', p.scroll && p.mode === name, p.mode + '/' + p.scroll);
         check(label + ' 連續倍率不放大（保留切換前）', prev === 'split' || (p.scrollScale &&
-          p.scrollScale * 595 <= p.wrapW - 20,
+          p.scrollScale * 595 * (name === 'two-scroll' ? 2 : 1) <= p.wrapW - 20,
           'scrollScale=' + p.scrollScale + ' wrapW=' + p.wrapW));
         check(label + ' 頁面正向（頂部墨多）', prev === 'split' || (p.scrollInk &&
           p.scrollInk.top > p.scrollInk.bottom * 2), JSON.stringify(p.scrollInk));
-        const tops = p.holders.slice().sort((a, b) => a.idx - b.idx).map(h => h.top);
-        check(label + ' 頁序由上而下', tops.every((t, i) => i === 0 || t > tops[i - 1]),
-          JSON.stringify(tops));
+        const sorted = p.holders.slice().sort((a, b) => a.idx - b.idx);
+        const tops = sorted.map(h => h.top);
+        check(label + ' 頁序正確', name === 'two-scroll'
+          ? tops.every((t, i) => i === 0 || t >= tops[i - 1]) && sorted.length >= 2 && Math.abs(sorted[0].top - sorted[1].top) < 3 && sorted[1].left > sorted[0].left
+          : tops.every((t, i) => i === 0 || t > tops[i - 1]),
+          JSON.stringify(sorted));
         check(label + ' 頁面不超出工作區', p.holders.every(h =>
           h.left >= -2 && h.right <= p.wrapW + 40),
           JSON.stringify(p.holders));
@@ -149,7 +158,7 @@ app.whenReady().then(async () => {
           p.scale * 595 * across <= p.wrapW - 20,
           'scale=' + p.scale + ' wrapW=' + p.wrapW);
       }
-      const eff = name === 'scroll' && prev !== 'split' ? p.scrollScale : p.scale;
+      const eff = (name === 'scroll' || name === 'two-scroll') && prev !== 'split' ? p.scrollScale : p.scale;
       if (prevEff != null)
         check(label + ' 切換不放大倍率', eff <= prevEff * 1.05,
           prevEff + ' -> ' + eff);
@@ -157,13 +166,13 @@ app.whenReady().then(async () => {
       prev = name;
     }
     /* 各模式 Ctrl+滾輪只縮放不跳模式（wang：連續 Ctrl+滾輪變單頁） */
-    for (const name of ['single', 'two', 'scroll', 'split']) {
-      if (name === 'scroll')
-        await ev(`if(!document.querySelector('#scroll-view')) document.querySelector('#btn-scroll').click()`);
+    for (const name of ['single', 'two', 'scroll', 'two-scroll', 'split']) {
+      if (name === 'scroll' || name === 'two-scroll')
+        await ev(`window.AppBridge.setViewMode('${name}')`);
       else await ev(`window.AppBridge.setViewMode('${name}')`);
       await sleep(700);
       const before = await probe();
-      const target = name === 'scroll' ? '.scroll-page canvas.ann'
+      const target = (name === 'scroll' || name === 'two-scroll') ? '.scroll-page canvas.ann'
         : name === 'split' ? '#split-scroll' : '#overlay';
       await ev(`(()=>{const el=document.querySelector('${target}');
         const r=el.getBoundingClientRect();
@@ -171,10 +180,10 @@ app.whenReady().then(async () => {
           bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+100}));})()`);
       await sleep(600);
       const after = await probe();
-      const bEff = name === 'scroll' ? before.scrollScale : before.scale;
-      const aEff = name === 'scroll' ? after.scrollScale : after.scale;
-      check(name + ' Ctrl+滾輪不跳模式', name === 'scroll'
-        ? after.scroll : (!after.scroll && after.mode === name),
+      const bEff = (name === 'scroll' || name === 'two-scroll') ? before.scrollScale : before.scale;
+      const aEff = (name === 'scroll' || name === 'two-scroll') ? after.scrollScale : after.scale;
+      check(name + ' Ctrl+滾輪不跳模式', (name === 'scroll' || name === 'two-scroll')
+        ? after.scroll && after.mode === name : (!after.scroll && after.mode === name),
         JSON.stringify({ mode: after.mode, scroll: after.scroll }));
       check(name + ' Ctrl+滾輪有縮放', aEff > bEff * 1.05,
         bEff + ' -> ' + aEff);
@@ -206,7 +215,7 @@ app.whenReady().then(async () => {
       mainTop:document.querySelector('#split-main-cont').scrollTop,
       sideTop:document.querySelector('#split-side-cont').scrollTop}))()`);
     check('分割區連續捲到底獨立更新頁碼', sc2.sideTop > 100 && sc2.splitPage >= 2 &&
-      sc2.mainTop < 50, JSON.stringify(sc2));
+      Math.abs(sc2.mainTop - sc1.mainTop) < 2, JSON.stringify({sc1,sc2}));
     /* #108 分割連續選文字 -> 高亮 -> 右鍵加入書籤 */
     await ev(`window.AppBridge.setTool('textsel')`);
     await ev(`(()=>{const holder=document.querySelector('#split-side-cont .split-cont-page[data-idx="3"]');

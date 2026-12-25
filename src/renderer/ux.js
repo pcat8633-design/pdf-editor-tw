@@ -47,11 +47,8 @@
     if (a.points && a.points.length && a.type !== 'cloud') {
       const xs = a.points.map(ptX), ys = a.points.map(ptY);
       const b = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
-      if (a.type === 'callout' && a.x != null) {
-        return { x: Math.min(b.x, a.x), y: Math.min(b.y, a.y),
-          w: Math.max(b.x + b.w, a.x + a.w) - Math.min(b.x, a.x),
-          h: Math.max(b.y + b.h, a.y + a.h) - Math.min(b.y, a.y) };
-      }
+      if (a.type === 'callout' && a.x != null)
+        return { x: a.x, y: a.y, w: a.w || 100, h: a.h || 40 }; // 只框文字框，不含引線目標
       return b;
     }
     if (a.x1 != null) return { x: Math.min(a.x1, a.x2), y: Math.min(a.y1, a.y2), w: Math.abs(a.x2 - a.x1), h: Math.abs(a.y2 - a.y1) };
@@ -97,7 +94,7 @@
     const layer = ensureLayer();
     layer.innerHTML = '';
     const a = selectedAnn();
-    if (!a || B.tool !== 'select' && B.tool !== 'editobjects') return;
+    if (!a || !['select','editobjects','editannot','callout'].includes(B.tool)) return;
     const bb = bbox(a);
     const tl = B.pdfToView(bb.x, bb.y + bb.h);
     const br = B.pdfToView(bb.x + bb.w, bb.y);
@@ -125,8 +122,9 @@
       const v = B.pdfToView(pt.x, pt.y);
       const h = document.createElement('div');
       const isRot = pt.kind === 'rotate';
-      h.style.cssText = `position:absolute;left:${v[0] - 5}px;top:${v[1] - 5}px;width:10px;height:10px;background:${isRot ? '#ff9800' : '#fff'};border:1.5px solid #1565c0;border-radius:${isRot ? '50%' : '2px'};pointer-events:auto;cursor:${isRot ? 'grab' : 'nwse-resize'};z-index:31;`;
-      h.title = isRot ? '拖曳旋轉' : '拖曳調整';
+      h.style.cssText = `position:absolute;left:${v[0] - 5}px;top:${v[1] - 5}px;width:10px;height:10px;background:${isRot ? '#ff9800' : '#fff'};border:1.5px solid #1565c0;border-radius:${isRot ? '50%' : '2px'};pointer-events:auto;cursor:${isRot ? 'grab' : ({n:'ns-resize',s:'ns-resize',e:'ew-resize',w:'ew-resize',ne:'nesw-resize',sw:'nesw-resize',nw:'nwse-resize',se:'nwse-resize'}[pt.dir] || 'nwse-resize')};z-index:31;`;
+      h.title = isRot ? '拖曳旋轉' : '拖曳調整大小（上下左右/四角）';
+      h.dataset.handleDir = pt.dir || pt.kind;
       h.addEventListener('pointerdown', e => startHandleDrag(e, a, pt, bb));
       layer.appendChild(h);
     });
@@ -399,6 +397,7 @@
               if (window.ScrollView) window.ScrollView.refreshAnns(); } }));
       } else {
         showMenu(e.clientX, e.clientY, [
+          { label: '貼上（圖片/文字）', fn: () => B.actions.pasteClipboard && B.actions.pasteClipboard(pageIdx, p.x, p.y) },
           { label: '貼上註解', fn: () => B.actions.pasteAnn && B.actions.pasteAnn() },
           { label: '加入書籤', fn: () => B.actions.addBookmarkFromSelection && B.actions.addBookmarkFromSelection({ page: pageIdx, y: p.y }) },
           { label: '翻譯本頁', fn: () => B.actions.v10TranslatePage && B.actions.v10TranslatePage() },
@@ -418,6 +417,7 @@
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
     if (!$('#modal-back').hidden) return;
     const a = selectedAnn();
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); if (B.actions.pasteClipboard) B.actions.pasteClipboard(); return; }
     if (e.key === 'Escape') {
       if (B.tool !== 'select') B.setTool('select');
       B.selectedId = null; B.multiSel.clear();

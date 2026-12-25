@@ -479,7 +479,7 @@
         var CC = windowCalloutCore();
         var tp = ann.points && ann.points[0];
         if (tp && CC) {
-          var lp = CC.leaderPoints(tp, ann);
+          var lp = CC.leaderPoints(tp, ann, ann.leaderShape);
           var leaderStyle = CC.normalizeLeaderStyle
             ? CC.normalizeLeaderStyle(ann.leaderStyle) : 'solid';
           var leaderSeg = function (x1, y1, x2, y2) {
@@ -504,8 +504,8 @@
             var cprev = lp[0];
             for (var ci2 = 1; ci2 <= 20; ci2++) {
               var tt = ci2 / 20, mt2 = 1 - tt;
-              var qq = [mt2 * mt2 * lp[0][0] + 2 * mt2 * tt * lp[1][0] + tt * tt * lp[3][0],
-                        mt2 * mt2 * lp[0][1] + 2 * mt2 * tt * lp[3][1] + tt * tt * lp[3][1]];
+              var qq = [mt2 * mt2 * lp[0][0] + 2 * mt2 * tt * lp[1][0] + tt * tt * lp[lp.length-1][0],
+                        mt2 * mt2 * lp[0][1] + 2 * mt2 * tt * lp[lp.length-1][1] + tt * tt * lp[lp.length-1][1]];
               leaderSeg(cprev[0], cprev[1], qq[0], qq[1]);
               cprev = qq;
             }
@@ -521,8 +521,8 @@
             (astyle2 === 'curved' || astyle2 === 'thick' || astyle2 === 'double')
               ? 'solid' : astyle2, head, color, op, ann, lw);
           if (astyle2 === 'double') {
-            var ang2 = Math.atan2(lp[3][1] - lp[2][1], lp[3][0] - lp[2][0]);
-            drawCalloutHead(page, PDFLib, lp[3], ang2, 'solid',
+            var ang2 = Math.atan2(lp[lp.length-1][1] - lp[lp.length-2][1], lp[lp.length-1][0] - lp[lp.length-2][0]);
+            drawCalloutHead(page, PDFLib, lp[lp.length-1], ang2, 'solid',
               head, color, op, ann, lw);
           }
         } else if (tp) {

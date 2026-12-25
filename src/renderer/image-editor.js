@@ -105,6 +105,9 @@
             '<select id="ie-leader-style" title="引線線型">' +
             '<option value="solid">實線</option><option value="dashed">虛線</option>' +
             '<option value="dotted">點線</option></select></div>' +
+            '<div class="row" data-row="leader"><label>引線形狀</label>' +
+            '<select id="ie-leader-shape" title="引線直線或折線">' +
+            '<option value="elbow">折線</option><option value="straight">直線</option></select></div>' +
             '<div class="row" data-row="fill"><label>填滿</label><input id="ie-fill-on" type="checkbox" title="圓圈/方框填滿開關">' +
             '<input id="ie-fill-color" type="color" value="#ffee58" title="填滿色"></div>' +
             '<div class="row" data-row="fillop"><label>填滿透明</label><input id="ie-fill-opacity" type="range" min="0" max="100" value="50">' +
@@ -689,7 +692,7 @@
     c.globalAlpha = +el('ie-brush-opacity').value / 100;
     c.lineCap = 'round'; c.lineJoin = 'round';
     if (CC) {
-      var lp = CC.leaderPoints(target, box);
+      var lp = CC.leaderPoints(target, box, el('ie-leader-shape') ? el('ie-leader-shape').value : 'elbow');
       var leaderStyle = el('ie-leader-style') ? el('ie-leader-style').value : 'solid';
       c.save();
       if (leaderStyle === 'dashed') c.setLineDash([9, 6]);
@@ -697,7 +700,7 @@
       c.beginPath();
       if (el('ie-arrow-style') && el('ie-arrow-style').value === 'curved') {
         c.moveTo(lp[0][0], lp[0][1]);
-        c.quadraticCurveTo(lp[1][0], lp[3][1], lp[3][0], lp[3][1]);
+        c.quadraticCurveTo(lp[1][0], lp[lp.length-1][1], lp[lp.length-1][0], lp[lp.length-1][1]);
       } else lp.forEach(function (q, i) { i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); });
       c.stroke();
       c.restore();
@@ -706,8 +709,8 @@
       arrowHead(c, target[0], target[1], ang,
         ['curved', 'double'].indexOf(astyle) >= 0 ? 'solid' : astyle);
       if (astyle === 'double') {
-        var ang2 = Math.atan2(lp[3][1] - lp[2][1], lp[3][0] - lp[2][0]);
-        arrowHead(c, lp[3][0], lp[3][1], ang2, 'solid');
+        var ang2 = Math.atan2(lp[lp.length-1][1] - lp[lp.length-2][1], lp[lp.length-1][0] - lp[lp.length-2][0]);
+        arrowHead(c, lp[lp.length-1][0], lp[lp.length-1][1], ang2, 'solid');
       }
     }
     var pts = CC && CC.shapePoints ? CC.shapePoints(box.x, box.y, box.w, box.h, st.shape || (st.cloud ? 'cloud' : 'rect'))

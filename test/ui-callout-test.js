@@ -68,7 +68,7 @@ app.whenReady().then(async () => {
   /* ---- #60 圖片編輯標註畫入 ---- */
   await clickTool('callout'); await sleep(200);
   const styleCount = await js(`document.querySelectorAll('#ie-callout-styles .callout-style-btn').length`);
-  ok(styleCount === 34, '圖片標註樣式庫 34 種');
+  ok(styleCount === 42, '圖片標註樣式庫 42 種');
   await js(`(()=>{document.querySelector('#ie-callout-styles [data-style="藍色雲"]').click();
     document.getElementById('ie-text').value='檢查這裡';
     document.getElementById('ie-text-size').value=32;})()`);
@@ -97,7 +97,7 @@ app.whenReady().then(async () => {
   await js(`document.querySelector('[data-act="calloutStyles"]').click()`);
   await sleep(500);
   const gridCount = await js(`document.querySelectorAll('#modal-body .callout-style-btn').length`);
-  ok(gridCount === 34, 'PDF 標註樣式庫 34 種');
+  ok(gridCount === 42, 'PDF 標註樣式庫 42 種');
   const selW = await js(`(()=>{const a=document.getElementById('callout-lib-arrow'),l=document.getElementById('callout-lib-leader');
     return {aw:a.getBoundingClientRect().width,lw:l.getBoundingClientRect().width,av:a.options[a.selectedIndex].text}})()`);
   ok(selW.aw>120 && selW.lw>120, '箭頭/引線下拉不擠壓截斷 '+JSON.stringify(selW));
@@ -137,6 +137,30 @@ app.whenReady().then(async () => {
   // 另存 PDF 含標註內容（buildOutput 不報錯且變大）
   const outLen = await js(`window.AppBridge.buildOutput(null).then(b=>b.length)`);
   ok(outLen > bytes.length, '另存 PDF 含標註 ' + outLen + ' > ' + bytes.length);
+  // 引線形狀直線/折線隨選即時
+  await js(`(()=>{const sel=document.getElementById('prop-leader-shape');sel.value='straight';sel.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await sleep(300);
+  ok(await js(`window.AppBridge.pages[0].anns.find(x=>x.type==='callout').leaderShape==='straight'`),'引線可選直線');
+  await js(`(()=>{const sel=document.getElementById('prop-leader-shape');sel.value='elbow';sel.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await sleep(200);
+  ok(await js(`window.AppBridge.pages[0].anns.find(x=>x.type==='callout').leaderShape==='elbow'`),'引線可選折線');
+  // 標註框八向控制點：只框文字框，拖右/上/左/下邊改大小，目標點不動
+  await js(`window.AppBridge.setTool('callout');window.UxLayer.drawHandles();`);
+  await sleep(300);
+  const dirs = await js(`[...document.querySelectorAll('#ux-handles [data-handle-dir]')].map(h=>h.dataset.handleDir)`);
+  ok(['n','s','e','w','ne','nw','se','sw'].every(d=>dirs.includes(d)),'標註框上下左右四角控制點 '+dirs.join(','));
+  const before = await js(`(()=>{const a=window.AppBridge.pages[0].anns.find(x=>x.type==='callout');return{x:a.x,y:a.y,w:a.w,h:a.h,pt:a.points[0]}})()`);
+  for (const [dir,dx,dy] of [['e',40,0],['n',0,-30],['w',-25,0],['s',0,35]]) {
+    await js(`(()=>{const h=document.querySelector('#ux-handles [data-handle-dir="${dir}"]');const r=h.getBoundingClientRect();
+      h.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerId:9,clientX:r.left+5,clientY:r.top+5}));
+      document.dispatchEvent(new PointerEvent('pointermove',{bubbles:true,button:0,pointerId:9,clientX:r.left+5+${dx},clientY:r.top+5+${dy}}));
+      document.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,button:0,pointerId:9,clientX:r.left+5+${dx},clientY:r.top+5+${dy}}));})()`);
+    await sleep(250);
+  }
+  const after = await js(`(()=>{const a=window.AppBridge.pages[0].anns.find(x=>x.type==='callout');return{x:a.x,y:a.y,w:a.w,h:a.h,pt:a.points[0]}})()`);
+  ok(after.w>before.w+20 && after.h>before.h+20 && after.x<before.x && after.y<before.y,
+    '四邊拖曳改標註框大小 '+JSON.stringify({before,after}));
+  ok(JSON.stringify(after.pt)===JSON.stringify(before.pt),'調整框大小不移動箭頭目標點');
   ok(errors.length === 0, 'console error 0' + (errors[0] ? ' ' + errors[0] : ''));
   console.log(`ui-callout-test: ${pass} pass, ${fail} fail`);
   app.exit(fail ? 1 : 0);

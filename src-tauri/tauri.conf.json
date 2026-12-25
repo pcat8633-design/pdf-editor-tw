@@ -10,15 +10,15 @@
         "label": "main",
         "minHeight": 640,
         "minWidth": 900,
-        "title": "繁中 PDF 編輯器 v12.9.2",
+        "title": "繁中 PDF 編輯器 v12.9.1",
         "width": 1280
       }
     ],
     "withGlobalTauri": true
   },
   "build": {
-    "beforeBuildCommand": "node scripts/prepare-tauri-frontend.js",
-    "beforeDevCommand": "node scripts/prepare-tauri-frontend.js",
+    "beforeBuildCommand": "node ../scripts/prepare-tauri-frontend.js",
+    "beforeDevCommand": "node ../scripts/prepare-tauri-frontend.js",
     "frontendDist": "../dist-tauri"
   },
   "bundle": {
@@ -45,5 +45,5 @@
   "identifier": "tw.pdfeditor.app",
   "plugins": {},
   "productName": "PDF-Editor-TW",
-  "version": "12.9.2"
+  "version": "12.9.1"
 }

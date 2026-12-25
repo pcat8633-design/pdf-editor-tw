@@ -115,7 +115,7 @@ async function textToPdf(text, title) {
 }
 
 /* ---------- 連續捲動 ---------- */
-let scrollMode = false, scrollScale = 1.1, scrollLayout = null;
+let scrollMode = false, scrollScale = 1.1, scrollLayout = null, scrollColumns = 1;
 const scrollPool = new Map();
 let scrollAnnTimer = null, scrollAnnHash = '';
 function exitScroll(opts) {
@@ -178,12 +178,15 @@ function layoutScroll() {
   const sv = $('#scroll-view');
   const sizes = B.pages.map(pageSizeOf);
   // gap 44 = 頁間距 16 + 頁碼列 28，holder 高度含頁碼列，頁面不重疊
-  scrollLayout = Core3.computeScrollLayout(sizes, scrollScale, 44);
+  scrollLayout = Core3.computeScrollLayout(sizes, scrollScale, 44, scrollColumns, B.coverAlone);
   const spacer = sv.querySelector('.scroll-spacer');
   spacer.style.height = scrollLayout.totalHeight + 'px';
-  spacer.style.width = Math.max(...scrollLayout.widths, 0) + 'px';
+  spacer.style.width = (scrollLayout.totalWidth || Math.max(...scrollLayout.widths, 0)) + 'px';
   scrollPool.forEach((holder, idx) => {
     holder.style.top = scrollLayout.offsets[idx] + 'px';
+    if (scrollLayout.lefts && scrollLayout.lefts[idx] != null) {
+      holder.style.left = scrollLayout.lefts[idx] + 'px'; holder.style.transform = 'none';
+    } else { holder.style.left = '50%'; holder.style.transform = 'translateX(-50%)'; }
     holder.style.width = scrollLayout.widths[idx] + 'px';
     holder.style.height = (scrollLayout.heights[idx] + 28) + 'px';
     holder.dataset.dirty = '1';
@@ -193,7 +196,7 @@ function layoutScroll() {
 function updateScrollVisible() {
   const sv = $('#scroll-view');
   if (!sv || !scrollLayout) return;
-  const range = Core3.visibleRange(scrollLayout, sv.scrollTop, sv.clientHeight, 1);
+  const range = Core3.visibleRange(scrollLayout, sv.scrollTop, sv.clientHeight, scrollColumns === 2 ? 3 : 1);
   if (range.current !== B.current) {
     B.setCurrent(range.current);
     $('#page-input').value = range.current + 1;
@@ -216,6 +219,9 @@ function updateScrollVisible() {
       spacer.appendChild(holder);
       scrollPool.set(i, holder);
       holder.style.top = scrollLayout.offsets[i] + 'px';
+      if (scrollLayout.lefts && scrollLayout.lefts[i] != null) {
+        holder.style.left = scrollLayout.lefts[i] + 'px'; holder.style.transform = 'none';
+      } else { holder.style.left = '50%'; holder.style.transform = 'translateX(-50%)'; }
       holder.style.width = scrollLayout.widths[i] + 'px';
       holder.style.height = (scrollLayout.heights[i] + 28) + 'px';
       holder.dataset.dirty = '1';
@@ -388,7 +394,7 @@ function bindScrollPageEdit(holder, idx) {
         color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
         arrowStyle: o.arrowStyle, arrowSize: o.arrowSize,
-        leaderStyle: o.leaderStyle };
+        leaderStyle: o.leaderStyle, leaderShape: o.leaderShape };
     }
     else if (drag.tool.startsWith('field'))
       draft = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };
@@ -435,19 +441,23 @@ function bindScrollPageEdit(holder, idx) {
     refreshScrollAnns(idx);
   });
 }
-function enterScroll() {
+function enterScroll(columns) {
+  scrollColumns = columns === 2 ? 2 : 1;
   if (!B.needDoc()) return;
   if (document.querySelector('#scroll-view')) {
     scrollMode = true;
-    if (B.viewMode !== 'scroll' && B.enterScrollModeState) B.enterScrollModeState();
+    if (B.enterScrollModeState) B.enterScrollModeState(scrollColumns);
+    layoutScroll();
+    const sv0 = $('#scroll-view');
+    if (sv0 && scrollLayout) sv0.scrollTop = Math.max(0, scrollLayout.offsets[B.current] - 50);
     if (B.syncViewModeButtons) B.syncViewModeButtons();
     return; // 已在連續：停在連續，不 toggle
   }
   const prevScale = B.scale; // 雙頁/分割切連續保留倍率，不放大到符合寬度（206%）
   // #82 真因修正：連續狀態記為 scroll（舊版記 single，任何以 viewMode 為準的
   // 非同步路徑/按鈕同步都會以為在單頁）。先寫狀態，再掛 DOM。
-  if (B.enterScrollModeState) B.enterScrollModeState();
-  else if (B.setViewMode) B.setViewMode('scroll');
+  if (B.enterScrollModeState) B.enterScrollModeState(scrollColumns);
+  else if (B.setViewMode) B.setViewMode(scrollColumns === 2 ? 'two-scroll' : 'scroll');
   scrollMode = true;
   scrollPool.clear();
   const wrap = $('#viewer-wrap');
@@ -464,7 +474,7 @@ function enterScroll() {
   $('#viewer-wrap').appendChild(sv);
   // 與單頁同一 scale 來源：以實際工作區寬度符合寬度，所有頁同縮放
   const curSize = pageSizeOf(B.pages[B.current]);
-  const fitScale = Math.max(0.3, Math.min(3, (sv.clientWidth - 44) / curSize.w));
+  const fitScale = Math.max(0.3, Math.min(3, (sv.clientWidth - 44 - (scrollColumns - 1) * 18) / (curSize.w * scrollColumns)));
   scrollScale = Math.max(0.3, Math.min(3, Math.min(prevScale || fitScale, fitScale)));
   if (B.setFitMode) B.setFitMode(
     Math.abs(scrollScale - fitScale) / fitScale < 0.02 ? 'width' : null);
@@ -514,7 +524,9 @@ function enterScroll() {
       $('#page-input').value = idx + 1;
       updateScrollVisible();
     },
-    refreshAnns: () => { scrollPool.forEach((holder, idx) => refreshScrollAnns(idx)); }
+    refreshAnns: () => { scrollPool.forEach((holder, idx) => refreshScrollAnns(idx)); },
+    getColumns: () => scrollColumns,
+    setColumns: (c) => enterScroll(c)
   };
   $('#scroll-zoom-in').addEventListener('click', () => scrollZoom(1.2));
   $('#scroll-zoom-out').addEventListener('click', () => scrollZoom(1 / 1.2));

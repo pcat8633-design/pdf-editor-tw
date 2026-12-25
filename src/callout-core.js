@@ -37,7 +37,15 @@
     mk('黑色粗框', '#212121', { lineWidthMul: 2.2 }),
     mk('雲朵白底', '#d32f2f', { cloud: true, shape: 'cloud', fill: '#ffffff', textColor: '#d32f2f' }),
     mk('藍雲白底', '#1e88e5', { cloud: true, shape: 'cloud', fill: '#ffffff', textColor: '#1e88e5' }),
-    mk('深色標籤', '#212121', { shape: 'pill', fill: '#212121', textColor: '#ffffff' })
+    mk('深色標籤', '#212121', { shape: 'pill', fill: '#212121', textColor: '#ffffff' }),
+    mk('漫畫對話框', '#212121', { shape: 'speech', fill: '#ffffff', textColor: '#212121', lineWidthMul: 1.5 }),
+    mk('漫畫黃對話框', '#212121', { shape: 'speech', fill: '#fff9c4', textColor: '#212121', lineWidthMul: 1.5 }),
+    mk('思考泡泡', '#3949ab', { shape: 'thought', fill: '#ffffff', textColor: '#212121' }),
+    mk('吶喊爆炸框', '#d32f2f', { shape: 'shout', fill: '#fff3e0', textColor: '#b71c1c', lineWidthMul: 1.4 }),
+    mk('黃色爆炸框', '#212121', { shape: 'shout', fill: '#ffeb3b', textColor: '#212121', lineWidthMul: 1.4 }),
+    mk('漫畫旁白框', '#212121', { shape: 'caption', fill: '#fffde7', textColor: '#212121' }),
+    mk('悄悄話泡泡', '#616161', { shape: 'oval', fill: '#ffffff', textColor: '#424242', borderStyle: 'dashed', dashed: true }),
+    mk('黑白漫畫框', '#000000', { shape: 'speech', fill: '#ffffff', textColor: '#000000', lineWidthMul: 2 })
   ]);
   function styleByName(name) {
     return STYLES.find(function (s) { return s.name === name; }) || STYLES[0];
@@ -74,6 +82,29 @@
         pts.push([cx + Math.cos(t) * w / 2, cy + Math.sin(t) * h / 2]); }
       return pts;
     }
+    if (shape === 'speech') {
+      var bh = h * 0.82, r2 = Math.min(16, w / 4, bh / 3);
+      return [[x + r2, y], [x + w - r2, y], [x + w, y + r2], [x + w, y + bh - r2],
+        [x + w - r2, y + bh], [x + w * 0.42, y + bh], [x + w * 0.28, y + h],
+        [x + w * 0.34, y + bh], [x + r2, y + bh], [x, y + bh - r2], [x, y + r2]];
+    }
+    if (shape === 'thought') {
+      var tp = [], tcx = x + w / 2, tcy = y + h * 0.44;
+      for (var ti = 0; ti < 72; ti++) { var ta = ti / 72 * Math.PI * 2;
+        var tr = 1 + Math.sin(ta * 9) * 0.045;
+        tp.push([tcx + Math.cos(ta) * w / 2 * tr, tcy + Math.sin(ta) * h * 0.44 * tr]); }
+      return tp;
+    }
+    if (shape === 'shout') {
+      var sp = [], scx = x + w / 2, scy = y + h / 2;
+      for (var si = 0; si < 32; si++) { var sa = si / 32 * Math.PI * 2;
+        var sr = si % 2 ? 0.78 : 1;
+        sp.push([scx + Math.cos(sa) * w / 2 * sr, scy + Math.sin(sa) * h / 2 * sr]); }
+      return sp;
+    }
+    if (shape === 'caption') {
+      return [[x, y], [x + w, y], [x + w, y + h], [x + 14, y + h], [x, y + h - 14]];
+    }
     if (shape === 'rounded' || shape === 'pill') {
       var r = shape === 'pill' ? Math.min(w, h) / 2 : Math.min(12, w / 2, h / 2);
       var corners = [[x + w - r, y + r, -90], [x + w - r, y + h - r, 0],
@@ -87,9 +118,15 @@
     return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
   }
   /* 引線：目標點 -> 折點 -> 文字框靠目標側中點 */
-  function leaderPoints(target, box) {
+  var LEADER_SHAPES = [
+    { value: 'elbow', label: '折線' },
+    { value: 'straight', label: '直線' }
+  ];
+  function normalizeLeaderShape(v) { return v === 'straight' ? 'straight' : 'elbow'; }
+  function leaderPoints(target, box, shape) {
     var midY = box.y + box.h / 2;
     var sideX = target[0] < box.x + box.w / 2 ? box.x : box.x + box.w;
+    if (normalizeLeaderShape(shape) === 'straight') return [target, [sideX, midY]];
     var elbowX = (target[0] + sideX) / 2;
     return [target, [elbowX, target[1]], [elbowX, midY], [sideX, midY]];
   }
@@ -133,7 +170,8 @@
   }
   var api = { STYLES: STYLES, styleByName: styleByName,
     cloudPoints: cloudPoints, shapePoints: shapePoints, leaderPoints: leaderPoints,
-    ARROW_STYLES: ARROW_STYLES, LEADER_STYLES: LEADER_STYLES,
+    ARROW_STYLES: ARROW_STYLES, LEADER_STYLES: LEADER_STYLES, LEADER_SHAPES: LEADER_SHAPES,
+    normalizeLeaderShape: normalizeLeaderShape,
     normalizeArrowStyle: normalizeArrowStyle,
     normalizeLeaderStyle: normalizeLeaderStyle,
     clampArrowSize: clampArrowSize, arrowHeadPoints: arrowHeadPoints };

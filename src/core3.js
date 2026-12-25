@@ -44,15 +44,27 @@
   }
 
   /* ---------- 連續捲動虛擬化 ---------- */
-  function computeScrollLayout(pageSizes, scale, gap) {
-    gap = gap == null ? 14 : gap;
-    var offsets = [], heights = [], widths = [], y = gap;
-    (pageSizes || []).forEach(function (s) {
-      var h = Math.round((s.h || 842) * scale), w = Math.round((s.w || 595) * scale);
-      offsets.push(y); heights.push(h); widths.push(w);
-      y += h + gap;
-    });
-    return { offsets: offsets, heights: heights, widths: widths, totalHeight: y, gap: gap, scale: scale };
+  function computeScrollLayout(pageSizes, scale, gap, columns, coverAlone) {
+    gap = gap == null ? 14 : gap; columns = columns === 2 ? 2 : 1;
+    var offsets = [], heights = [], widths = [], lefts = [], y = gap, maxW = 0;
+    var sizes = pageSizes || [], i = 0;
+    while (i < sizes.length) {
+      var row = (columns === 2 && !(coverAlone && i === 0)) ? sizes.slice(i, i + 2) : sizes.slice(i, i + 1);
+      var rowH = 0, rowW = 0, dims = row.map(function (s) {
+        var d = { h: Math.round((s.h || 842) * scale), w: Math.round((s.w || 595) * scale) };
+        rowH = Math.max(rowH, d.h); rowW += d.w; return d;
+      });
+      if (dims.length > 1) rowW += 18;
+      maxW = Math.max(maxW, rowW);
+      var x = 22;
+      dims.forEach(function (d) {
+        offsets.push(y); heights.push(d.h); widths.push(d.w);
+        lefts.push(columns === 2 ? x : null); x += d.w + 18;
+      });
+      y += rowH + gap; i += row.length;
+    }
+    return { offsets: offsets, heights: heights, widths: widths, lefts: lefts,
+      totalHeight: y, totalWidth: maxW + 44, gap: gap, scale: scale, columns: columns };
   }
   function visibleRange(layout, scrollTop, viewportH, overscan) {
     overscan = overscan == null ? 1 : overscan;
