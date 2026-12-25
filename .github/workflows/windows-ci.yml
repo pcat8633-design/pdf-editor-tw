@@ -41,6 +41,9 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Download font and OCR assets
+        run: node scripts/download-assets.js
+
       - name: Fetch llama-server runtime
         run: npm run fetch:llama
 
