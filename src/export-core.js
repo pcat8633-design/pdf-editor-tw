@@ -669,7 +669,7 @@
         if (ann.dataUrl) {
           var b2 = dataUrlToBytes(ann.dataUrl);
           var img2 = /image\/png/.test(ann.dataUrl) ? await doc.embedPng(b2) : await doc.embedJpg(b2);
-          page.drawImage(img2, { x: ann.x, y: ann.y, width: ann.w, height: ann.h, opacity: op,
+          page.drawImage(img2, { x: ann.flipH ? ann.x + ann.w : ann.x, y: ann.y, width: ann.flipH ? -ann.w : ann.w, height: ann.h, opacity: op,
             rotate: ann.rotation ? PDFLib.degrees(ann.rotation) : undefined });
         }
         break;
@@ -677,7 +677,7 @@
       case 'image': case 'signature': {
         var bytes = dataUrlToBytes(ann.dataUrl);
         var img = /image\/png/.test(ann.dataUrl) ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
-        page.drawImage(img, { x: ann.x, y: ann.y, width: ann.w, height: ann.h, opacity: op,
+        page.drawImage(img, { x: ann.flipH ? ann.x + ann.w : ann.x, y: ann.y, width: ann.flipH ? -ann.w : ann.w, height: ann.h, opacity: op,
           rotate: ann.rotation ? PDFLib.degrees(ann.rotation) : undefined });
         break;
       }
