@@ -311,16 +311,40 @@ function bindScrollPageEdit(holder, idx) {
       refreshScrollAnns(idx);
       return;
     }
-    if (tool === 'textsel') {
-      // 選取文字：拖曳流動選取本頁文字（舊版當選擇物件，選不到字=空包）
-      const lines = await B.getTextLines(B.pages[idx]).catch(() => []);
-      const caret = B.caretFromPoint(lines, px, py);
-      drag = { kind: 'textsel', lines, anchor: caret };
-      if (caret) B.setTextSelection(B.selectionFromCarets(lines, caret, caret, idx), true);
+    if (tool === 'textsel' || tool === 'select') {
+      // 與主頁一致：選擇工具點到註解=選註解，沒點到=拖曳選文字。
+      // 舊版連續（單/雙）select 只選註解，wang 實機選不到字。
+      if (tool === 'select') {
+        const hit = B.hitTestPage(idx, px, py);
+        B.selectedId = hit ? hit.id : null;
+        if (B.multiSel) B.multiSel.clear();
+        if (hit) {
+          B.pushHistory();
+          drag = { kind: 'move', ann: hit, last: [px, py], moved: false, ownsHistory: true };
+          refreshScrollAnns(idx);
+          B.updateProps();
+          B.status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
+          return;
+        }
+        refreshScrollAnns(idx);
+        B.updateProps();
+      }
+      // 先同步建立 drag，文字載入期間的 move/up 不遺失（快速拖曳競態）
+      drag = { kind: 'textsel', lines: null, anchor: null,
+        start: [px, py], last: [px, py], ready: false, finished: false };
+      const d = drag;
       B.status('選取文字：拖曳選取第 ' + (idx + 1) + ' 頁文字，放開後 Ctrl+C 複製');
+      const lines = await B.getTextLines(B.pages[idx]).catch(() => []);
+      d.lines = lines;
+      d.anchor = B.caretFromPoint(lines, d.start[0], d.start[1]);
+      d.ready = true;
+      if (d.anchor) B.setTextSelection(B.selectionFromCarets(
+        lines, d.anchor, B.caretFromPoint(lines, d.last[0], d.last[1]), idx), true);
+      if (d.finished && B.selection && B.selection.text)
+        B.status('已選取 ' + B.selection.text.length + ' 字，Ctrl+C 複製');
       return;
     }
-    if (tool === 'select' || tool === 'editannot') {
+    if (tool === 'editannot') {
       const hit = B.hitTestPage(idx, px, py);
       B.selectedId = hit ? hit.id : null;
       if (B.multiSel) B.multiSel.clear();
@@ -360,7 +384,8 @@ function bindScrollPageEdit(holder, idx) {
     }
     const { px, py } = pos(e);
     if (drag.kind === 'textsel') {
-      if (drag.anchor) {
+      drag.last = [px, py];
+      if (drag.ready && drag.anchor) {
         const caret = B.caretFromPoint(drag.lines, px, py);
         if (caret) B.setTextSelection(
           B.selectionFromCarets(drag.lines, drag.anchor, caret, idx), true);
@@ -416,6 +441,9 @@ function bindScrollPageEdit(holder, idx) {
     }
     if (d.kind === 'pan') return;
     if (d.kind === 'textsel') {
+      d.last = [px, py]; d.finished = true;
+      if (d.ready && d.anchor) B.setTextSelection(B.selectionFromCarets(
+        d.lines, d.anchor, B.caretFromPoint(d.lines, px, py), idx), true);
       const sel = B.selection;
       B.status(sel && sel.text
         ? '已選取 ' + sel.text.length + ' 字，Ctrl+C 複製'

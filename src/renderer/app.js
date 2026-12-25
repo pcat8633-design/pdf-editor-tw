@@ -541,6 +541,7 @@ async function renderSecondPage() {
   const holder = $('#page-holder2');
   if (idx < 0 || idx >= pages.length || idx === current && viewMode === 'two') { holder.hidden = true; return; }
   holder.hidden = false;
+  holder.dataset.idx = String(idx);
   const pg = pages[idx];
   const vs = pageViewSize(pg);
   const canvas = $('#page-canvas2');
@@ -838,15 +839,38 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       redrawFn();
       return;
     }
-    if (tool === 'textsel') {
-      const lines = await getTextLines(pages[idx]).catch(() => []);
-      const caret = caretFromPoint(lines, px, py);
-      drag = { kind: 'textsel', idx, lines, anchor: caret };
-      if (caret) setTextSelection(selectionFromCarets(lines, caret, caret, idx), true);
+    if (tool === 'textsel' || tool === 'select') {
+      // 與主頁一致：選擇工具點到註解=選註解，沒點到=拖曳選文字。
+      // 舊版右頁/分割區 select 只選註解，wang 實機選不到字（連續同病見 app3）。
+      if (tool === 'select') {
+        const hit = hitTestPage(idx, px, py);
+        selectedId = hit ? hit.id : null;
+        multiSel.clear();
+        if (hit) {
+          pushHistory();
+          drag = { kind: 'move', ann: hit, last: [px, py], moved: false, idx, ownsHistory: true };
+          redrawFn(); updateProps();
+          status('已選取第 ' + (idx + 1) + ' 頁註解，可拖曳移動、右側改屬性');
+          return;
+        }
+        redrawFn(); updateProps();
+      }
+      // 先同步建立 drag，文字載入期間的 move/up 不遺失（快速拖曳競態）
+      drag = { kind: 'textsel', idx, lines: null, anchor: null,
+        start: [px, py], last: [px, py], ready: false, finished: false };
+      const d = drag;
       status('選取文字：拖曳選取第 ' + (idx + 1) + ' 頁文字，放開後右鍵可加入書籤');
+      const lines = await getTextLines(pages[idx]).catch(() => []);
+      d.lines = lines;
+      d.anchor = caretFromPoint(lines, d.start[0], d.start[1]);
+      d.ready = true;
+      if (d.anchor) setTextSelection(selectionFromCarets(
+        lines, d.anchor, caretFromPoint(lines, d.last[0], d.last[1]), idx), true);
+      if (d.finished && selection && selection.text)
+        status('已選取「' + selection.text.slice(0, 30) + '」，右鍵可加入書籤');
       return;
     }
-    if (tool === 'select' || tool === 'editannot') {
+    if (tool === 'editannot') {
       const hit = hitTestPage(idx, px, py);
       selectedId = hit ? hit.id : null;
       multiSel.clear();
@@ -879,7 +903,8 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
     const { px, py } = pos(e);
     const o = opts();
     if (drag.kind === 'textsel') {
-      if (drag.anchor) {
+      drag.last = [px, py];
+      if (drag.ready && drag.anchor) {
         const caret = caretFromPoint(drag.lines, px, py);
         if (caret) setTextSelection(
           selectionFromCarets(drag.lines, drag.anchor, caret, drag.idx), true);
@@ -935,6 +960,9 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       return;
     }
     if (d.kind === 'textsel') {
+      d.last = [px, py]; d.finished = true;
+      if (d.ready && d.anchor) setTextSelection(selectionFromCarets(
+        d.lines, d.anchor, caretFromPoint(d.lines, px, py), d.idx), true);
       if (selection && selection.text)
         status('已選取「' + selection.text.slice(0, 30) + '」，右鍵可加入書籤');
       return;
@@ -2907,7 +2935,8 @@ function drawContinuousSelection(sel) {
   if (!sel || !sel.rects) return;
   const holders = document.querySelectorAll(
     '#scroll-view .scroll-page[data-idx="' + sel.page + '"], ' +
-    '.split-cont-page[data-idx="' + sel.page + '"]');
+    '.split-cont-page[data-idx="' + sel.page + '"], ' +
+    '#page-holder2[data-idx="' + sel.page + '"]');
   holders.forEach(holder => {
     const inScroll = !!holder.closest('#scroll-view');
     const sv = inScroll && window.ScrollView ? window.ScrollView.getScale() : scale;

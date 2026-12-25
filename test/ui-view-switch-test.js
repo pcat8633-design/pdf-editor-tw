@@ -258,6 +258,59 @@ app.whenReady().then(async () => {
       paneHidden:document.querySelector('#split-pane').hidden}))()`);
     check('再按連續只關連續保留分割', sc3.mode === 'split' && !sc3.cont && !sc3.paneHidden,
       JSON.stringify(sc3));
+
+    /* wang 2026-12-25：預設「選擇」工具拖曳選字（不是 textsel 工具）
+       單頁連續/雙頁連續/分割右邊都要能選，與主頁一致 */
+    const dragSelect = async (selector, scaleExpr) => {
+      await ev(`window.AppBridge.setTool('select');
+        window.AppBridge.setTextSelection(null, true);`);
+      const holderIdx = await ev(`(()=>{const ann=document.querySelector(${JSON.stringify(selector)});
+        const r=ann.getBoundingClientRect(); const sc=${scaleExpr};
+        const y=r.top+90*sc;
+        const fire=(type,x)=>ann.dispatchEvent(new PointerEvent(type,{button:0,pointerId:9,
+          bubbles:true,cancelable:true,clientX:x,clientY:y}));
+        fire('pointerdown',r.left+55*sc);
+        window.__dsFire=fire; window.__dsRect=r; window.__dsScale=sc;
+        const h=ann.closest('[data-idx]');
+        return h?Number(h.dataset.idx):null;})()`);
+      await sleep(700);
+      await ev(`(()=>{const r=window.__dsRect, sc=window.__dsScale;
+        window.__dsFire('pointermove',r.left+300*sc);
+        window.__dsFire('pointerup',r.left+300*sc);})()`);
+      await sleep(500);
+      const info = await ev(`(()=>({text:window.AppBridge.selection&&window.AppBridge.selection.text,
+        page:window.AppBridge.selection&&window.AppBridge.selection.page,
+        boxes:document.querySelectorAll('.sel-box-continuous').length}))()`);
+      info.holderIdx = holderIdx;
+      return info;
+    };
+    await ev(`window.AppBridge.setViewMode('single')`); await sleep(700);
+    await ev(`window.AppBridge.setViewMode('scroll')`); await sleep(900);
+    let ds = await dragSelect('#scroll-view .scroll-page[data-idx="0"] canvas.ann',
+      'window.ScrollView.getScale()');
+    check('單頁連續 選擇工具拖曳選字', ds.text &&
+      ds.text.includes('TOP PAGE ' + (ds.holderIdx + 1)) &&
+      ds.page === ds.holderIdx && ds.boxes > 0, JSON.stringify(ds));
+    await ev(`window.AppBridge.setViewMode('two-scroll')`); await sleep(900);
+    ds = await dragSelect('#scroll-view .scroll-page canvas.ann',
+      'window.ScrollView.getScale()');
+    check('雙頁連續 選擇工具拖曳選字', ds.text &&
+      ds.text.includes('TOP PAGE ' + (ds.holderIdx + 1)) &&
+      ds.page === ds.holderIdx && ds.boxes > 0, JSON.stringify(ds));
+    await ev(`window.AppBridge.setViewMode('split')`); await sleep(900);
+    await ev(`if (window.AppBridge.splitContinuous) document.querySelector('#btn-scroll').click()`);
+    await sleep(900);
+    const splitIdx = await ev(`window.AppBridge.splitPage`);
+    ds = await dragSelect('#overlay2', 'window.AppBridge.scale');
+    check('分割右邊 選擇工具拖曳選字', ds.text &&
+      ds.text.includes('TOP PAGE ' + (splitIdx + 1)) &&
+      ds.page === splitIdx && ds.boxes > 0, JSON.stringify({ ds, splitIdx }));
+    await ev(`window.AppBridge.setViewMode('two')`); await sleep(900);
+    const twoIdx = await ev(`window.AppBridge.current + 1`);
+    ds = await dragSelect('#overlay2', 'window.AppBridge.scale');
+    check('雙頁右頁 選擇工具拖曳選字', ds.text &&
+      ds.text.includes('TOP PAGE ' + (twoIdx + 1)) &&
+      ds.page === twoIdx && ds.boxes > 0, JSON.stringify({ ds, twoIdx }));
     check('console error 0', errs.length === 0, errs.join('; ').slice(0, 200));
   } catch (e) { check('例外', false, e.message); }
   const fail = results.filter(r => !r).length;
