@@ -149,7 +149,8 @@ async function llmReply(messages) {
     },
     messages
   });
-  return r.text || '';
+  if (!r) throw new Error('模型沒有回應');
+  return typeof r === 'string' ? r : (r.text || r.content || '');
 }
 async function makePlan() {
   if (busy || !B.needDoc()) return;
@@ -191,7 +192,13 @@ async function makePlan() {
         setStatus('回覆不是有效 JSON，自動要求模型修正（' + (attempt + 1) + '/2）…');
       }
     }
-    if (!plan) throw new Error('計畫驗證失敗：' + (lastErr || []).join('；'));
+    if (!plan) {
+      const local = Core.localPlan && Core.localPlan(instruction, B.pages.length);
+      if (local) { plan = Core.validatePlan(local, { pageCount: B.pages.length }); }
+      if (!plan || !plan.ok) throw new Error('模型回覆格式不正確（' +
+        ((lastErr || []).join('；') || '沒有可用計畫') +
+        '）。請把指令寫得更具體，或換大一點的模型再試一次。');
+    }
     if (docKey0 !== agentDocKey) { // 產生期間換了文件：存回原文件，不串到新文件
       const st = agentDocStates.get(docKey0) || blankAgentState();
       st.plan = plan; st.status = '動作清單已產生，勾選要執行的再按「執行勾選項目」。';
@@ -203,7 +210,12 @@ async function makePlan() {
     renderPreview();
     setStatus('共 ' + plan.actions.length + ' 項動作，勾選要執行的再按「執行勾選項目」。');
   } catch (e) {
-    setStatus('產生清單失敗：' + errText(e));
+    const local = Core.localPlan && Core.localPlan(instruction, B.pages.length);
+    if (local) {
+      plan = Core.validatePlan(local, { pageCount: B.pages.length });
+      renderPreview();
+      setStatus('模型回覆異常（' + errText(e) + '），已用本機規則產生清單，勾選後按「執行勾選項目」。');
+    } else setStatus('產生清單失敗：' + errText(e));
   } finally { busy = false; }
 }
 function renderPreview() {
