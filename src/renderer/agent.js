@@ -38,18 +38,18 @@ if (host) {
     '先產生譯文預覽，逐段勾選（譯文可直接修改）後才套用；' +
     '套用整批可用一次 Ctrl+Z 復原，存檔時舊英文自檔案底層真移除。' +
     '掃描件無文字層無法定位取代，請先 OCR。也可以在上方指令打「把整份文件翻譯成繁體中文並取代原文」。</p>' +
-    '<div class="row" style="flex-wrap:wrap;gap:6px;align-items:center">' +
-    '<label>範圍 <select id="ai-tr-scope">' +
+    '<div class="ai-tr-controls">' +
+    '<label class="ai-tr-field"><span>範圍</span><select id="ai-tr-scope">' +
     '<option value="selection">選取文字</option>' +
     '<option value="page" selected>目前頁</option>' +
     '<option value="range">頁面範圍</option>' +
     '<option value="doc">整份文件</option></select></label>' +
     '<input id="ai-tr-range" type="text" placeholder="如 1-3,5" style="width:90px" hidden>' +
-    '<label>譯成 <select id="ai-tr-lang">' +
+    '<label class="ai-tr-field"><span>譯成</span><select id="ai-tr-lang">' +
     '<option selected>繁體中文（台灣用語）</option>' +
     '<option>簡體中文</option><option>English</option><option>日本語</option>' +
     '</select></label></div>' +
-    '<div class="row" style="flex-wrap:wrap;gap:6px">' +
+    '<div class="ai-tr-actions">' +
     '<button id="ai-tr-plan">產生翻譯預覽</button>' +
     '<button id="ai-tr-cancel" disabled>取消</button>' +
     '<button id="ai-tr-run" disabled>執行勾選取代</button></div>' +

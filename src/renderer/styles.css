@@ -903,6 +903,13 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 .ai-tab-panel{padding-bottom:var(--sp-4)}
 .ai-tab-panel[hidden]{display:none!important}
 .ai-panel-title{font-size:var(--fs-lg);margin:var(--sp-2) 0}
+/* 翻譯取代控制列：標籤在上、欄位全寬，窄面板不截斷不重疊 */
+.ai-tr-controls{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+.ai-tr-field{display:flex;flex-direction:column;gap:4px;font-size:var(--fs-sm);min-width:0}
+.ai-tr-field select,.ai-tr-controls input{width:100%;min-width:0;box-sizing:border-box;min-height:36px}
+.ai-tr-actions{display:flex;flex-wrap:wrap;gap:6px}
+.ai-tr-actions button{flex:1 1 auto;white-space:nowrap}
+@media (max-width:520px){.ai-tr-controls{grid-template-columns:1fr}}
 #ai-chat-log:empty::before{content:'尚無對話：在下方輸入問題，按「送出」。';
   color:var(--muted);font-size:var(--fs-sm)}
 #ai-agent-log:empty::before{content:'尚無紀錄：下指令產生動作清單後，執行紀錄會出現在這裡。';
