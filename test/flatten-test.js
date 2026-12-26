@@ -110,6 +110,26 @@ function check(name, ok, detail) {
   const d3 = await L.PDFDocument.load(out3);
   check('對照組未壓平仍有 Annots', !!d3.getPage(0).node.get(L.PDFName.of('Annots')));
 
+  // #243 wang：壓平不強制存檔——套用到目前文件、不跳存檔視窗、Ctrl+Z 可復原
+  const appJs = fs.readFileSync(path.join(__dirname, '../src/renderer/app.js'), 'utf8');
+  const flatStart = appJs.indexOf('flattenAll: async () => {');
+  const flatEnd = appJs.indexOf('\n});', flatStart);
+  const flatBody = appJs.slice(flatStart, flatEnd);
+  check('壓平動作存在', flatStart >= 0 && flatEnd > flatStart);
+  check('壓平不呼叫 saveAs（不強制存檔）', !/saveAs\s*\(/.test(flatBody));
+  check('壓平不呼叫 savePdf（不跳存檔視窗）', !/savePdf\s*\(/.test(flatBody));
+  check('壓平套用到目前文件（換來源）', /sources = \[src\]/.test(flatBody));
+  check('壓平前先進歷史（Ctrl+Z 復原）',
+    flatBody.indexOf('pushHistory()') >= 0 &&
+    flatBody.indexOf('pushHistory()') < flatBody.indexOf('sources = [src]'));
+  check('壓平後清掉已烘進頁面的浮水印/頁首頁尾/附件',
+    /watermark: null, headerFooter: null, attachments: \[\]/.test(flatBody));
+  check('歷史項目記住 sources 參照（復原來源）',
+    /function historyEntry\(\) \{ return \{ json: snapshot\(\), sources: sources\.slice\(\) \}; \}/.test(appJs));
+  check('restore 還原 sources', /if \(Array\.isArray\(entry\.sources\)\) sources = entry\.sources\.slice\(\);/.test(appJs));
+  check('undo/redo 用 historyEntry', /redoStack\.push\(historyEntry\(\)\)/.test(appJs) &&
+    /undoStack\.push\(historyEntry\(\)\)/.test(appJs));
+
   console.log(`\nflatten-test: ${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -345,7 +345,8 @@
   function dxfEscape(s) {
     return String(s == null ? '' : s).replace(/[\r\n]+/g, ' ');
   }
-  function entitiesToDxf(entities, layers, blocks) {
+  function entitiesToDxf(entities, layers, blocks, opts) {
+    opts = opts || {};
     var out = [];
     function p(code, val) { out.push(String(code), String(val)); }
     var layerNames = {};
@@ -358,8 +359,16 @@
     p(0, 'SECTION'); p(2, 'HEADER');
     p(9, '$ACADVER'); p(1, 'AC1015');
     p(9, '$DWGCODEPAGE'); p(3, 'ANSI_950');
+    if (opts.units === 'mm') { p(9, '$INSUNITS'); p(70, 4); p(9, '$MEASUREMENT'); p(70, 1); }
     p(0, 'ENDSEC');
     p(0, 'SECTION'); p(2, 'TABLES');
+    var hasDash = entities.some(function (e) { return e.dash && e.dash.length; });
+    if (hasDash) {
+      p(0, 'TABLE'); p(2, 'LTYPE'); p(70, 1);
+      p(0, 'LTYPE'); p(2, 'DASHED'); p(70, 0); p(3, 'Dashed __ __ __');
+      p(72, 65); p(73, 2); p(40, 9.525); p(49, 6.35); p(74, 0); p(49, -3.175); p(74, 0);
+      p(0, 'ENDTAB');
+    }
     p(0, 'TABLE'); p(2, 'LAYER'); p(70, Object.keys(layerNames).length);
     Object.keys(layerNames).forEach(function (name) {
       p(0, 'LAYER'); p(2, dxfEscape(name) || '0'); p(70, 0); p(62, rgbToAci(layerNames[name])); p(6, 'Continuous');
@@ -368,6 +377,15 @@
     function head(type, e) {
       p(0, type); p(8, dxfEscape(e.layer || '0'));
       if (e.color) p(62, rgbToAci(e.color));
+      if (e.dash && e.dash.length) p(6, 'DASHED');
+      if (e.width > 0) {
+        // PDF 線寬 pt -> 出圖線寬（百分之一 mm），吸附標準線寬表
+        var lw100 = e.width * 25.4 / 72 * 100;
+        var std = [0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158, 200, 211];
+        var best = std[0];
+        std.forEach(function (v) { if (Math.abs(v - lw100) < Math.abs(best - lw100)) best = v; });
+        if (best > 0) p(370, best);
+      }
     }
     function writeEntity(e) {
       if (e.type === 'line') {
@@ -427,7 +445,7 @@
     // 回傳 {paths:[{subpaths:[[[x,y]..]],closed,stroke:[r,g,b]|null,fill,width}], images:n}
     var paths = [], images = 0;
     var ctm = [1, 0, 0, 1, 0, 0], stack = [];
-    var stroke = [0, 0, 0], fill = [0, 0, 0], lineWidth = 1;
+    var stroke = [0, 0, 0], fill = [0, 0, 0], lineWidth = 1, dash = null;
     var pending = null; // constructPath 後等 painting op
     function mul(m, n) { // m ∘ n（先 n 後 m）以 pdf.js transform 語意：ctm = args × ctm
       return [m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3],
@@ -435,19 +453,29 @@
         m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5]];
     }
     function pt(x, y) { return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]]; }
+    function comp(v) { // pdf.js 顏色分量可能是 0..1 或 0..255
+      v = Number(v) || 0;
+      return Math.max(0, Math.min(255, Math.round(v > 1 ? v : v * 255)));
+    }
     function colorFrom(args, kind) {
-      if (kind === 'gray') { var v = Math.round(args[0] * 255); return [v, v, v]; }
-      if (kind === 'rgb') return args.slice(0, 3).map(function (v) { return Math.round(v * 255); });
+      var a = Array.prototype.slice.call(args || []);
+      if (kind === 'gray') { var v = comp(a[0]); return [v, v, v]; }
+      if (kind === 'rgb') return [comp(a[0]), comp(a[1]), comp(a[2])];
       if (kind === 'cmyk') {
-        var c = args[0], m = args[1], y = args[2], k = args[3];
+        var f = function (x) { x = Number(x) || 0; return x > 1 ? x / 255 : x; };
+        var c = f(a[0]), m = f(a[1]), y = f(a[2]), k = f(a[3]);
         return [Math.round(255 * (1 - c) * (1 - k)), Math.round(255 * (1 - m) * (1 - k)), Math.round(255 * (1 - y) * (1 - k))];
       }
+      // 通用 setStrokeColor/setFillColor：依分量數判斷
+      if (a.length >= 4) return colorFrom(a, 'cmyk');
+      if (a.length === 3) return colorFrom(a, 'rgb');
+      if (a.length === 1) return colorFrom(a, 'gray');
       return [0, 0, 0];
     }
     for (var i = 0; i < ops.fnArray.length; i++) {
       var fn = ops.fnArray[i], args = ops.argsArray[i] || [];
-      if (fn === OPS.save) stack.push({ ctm: ctm.slice(), stroke: stroke, fill: fill, lineWidth: lineWidth });
-      else if (fn === OPS.restore) { var s = stack.pop(); if (s) { ctm = s.ctm; stroke = s.stroke; fill = s.fill; lineWidth = s.lineWidth; } }
+      if (fn === OPS.save) stack.push({ ctm: ctm.slice(), stroke: stroke, fill: fill, lineWidth: lineWidth, dash: dash });
+      else if (fn === OPS.restore) { var s = stack.pop(); if (s) { ctm = s.ctm; stroke = s.stroke; fill = s.fill; lineWidth = s.lineWidth; dash = s.dash; } }
       else if (fn === OPS.transform) ctm = mul(args, ctm);
       else if (fn === OPS.setLineWidth) lineWidth = args[0];
       else if (fn === OPS.setStrokeRGBColor) stroke = colorFrom(args, 'rgb');
@@ -456,6 +484,9 @@
       else if (fn === OPS.setFillGray) fill = colorFrom(args, 'gray');
       else if (fn === OPS.setStrokeCMYKColor) stroke = colorFrom(args, 'cmyk');
       else if (fn === OPS.setFillCMYKColor) fill = colorFrom(args, 'cmyk');
+      else if (fn === OPS.setStrokeColor || fn === OPS.setStrokeColorN) stroke = colorFrom(args, 'generic');
+      else if (fn === OPS.setFillColor || fn === OPS.setFillColorN) fill = colorFrom(args, 'generic');
+      else if (fn === OPS.setDash) dash = (args[0] && args[0].length) ? Array.prototype.slice.call(args[0]) : null;
       else if (fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject || fn === OPS.paintImageMaskXObject) images++;
       else if (fn === OPS.constructPath) {
         var pathOps = args[0], coords = args[1], ci = 0;
@@ -497,8 +528,11 @@
         if (pending && pending.subpaths.length) {
           var isFill = fn !== OPS.stroke && fn !== OPS.closeStroke;
           var isStroke = fn !== OPS.fill && fn !== OPS.eoFill;
+          // 有效線寬 = 設定線寬 x CTM 縮放（座標已套 CTM，線寬也要）
+          var ctmScale = Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) || 1;
           paths.push({ subpaths: pending.subpaths, closed: pending.closed || isFill,
-            stroke: isStroke ? stroke : null, fill: isFill ? fill : null, width: lineWidth });
+            stroke: isStroke ? stroke : null, fill: isFill ? fill : null,
+            width: lineWidth * ctmScale, dash: isStroke ? dash : null });
         }
         pending = null;
       }
@@ -506,18 +540,32 @@
     }
     return { paths: paths, images: images };
   }
-  function pdfPageToEntities(vec, textItems, pageIndex, yOffset) {
+  // pageGeom: {rotation, width, height}（未旋轉頁面尺寸）。
+  // 建築施工圖常以 rotation=90 存放；不套用旋轉，DXF 圖面會躺著、文字直排。
+  function pdfPageToEntities(vec, textItems, pageIndex, yOffset, pageGeom) {
     var entities = [];
     var vLayer = 'PDF向量-第' + (pageIndex + 1) + '頁';
     var tLayer = 'PDF文字-第' + (pageIndex + 1) + '頁';
+    var rot = pageGeom ? ((pageGeom.rotation % 360) + 360) % 360 : 0;
+    var pw = pageGeom ? pageGeom.width : 0, ph = pageGeom ? pageGeom.height : 0;
+    function xf(p) {
+      var x = p[0], y = p[1];
+      if (rot === 90) return [y, pw - x + (yOffset || 0)];
+      if (rot === 180) return [pw - x, ph - y + (yOffset || 0)];
+      if (rot === 270) return [ph - y, x + (yOffset || 0)];
+      return [x, y + (yOffset || 0)];
+    }
+    var rotAdj = rot === 90 ? -Math.PI / 2 : rot === 180 ? Math.PI : rot === 270 ? Math.PI / 2 : 0;
     vec.paths.forEach(function (path) {
       path.subpaths.forEach(function (sp) {
-        var pts = sp.map(function (p) { return [p[0], p[1] + (yOffset || 0)]; });
+        var pts = sp.map(xf);
         if (pts.length === 2 && !path.closed)
           entities.push({ type: 'line', layer: vLayer, color: path.stroke || path.fill || [0, 0, 0],
+            width: path.width || 0, dash: path.dash || null,
             x1: pts[0][0], y1: pts[0][1], x2: pts[1][0], y2: pts[1][1] });
         else
           entities.push({ type: 'polyline', layer: vLayer, color: path.stroke || path.fill || [0, 0, 0],
+            width: path.width || 0, dash: path.dash || null,
             points: pts, bulges: pts.map(function () { return 0; }), closed: !!path.closed, filled: !!path.fill && !path.stroke });
       });
     });
@@ -525,9 +573,10 @@
       if (!it.str || !it.str.trim()) return;
       var tr = it.transform || [1, 0, 0, 1, 0, 0];
       var size = Math.hypot(tr[2], tr[3]) || it.height || 10;
+      var tp = xf([tr[4], tr[5]]);
       entities.push({ type: 'text', layer: tLayer, color: [0, 0, 0],
-        x: tr[4], y: tr[5] + (yOffset || 0), height: size,
-        rotation: Math.atan2(tr[1], tr[0]), text: it.str });
+        x: tp[0], y: tp[1], height: size,
+        rotation: Math.atan2(tr[1], tr[0]) + rotAdj, text: it.str });
     });
     return entities;
   }
@@ -639,9 +688,14 @@
     r.warnings = warnings;
     return r;
   }
-  function entitiesToDwgBytes(AcadTs, entities) {
+  function entitiesToDwgBytes(AcadTs, entities, opts) {
+    opts = opts || {};
     var doc = new AcadTs.CadDocument();
     doc.header.version = AcadTs.ACadVersion.AC1032;
+    if (opts.units === 'mm') {
+      try { doc.header.insUnits = 4; } catch (e) { /* ignore */ } // Millimeters
+      try { doc.header.measurementUnits = 1; } catch (e) { /* ignore */ }
+    }
     var layerMap = {};
     function getLayer(name, color) {
       name = (name || '0').replace(/[<>\/\\":;?*|=`,]/g, '_') || '0';
@@ -659,6 +713,14 @@
       var layer = getLayer(e.layer, e.color);
       if (layer) ent.layer = layer;
       try { ent.color = new AcadTs.Color(rgbToAci(e.color)); } catch (err) { /* ignore */ }
+      if (e.width > 0) {
+        // LineWeightType 值 = 百分之一 mm，吸附標準表
+        var lw100 = e.width * 25.4 / 72 * 100;
+        var std = [0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106, 120, 140, 158, 200, 211];
+        var best = std[0];
+        std.forEach(function (v) { if (Math.abs(v - lw100) < Math.abs(best - lw100)) best = v; });
+        try { ent.lineWeight = best; } catch (err) { /* ignore */ }
+      }
       doc.modelSpace.entities.add(ent);
     }
     entities.forEach(function (e) {

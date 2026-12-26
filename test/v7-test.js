@@ -154,6 +154,36 @@ function check(name, ok, detail) {
   const docXml = await dz.file('word/document.xml').async('string');
   check('DOCX 版面內容', docXml.includes('Heading1') && docXml.includes('總覽') && docXml.includes('<w:tbl>'));
   check('DOCX styles 存在', !!dz.file('word/styles.xml'));
+
+  /* #238 報價單兩欄價格表 + Word 樣式（欄寬/表頭底色/金額靠右/橫幅） */
+  const quoteItems = [
+    mk('描述', 72, 600, 11, 30), mk('價格', 500, 600, 11, 30),
+    mk('安裝 9000 BTU 分離式冷氣機', 72, 570, 11, 180), mk('$332.50', 470, 570, 11, 60),
+    mk('2 x 吊扇維護', 72, 540, 11, 90), mk('$160.00', 470, 540, 11, 60),
+    mk('更換電熱水器加熱元件', 72, 510, 11, 130), mk('$60.00', 480, 510, 11, 50)];
+  const qb = V7.itemsToBlocks(quoteItems);
+  check('兩欄價格表偵測', qb.length === 1 && qb[0].type === 'table' && qb[0].rows.length === 4,
+    JSON.stringify(qb.map(b => b.type)));
+  check('價格表欄寬與靠右', qb[0].colWidths[0] > qb[0].colWidths[1] * 3 &&
+    qb[0].rowStyles[1][1].align === 'right' && qb[0].rowStyles[0][0].fill === 'F2F2F2');
+  const qdocx = await V7.buildDocxLayout(JSZip, [[
+    { type: 'heading', level: 1, text: '報價單 報價-2025-001',
+      style: { align: 'center', color: 'FFFFFF', fill: '0E6B87', size: 20 } },
+    qb[0]]], 'Quote_報價-2025-001');
+  const qxml = await (await JSZip.loadAsync(qdocx)).file('word/document.xml').async('string');
+  check('DOCX 橫幅底色置中', qxml.includes('0E6B87') && qxml.includes('jc w:val="center"'));
+  check('DOCX 表格欄寬表頭', qxml.includes('<w:tblGrid>') && qxml.includes('F2F2F2') &&
+    qxml.includes('jc w:val="right"') && qxml.includes('tblHeader'));
+  check('DOCX 標題不重複', (qxml.match(/2025-001/g) || []).length === 1);
+  /* OCR 噪聲濾除（wang 4 張報價單）：格線符號/低信心不進 Word、字級夾限 */
+  const ocrB = V7.itemsToBlocks([
+    Object.assign(mk('報價單', 72, 700, 20, 70), { confidence: 90 }),
+    Object.assign(mk('|', 200, 700, 20, 5), { confidence: 95 }),
+    Object.assign(mk('噪聲字', 250, 700, 20, 60), { confidence: 10 }),
+    Object.assign(mk('總計 154,350', 72, 660, 12, 120), { confidence: 88 })]);
+  const ocrText = JSON.stringify(ocrB);
+  check('OCR 噪聲濾除', ocrText.includes('報價單') && !ocrText.includes('噪聲字') &&
+    !ocrText.includes('"|"'), ocrText.slice(0, 200));
   const html = V7.pagesBlocksToHtml([blocks], '測試');
   check('HTML 版面內容', html.includes('<table>') && html.includes('<ul>') && html.includes('總覽'));
   const slide = V7.blocksToSlideLines(blocks);

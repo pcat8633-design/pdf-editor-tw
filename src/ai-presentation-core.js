@@ -1,7 +1,10 @@
 /* AI 製作簡報核心（wang 2026-12-26）：AI 參考開啟的 PDF 先產大綱，
    使用者改好大綱後再產生可編輯 pptx。純邏輯，renderer 與 node 測試共用。
    AI 只負責內容（大綱/條列/講者備註），寫檔用程式組 OOXML；
-   無模型或 AI 回覆不合格時退回書籤/文字啟發式，不變空包彈。 */
+   無模型或 AI 回覆不合格時退回書籤/文字啟發式，不變空包彈。
+   #240 修正：簡報語言可選（繁中/English/Русский，AI 內容與備註依所選
+   語言產生；無模型無法翻譯時明說並以所選語言下標題，不靜默全英文）、
+   來源頁擷取的圖片以圖文版型放入 pptx 對應頁（無圖頁不放）。 */
 (function (global) {
   'use strict';
 
@@ -10,6 +13,82 @@
     intro: { label: '介紹簡報', flow: '亮點、圖表、結論' },
     report: { label: '報告簡報', flow: '背景、現況、分析、結論、建議' }
   };
+  /* 簡報語言（內容語言，與介面語言分開選；預設跟介面，介面未知時繁中） */
+  var LANGUAGES = [
+    { id: 'zh-TW', label: '繁體中文', promptName: '繁體中文（台灣用語）',
+      xmlLang: 'zh-TW' },
+    { id: 'en', label: 'English', promptName: 'English', xmlLang: 'en-US' },
+    { id: 'ru', label: 'Русский', promptName: 'русский язык', xmlLang: 'ru-RU' }
+  ];
+  function normalizeLanguage(v) {
+    var s = String(v || '').toLowerCase();
+    if (s.indexOf('zh') === 0) return 'zh-TW';
+    if (s.indexOf('ru') === 0) return 'ru';
+    if (s.indexOf('en') === 0) return 'en';
+    return 'zh-TW';
+  }
+  function languageById(id) {
+    var want = normalizeLanguage(id);
+    return LANGUAGES.filter(function (l) { return l.id === want; })[0];
+  }
+  /* 各語言固定文案：類型名、結尾、來源頁、無模型未翻譯提示 */
+  var STR = {
+    'zh-TW': {
+      types: { teaching: '教學簡報', intro: '介紹簡報', report: '報告簡報' },
+      closingTeaching: '重點整理', closing: '結論',
+      closingBullets: ['回顧本簡報重點', '確認下一步行動'],
+      pageTitle: function (p) { return '第 ' + p + ' 頁重點'; },
+      source: function (p) { return '來源：原 PDF 第 ' + p + ' 頁'; },
+      imageSource: function (p) { return '圖片來源：原 PDF 第 ' + p + ' 頁'; },
+      untranslated: '尚未翻譯：目前沒有可用模型，無法把原文翻成繁體中文。' +
+        '以下標題先以繁體中文呈現，條列為原文摘錄；啟動模型後重新產生大綱即可取得繁體中文內容。',
+      untranslatedNote: '未翻譯（無模型）：條列為原文摘錄，啟動模型後重新產生可取得繁體中文。'
+    },
+    en: {
+      types: { teaching: 'Teaching presentation', intro: 'Intro presentation',
+        report: 'Report presentation' },
+      closingTeaching: 'Key takeaways', closing: 'Conclusion',
+      closingBullets: ['Review the key points', 'Confirm next steps'],
+      pageTitle: function (p) { return 'Key points — page ' + p; },
+      source: function (p) { return 'Source: original PDF page ' + p; },
+      imageSource: function (p) { return 'Image source: original PDF page ' + p; },
+      untranslated: 'Not translated yet: no model is available to translate the ' +
+        'source text into English. Titles are in English and bullets are original-' +
+        'language excerpts; start a model and regenerate the outline for English content.',
+      untranslatedNote: 'Untranslated (no model): bullets are source excerpts; ' +
+        'start a model and regenerate for English.'
+    },
+    ru: {
+      types: { teaching: 'Учебная презентация', intro: 'Презентация-обзор',
+        report: 'Презентация-отчёт' },
+      closingTeaching: 'Ключевые выводы', closing: 'Заключение',
+      closingBullets: ['Повторите ключевые моменты', 'Подтвердите следующие шаги'],
+      pageTitle: function (p) { return 'Ключевые моменты — страница ' + p; },
+      source: function (p) { return 'Источник: страница ' + p + ' исходного PDF'; },
+      imageSource: function (p) {
+        return 'Источник изображения: страница ' + p + ' исходного PDF'; },
+      untranslated: 'Пока без перевода: нет доступной модели, чтобы перевести ' +
+        'исходный текст на русский язык. Заголовки даны по-русски, пункты — ' +
+        'выдержки из оригинала; запустите модель и создайте структуру заново.',
+      untranslatedNote: 'Без перевода (нет модели): пункты — выдержки из ' +
+        'оригинала; запустите модель и создайте заново для русского текста.'
+    }
+  };
+  function strings(lang) { return STR[normalizeLanguage(lang)]; }
+  function typeLabel(type, lang) {
+    return strings(lang).types[type] || strings(lang).types.teaching;
+  }
+  /* 粗分原文語言（只為判斷退路是否需要未翻譯提示）：漢字/西里爾/拉丁 */
+  function detectTextLanguage(text) {
+    var s = String(text || '');
+    var cjk = (s.match(/[一-鿿]/g) || []).length;
+    var cyr = (s.match(/[Ѐ-ӿ]/g) || []).length;
+    var lat = (s.match(/[A-Za-z]/g) || []).length;
+    if (!cjk && !cyr && !lat) return '';
+    if (cjk >= cyr && cjk * 3 >= lat) return 'zh-TW';
+    if (cyr >= cjk && cyr * 2 >= lat) return 'ru';
+    return 'en';
+  }
   var TEMPLATE_CATEGORIES = [
     { id: 'teaching', label: '教學' }, { id: 'business', label: '商務' },
     { id: 'tech', label: '科技' }, { id: 'engineering', label: '工程' },
@@ -86,14 +165,21 @@
     return Math.max(3, Math.min(30, n));
   }
 
-  /* 大綱提示詞：要求只回 JSON，標來源頁，條列不整段複製 */
+  /* 大綱提示詞：要求只回 JSON，標來源頁，條列不整段複製；
+     內容語言依使用者所選（#240：中文演講不能產出全英文），
+     PDF 是其他語言時也要翻譯後再寫，專有名詞/型號可保留原文。 */
   function buildOutlineMessages(opts) {
     var type = TYPES[opts.type] || TYPES.teaching;
     var pages = clampPages(opts.slideCount);
+    var lang = languageById(opts.language);
     return [
       { role: 'system', content:
         '你是簡報編輯。參考使用者提供的 PDF 內容製作' + type.label +
         '大綱，流程走「' + type.flow + '」。只回 JSON，不要說明文字。' +
+        '【簡報語言】簡報標題、每頁標題、重點條列與講者備註全部必須使用' +
+        lang.promptName + '撰寫；PDF 原文若是其他語言，先理解並翻譯成' +
+        lang.promptName + '再寫，不要直接複製原文語言（產品名、型號、' +
+        '專有名詞可保留原文）。' +
         '格式：{"title":"簡報標題","slides":[{"title":"每頁標題",' +
         '"bullets":["重點條列"],"notes":"講者備註","sourcePage":來源頁碼}]}。' +
         '共 ' + pages + ' 頁（含封面與結尾）。每頁條列 3 到 5 點、每點不超過 40 字，' +
@@ -103,6 +189,7 @@
           clean(opts.userPrompt, 500) + '。' : '') +
         (opts.templateLabel ? '簡報範本風格：' + clean(opts.templateLabel, 40) + '。' : '') },
       { role: 'user', content: '文件名稱：' + (opts.docName || '文件') +
+        '\n簡報語言：' + lang.promptName +
         '\n\nPDF 內容（【第 N 頁】為頁碼標記）：\n' + String(opts.text || '').slice(0, 60000) }
     ];
   }
@@ -127,12 +214,16 @@
       if (!title) return;
       var bullets = (Array.isArray(s.bullets) ? s.bullets : [])
         .map(function (b) { return clean(b, 120); }).filter(Boolean).slice(0, 6);
-      slides.push({
+      var slide = {
         title: title,
         bullets: bullets,
         notes: clean(s.notes, 600),
         sourcePage: Math.max(0, Math.round(Number(s.sourcePage) || 0))
-      });
+      };
+      /* 來源頁擷取的圖片（renderer 放入；AI 大綱本身不帶圖） */
+      if (s.image && (s.image.dataUrl || s.image.data || s.image.base64))
+        slide.image = s.image;
+      slides.push(slide);
     });
     var max = clampPages(opts.slideCount || slides.length || 10);
     if (slides.length > max) slides = slides.slice(0, max);
@@ -143,42 +234,67 @@
     var obj = parseJsonReply(reply);
     var slides = normalizeSlides(obj, opts);
     if (slides.length < 2) throw new Error('AI 大綱頁數不足');
-    return { title: clean(obj.title, 80), slides: slides };
+    return { title: clean(obj.title, 80), slides: slides,
+      language: normalizeLanguage(opts && opts.language) };
   }
 
-  /* 無 AI 退路：用書籤或頁面首行組大綱，條列取該頁前幾行重點 */
+  /* 無 AI 退路：用書籤或頁面首行組大綱，條列取該頁前幾行重點。
+     原文語言與所選簡報語言不同且無模型可翻譯時（#240）：不靜默產出
+     全原文語言——標題/結尾/備註以所選語言呈現，條列保留原文摘錄，
+     並回傳 notice 明說尚未翻譯、啟動模型後重新產生。 */
   function fallbackOutline(opts) {
     var pages = clampPages(opts.slideCount);
+    var lang = normalizeLanguage(opts.language);
+    var S = strings(lang);
     var pageTexts = opts.pageTexts || [];
     var bookmarks = (opts.bookmarks || []).filter(function (b) { return b && b.title; });
-    var slides = [{ title: clean(opts.docName, 80) || '簡報', bullets: [], notes: '', sourcePage: 1 }];
+    /* 取樣先清掉版面標記/說明行，免得中文標記把英文手冊誤判成中文 */
+    var sample = bookmarks.map(function (b) { return b.title; }).join(' ') + ' ' +
+      pageTexts.slice(0, 12).map(function (p) {
+        return linesOf(p).join(' '); }).join(' ');
+    var srcLang = detectTextLanguage(sample);
+    var untranslated = !!srcLang && srcLang !== lang;
+    var note = untranslated ? S.untranslatedNote : '';
+    var slides = [{ title: clean(opts.docName, 80) || typeLabel(opts.type, lang),
+      bullets: untranslated ? [S.untranslatedNote] : [typeLabel(opts.type, lang)],
+      notes: note, sourcePage: 1 }];
     var bodyCount = Math.max(1, pages - 2);
     if (bookmarks.length) {
       var step = Math.max(1, Math.floor(bookmarks.length / bodyCount));
       for (var i = 0; i < bookmarks.length && slides.length <= bodyCount; i += step) {
         var b = bookmarks[i];
-        slides.push({ title: clean(b.title, 80), bullets: bulletsFromPage(pageTexts, b.page),
-          notes: '', sourcePage: (b.page || 0) + 1 });
+        slides.push({
+          title: untranslated ? S.pageTitle((b.page || 0) + 1) : clean(b.title, 80),
+          bullets: bulletsFromPage(pageTexts, b.page),
+          notes: note, sourcePage: (b.page || 0) + 1 });
       }
     } else {
       var total = Math.max(1, pageTexts.length);
       for (var k = 0; k < bodyCount; k++) {
         var p = Math.min(total - 1, Math.floor(k * total / bodyCount));
         var lines = linesOf(pageTexts[p]);
-        slides.push({ title: clean(lines[0], 80) || ('第 ' + (p + 1) + ' 頁'),
-          bullets: lines.slice(1, 5).map(function (t) { return clean(t, 120); }),
-          notes: '', sourcePage: p + 1 });
+        slides.push({
+          title: untranslated ? S.pageTitle(p + 1)
+            : (clean(lines[0], 80) || S.pageTitle(p + 1)),
+          bullets: lines.slice(untranslated ? 0 : 1, untranslated ? 4 : 5)
+            .map(function (t) { return clean(t, 120); }),
+          notes: note, sourcePage: p + 1 });
       }
     }
-    var type = TYPES[opts.type] || TYPES.teaching;
-    slides.push({ title: opts.type === 'teaching' ? '重點整理' : '結論',
-      bullets: [], notes: '', sourcePage: 0 });
-    return { title: slides[0].title, slides: slides, typeLabel: type.label };
+    slides.push({ title: opts.type === 'teaching' ? S.closingTeaching : S.closing,
+      bullets: S.closingBullets.slice(), notes: note, sourcePage: 0 });
+    return { title: slides[0].title, slides: slides, language: lang,
+      typeLabel: typeLabel(opts.type, lang),
+      untranslated: untranslated,
+      notice: untranslated ? S.untranslated : '' };
   }
   function linesOf(pt) {
     return String((pt && pt.text) || '').split('\n')
       .map(function (t) { return t.trim().replace(/^\[x\d+% y\d+%\]\s*/, ''); })
-      .filter(function (t) { return t.length >= 2 && t.indexOf('（每行開頭') !== 0; });
+      .filter(function (t) {
+        return t.length >= 2 && t.indexOf('（每行開頭') !== 0 &&
+          !/^【第 \d+ 頁】$/.test(t);
+      });
   }
   function bulletsFromPage(pageTexts, page) {
     var pt = (pageTexts || []).filter(function (p) { return p.page === page; })[0] ||
@@ -186,17 +302,76 @@
     return linesOf(pt).slice(1, 5).map(function (t) { return clean(t, 120); });
   }
 
-  /* 產生 pptx（16:9）：封面大標、內頁標題+條列+色條、講者備註、來源頁碼 */
+  /* 圖片資料正規化：接受 dataUrl / base64 / Uint8Array，只認 PNG/JPEG
+     （以檔頭判斷，不信任副檔名）；不合格回 null，該頁就不放圖不亂生。 */
+  function imageBytes(img) {
+    if (!img) return null;
+    var bytes = null;
+    try {
+      if (img.data && typeof img.data !== 'string')
+        bytes = img.data instanceof Uint8Array ? img.data : new Uint8Array(img.data);
+      else {
+        var b64 = String(img.dataUrl || img.base64 || img.data || '');
+        var comma = b64.indexOf(',');
+        if (b64.indexOf('data:') === 0 && comma >= 0) b64 = b64.slice(comma + 1);
+        if (!b64) return null;
+        if (typeof Buffer !== 'undefined') bytes = new Uint8Array(Buffer.from(b64, 'base64'));
+        else {
+          var bin = atob(b64);
+          bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        }
+      }
+    } catch (e) { return null; }
+    if (!bytes || bytes.length < 24) return null;
+    var ext = '';
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47)
+      ext = 'png';
+    else if (bytes[0] === 0xFF && bytes[1] === 0xD8) ext = 'jpg';
+    else return null;
+    return { bytes: bytes, ext: ext,
+      width: Math.max(1, Number(img.width) || 4),
+      height: Math.max(1, Number(img.height) || 3),
+      sourcePage: Math.max(0, Math.round(Number(img.sourcePage) || 0)) };
+  }
+
+  /* 產生 pptx（16:9）：封面大標、內頁標題+條列+色條、講者備註、來源頁碼；
+     有來源頁圖片的頁改圖文版型（左文右圖＋圖片來源頁碼），無圖頁維持純文。 */
   async function buildPptx(JSZip, deck) {
     var style = templateById(deck.template || deck.style);
     var slides = normalizeSlides(deck.slides, { slideCount: 30 });
     if (!slides.length) throw new Error('沒有投影片內容');
+    deck = Object.assign({}, deck, { language: normalizeLanguage(deck.language) });
+    /* 圖片去重：同一來源頁圖片被多頁引用時只存一份 media */
+    var media = [], mediaByKey = {};
+    slides.forEach(function (s) {
+      s._img = null;
+      var img = imageBytes(s.image);
+      if (!img) return;
+      if (!img.sourcePage) img.sourcePage = s.sourcePage;
+      var hash = 2166136261;
+      for (var hi = 0; hi < img.bytes.length; hi += Math.max(1, img.bytes.length >> 12)) {
+        hash ^= img.bytes[hi];
+        hash = Math.imul(hash, 16777619);
+      }
+      var key = img.ext + ':' + img.bytes.length + ':' + (hash >>> 0);
+      if (!mediaByKey[key]) {
+        img.name = 'image' + (media.length + 1) + '.' + img.ext;
+        mediaByKey[key] = img;
+        media.push(img);
+      }
+      s._img = mediaByKey[key];
+    });
     var zip = new JSZip();
     var n = slides.length;
     var ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
       '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
       '<Default Extension="xml" ContentType="application/xml"/>' +
+      (media.some(function (m) { return m.ext === 'png'; })
+        ? '<Default Extension="png" ContentType="image/png"/>' : '') +
+      (media.some(function (m) { return m.ext === 'jpg'; })
+        ? '<Default Extension="jpg" ContentType="image/jpeg"/>' : '') +
       '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
       '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>' +
       '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>' +
@@ -234,11 +409,13 @@
       '<p:cSld name="Blank"><p:spTree>' + grpPr() + '</p:spTree></p:cSld></p:sldLayout>');
     zip.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels', relsXml(
       '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>'));
+    media.forEach(function (m) { zip.file('ppt/media/' + m.name, m.bytes); });
     slides.forEach(function (s, idx) {
       zip.file('ppt/slides/slide' + (idx + 1) + '.xml', slideXml(s, idx, style, deck));
       zip.file('ppt/slides/_rels/slide' + (idx + 1) + '.xml.rels', relsXml(
         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide' + (idx + 1) + '.xml"/>'));
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide' + (idx + 1) + '.xml"/>' +
+        (s._img ? '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/' + s._img.name + '"/>' : '')));
       zip.file('ppt/notesSlides/notesSlide' + (idx + 1) + '.xml', notesXml(s, deck));
       zip.file('ppt/notesSlides/_rels/notesSlide' + (idx + 1) + '.xml.rels', relsXml(
         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide' + (idx + 1) + '.xml"/>' +
@@ -287,9 +464,9 @@
       '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>' +
       '<p:txBody><a:bodyPr wrap="square"><a:normAutofit/></a:bodyPr><a:lstStyle/>' + paras + '</p:txBody></p:sp>';
   }
-  function para(text, size, bold, color, bullet) {
+  function para(text, size, bold, color, bullet, xmlLang) {
     return '<a:p>' + (bullet ? '<a:pPr marL="228600" indent="-228600"><a:buChar char="•"/></a:pPr>' : '') +
-      '<a:r><a:rPr lang="zh-TW" sz="' + size + '"' + (bold ? ' b="1"' : '') +
+      '<a:r><a:rPr lang="' + (xmlLang || 'zh-TW') + '" sz="' + size + '"' + (bold ? ' b="1"' : '') +
       '><a:solidFill><a:srgbClr val="' + color + '"/></a:solidFill></a:rPr>' +
       '<a:t>' + esc(text) + '</a:t></a:r></a:p>';
   }
@@ -324,37 +501,66 @@
       default: return rectShape(2, 'Accent', 0, 0, 182880, 6858000, a);
     }
   }
+  /* 圖片以 contain 方式放進指定框（等比例不變形、置中） */
+  function picXml(img, box) {
+    var scale = Math.min(box.cx / img.width, box.cy / img.height);
+    var cx = Math.round(img.width * scale), cy = Math.round(img.height * scale);
+    var x = Math.round(box.x + (box.cx - cx) / 2);
+    var y = Math.round(box.y + (box.cy - cy) / 2);
+    return '<p:pic><p:nvPicPr><p:cNvPr id="10" name="SourceImage"/>' +
+      '<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>' +
+      '<p:blipFill><a:blip r:embed="rId3"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>' +
+      '<p:spPr><a:xfrm><a:off x="' + x + '" y="' + y + '"/>' +
+      '<a:ext cx="' + cx + '" cy="' + cy + '"/></a:xfrm>' +
+      '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>';
+  }
   function slideXml(s, idx, style, deck) {
+    var S = strings(deck.language);
+    var xl = languageById(deck.language).xmlLang;
     var shapes = '';
     shapes += accentShapes(style);
     if (idx === 0) {
-      shapes += textBox(3, 'Title', 914400, 2286000, 10363200, 1371600,
-        para(s.title, 4000, true, style.title));
+      var titleW = s._img ? 5943600 : 10363200;
+      shapes += textBox(3, 'Title', 914400, 2011680, titleW, 1645920,
+        para(s.title, s._img ? 3400 : 4000, true, style.title, false, xl));
       var sub = deck.typeLabel || '';
       if (s.bullets.length) sub = s.bullets.join('　');
-      if (sub) shapes += textBox(4, 'Subtitle', 914400, 3657600, 10363200, 914400,
-        para(sub, 2000, false, style.text));
+      if (sub) shapes += textBox(4, 'Subtitle', 914400, 3749040, titleW, 1371600,
+        para(sub, 1800, false, style.text, false, xl));
+      if (s._img)
+        shapes += picXml(s._img, { x: 6858000, y: 1371600, cx: 4572000, cy: 4114800 });
     } else {
       shapes += textBox(3, 'Title', 685800, 457200, 10820400, 914400,
-        para(s.title, 3200, true, style.title));
-      var paras = s.bullets.map(function (b) { return para(b, 2000, false, style.text, true); }).join('');
-      if (!paras) paras = para('', 2000, false, style.text);
-      shapes += textBox(4, 'Body', 914400, 1600200, 10363200, 4572000, paras);
+        para(s.title, 3200, true, style.title, false, xl));
+      var paras = s.bullets.map(function (b) {
+        return para(b, 2000, false, style.text, true, xl); }).join('');
+      if (!paras) paras = para('', 2000, false, style.text, false, xl);
+      /* 圖文版型：左文右圖；無圖維持全寬條列 */
+      shapes += textBox(4, 'Body', 914400, 1600200,
+        s._img ? 5486400 : 10363200, 4572000, paras);
+      if (s._img)
+        shapes += picXml(s._img, { x: 6858000, y: 1600200, cx: 4572000, cy: 4114800 });
     }
-    if (deck.showSource && s.sourcePage > 0)
+    /* 有圖必標圖片來源頁；無圖時依使用者勾選標來源頁 */
+    if (s._img && s._img.sourcePage > 0)
+      shapes += textBox(5, 'Source', 6858000, 5813560, 4572000, 365760,
+        para(S.imageSource(s._img.sourcePage), 1200, false, style.text, false, xl));
+    else if (deck.showSource && s.sourcePage > 0)
       shapes += textBox(5, 'Source', 914400, 6309360, 9144000, 365760,
-        para('來源：原 PDF 第 ' + s.sourcePage + ' 頁', 1200, false, style.text));
+        para(S.source(s.sourcePage), 1200, false, style.text, false, xl));
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
       '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
       '<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="' + style.bg + '"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>' +
       '<p:spTree>' + grpPr() + shapes + '</p:spTree></p:cSld></p:sld>';
   }
   function notesXml(s, deck) {
+    var S = strings(deck.language);
+    var xl = languageById(deck.language).xmlLang;
     var text = deck.withNotes ? (s.notes || '') : '';
-    if (s.sourcePage > 0) text += (text ? '\n' : '') + '來源：原 PDF 第 ' + s.sourcePage + ' 頁';
+    if (s.sourcePage > 0) text += (text ? '\n' : '') + S.source(s.sourcePage);
     var paras = String(text || '').split('\n').filter(Boolean)
-      .map(function (t) { return para(t, 1400, false, '000000'); }).join('') ||
-      para('', 1400, false, '000000');
+      .map(function (t) { return para(t, 1400, false, '000000', false, xl); }).join('') ||
+      para('', 1400, false, '000000', false, xl);
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
       '<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
       '<p:cSld><p:spTree>' + grpPr() +
@@ -367,6 +573,8 @@
 
   var api = { TYPES: TYPES, STYLES: STYLES, TEMPLATES: TEMPLATES,
     TEMPLATE_CATEGORIES: TEMPLATE_CATEGORIES, QUICK_TAGS: QUICK_TAGS,
+    LANGUAGES: LANGUAGES, normalizeLanguage: normalizeLanguage,
+    typeLabel: typeLabel, detectTextLanguage: detectTextLanguage,
     templateById: templateById, clampPages: clampPages,
     buildOutlineMessages: buildOutlineMessages, parseOutlineReply: parseOutlineReply,
     normalizeSlides: normalizeSlides, fallbackOutline: fallbackOutline, buildPptx: buildPptx };
