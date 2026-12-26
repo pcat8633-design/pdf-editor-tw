@@ -205,13 +205,18 @@ zip.file('word/document.xml', '<?xml version="1.0" encoding="UTF-8" standalone="
 '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>');
 return zip.generateAsync({ type: 'uint8array'});
 }
-async function buildXlsx(JSZip, sheets) { // sheets: [{name, rows:[[cell]]}]
+async function buildXlsx(JSZip, sheets) {
+/* sheets: [{name, rows:[[cell]], colWidths?, rowHeights?, merges?, freeze?}]
+   cell 可為字串/數字，或 {text, value?, type?, style:{bold,italic,strike,
+   size,color,fill,align,valign,wrap,border,numFmt}}（#238 照 PDF 表格樣式）。
+   樣式去重寫入 xl/styles.xml；合併儲存格、欄寬列高、列印 fit-to-page。 */
 var zip = new JSZip();
 var ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
 '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
 '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
 '<Default Extension="xml" ContentType="application/xml"/>' +
-'<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>';
+'<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+'<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>';
 sheets.forEach(function (_, i) {
 ct += '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>';
 });
@@ -224,37 +229,136 @@ sheets.forEach(function (sh, i) {
 wbSheets += '<sheet name="' + esc(sh.name || ('工作表' + (i + 1))).slice(0, 31) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>';
 wbRels += '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>';
 });
+wbRels += '<Relationship Id="rId' + (sheets.length + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>';
 zip.file('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
 '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>' + wbSheets + '</sheets></workbook>');
 zip.file('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
 '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + wbRels + '</Relationships>');
+/* ---- 樣式表（去重） ---- */
+var fonts = [], fills = [], borders = [], numFmts = [], cellXfs = [];
+var fontMap = {}, fillMap = {}, borderMap = {}, fmtMap = {}, xfMap = {};
+function reg(list, map, key, xml) {
+if (map[key] == null) { map[key] = list.length; list.push(xml); }
+return map[key];
+}
+reg(fills, fillMap, 'none', '<fill><patternFill patternType="none"/></fill>');
+reg(fills, fillMap, 'gray125', '<fill><patternFill patternType="gray125"/></fill>');
+function styleIndex(st) {
+st = st || {};
+var fontKey = [st.bold ? 1 : 0, st.italic ? 1 : 0, st.strike ? 1 : 0,
+  st.size || 11, st.color || ''].join('|');
+var fontId = reg(fonts, fontMap, fontKey,
+  '<font>' + (st.bold ? '<b/>' : '') + (st.italic ? '<i/>' : '') +
+  (st.strike ? '<strike/>' : '') + '<sz val="' + (st.size || 11) + '"/>' +
+  (st.color ? '<color rgb="FF' + st.color + '"/>' : '') +
+  '<name val="Microsoft JhengHei"/><family val="2"/></font>');
+var fillId = st.fill ? reg(fills, fillMap, st.fill,
+  '<fill><patternFill patternType="solid"><fgColor rgb="FF' + st.fill +
+  '"/><bgColor rgb="FF' + st.fill + '"/></patternFill></fill>') : 0;
+var b = st.border || '';
+var side = function (name, on, color) {
+  return on ? '<' + name + ' style="thin"><color rgb="FF' + (color || 'BFBFBF') + '"/></' + name + '>'
+            : '<' + name + '/>';
+};
+var borderId = reg(borders, borderMap, b, '<border>' +
+  side('left', b === 'all' || b === 'vertical' || b === 'outer') +
+  side('right', b === 'all' || b === 'vertical' || b === 'outer') +
+  side('top', b === 'all' || b === 'horizontal' || b === 'outer') +
+  side('bottom', b === 'all' || b === 'horizontal' || b === 'outer' ||
+       b === 'bottom' || b === 'bottom-light',
+       b === 'bottom' ? '808080' : 'BFBFBF') + '<diagonal/></border>');
+var fmtId = 0;
+if (st.numFmt) {
+  fmtId = 164 + reg(numFmts, fmtMap, st.numFmt,
+    '<numFmt numFmtId="' + (164 + numFmts.length) + '" formatCode="' + esc(st.numFmt) + '"/>');
+}
+var xfKey = [fontId, fillId, borderId, fmtId, st.align || '', st.valign || 'center',
+  st.wrap ? 1 : 0].join('|');
+return reg(cellXfs, xfMap, xfKey,
+  '<xf numFmtId="' + fmtId + '" fontId="' + fontId + '" fillId="' + fillId +
+  '" borderId="' + borderId + '" xfId="0" applyNumberFormat="1" applyFont="1"' +
+  ' applyFill="1" applyBorder="1" applyAlignment="1"><alignment' +
+  (st.align ? ' horizontal="' + st.align + '"' : '') +
+  ' vertical="' + (st.valign || 'center') + '"' +
+  (st.wrap ? ' wrapText="1"' : '') + '/></xf>');
+}
 var colName = function (n) { var s = ''; n++; while (n > 0) { var m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26);} return s;};
+/* 先掃全部儲存格註冊樣式，再寫工作表 */
+sheets.forEach(function (sh) {
+(sh.rows || []).forEach(function (row) {
+(row || []).forEach(function (cell) {
+if (cell && typeof cell === 'object') cell._s = styleIndex(cell.style);
+});
+});
+});
+zip.file('xl/styles.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+'<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+(numFmts.length ? '<numFmts count="' + numFmts.length + '">' + numFmts.join('') + '</numFmts>' : '') +
+'<fonts count="' + fonts.length + '">' + fonts.join('') + '</fonts>' +
+'<fills count="' + fills.length + '">' + fills.join('') + '</fills>' +
+'<borders count="' + borders.length + '">' + borders.join('') + '</borders>' +
+'<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+'<cellXfs count="' + cellXfs.length + '">' + cellXfs.join('') + '</cellXfs>' +
+'<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>');
 sheets.forEach(function (sh, si) {
 var rowsXml = '';
 (sh.rows || []).forEach(function (row, ri) {
 var cells = '';
-row.forEach(function (cell, ci) {
+(row || []).forEach(function (cell, ci) {
 var ref = colName(ci) + (ri + 1);
-var num = parseFloat(String(cell).replace(/,/g, ''));
-if (cell!== '' &&!isNaN(num) && /^[\d,.\-+]+$/.test(String(cell).trim())) {
-cells += '<c r="' + ref + '"><v>' + num + '</v></c>';
-} else {
-cells += '<c r="' + ref + '" t="inlineStr"><is><t xml:space="preserve">' + esc(cell) + '</t></is></c>';
+var isObj = cell && typeof cell === 'object';
+var text = isObj ? String(cell.text == null ? '' : cell.text) : String(cell == null ? '' : cell);
+var sAttr = isObj && cell._s != null ? ' s="' + cell._s + '"' : '';
+var val = isObj && typeof cell.value === 'number' && isFinite(cell.value) ? cell.value : null;
+if (val === null && !isObj) {
+var num = parseFloat(text.replace(/,/g, ''));
+if (text !== '' && !isNaN(num) && /^[\d,.\-+]+$/.test(text.trim())) val = num;
+}
+if (val !== null) {
+cells += '<c r="' + ref + '"' + sAttr + '><v>' + val + '</v></c>';
+} else if (text !== '') {
+cells += '<c r="' + ref + '"' + sAttr + ' t="inlineStr"><is><t xml:space="preserve">' + esc(text) + '</t></is></c>';
+} else if (sAttr) {
+cells += '<c r="' + ref + '"' + sAttr + '/>';
 }
 });
-rowsXml += '<row r="' + (ri + 1) + '">' + cells + '</row>';
+var ht = sh.rowHeights && sh.rowHeights[ri];
+rowsXml += '<row r="' + (ri + 1) + '"' +
+(ht ? ' ht="' + ht + '" customHeight="1"' : '') + '>' + cells + '</row>';
 });
+var maxCols = Math.max.apply(null, (sh.rows || []).map(function (r) { return (r || []).length; }).concat([0]));
 var colWidths = '';
-var maxCols = Math.max.apply(null, (sh.rows || []).map(function (r) { return r.length; }).concat([0]));
 for (var ci2 = 0; ci2 < maxCols; ci2++) {
+var w = sh.colWidths && sh.colWidths[ci2];
+if (!w) {
 var mx = 8;
-(sh.rows || []).forEach(function (r) { mx = Math.max(mx, String(r[ci2] || '').length * 1.8); });
-colWidths += '<col min="' + (ci2 + 1) + '" max="' + (ci2 + 1) + '" width="' + Math.min(48, mx).toFixed(1) + '" customWidth="1"/>';
+(sh.rows || []).forEach(function (r) {
+var c = (r || [])[ci2];
+var t = c && typeof c === 'object' ? String(c.text || '') : String(c || '');
+mx = Math.max(mx, t.length * 1.8);
+});
+w = Math.min(48, mx);
 }
+colWidths += '<col min="' + (ci2 + 1) + '" max="' + (ci2 + 1) + '" width="' + Number(w).toFixed(1) + '" customWidth="1"/>';
+}
+var mergesXml = '';
+if (sh.merges && sh.merges.length) {
+mergesXml = '<mergeCells count="' + sh.merges.length + '">' + sh.merges.map(function (m) {
+return '<mergeCell ref="' + colName(m.c) + (m.r + 1) + ':' +
+colName(m.c + (m.colSpan || 1) - 1) + (m.r + (m.rowSpan || 1)) + '"/>';
+}).join('') + '</mergeCells>';
+}
+var freeze = sh.freeze === false ? '' :
+'<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>';
 zip.file('xl/worksheets/sheet' + (si + 1) + '.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
 '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-'<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
-'<cols>' + colWidths + '</cols><sheetData>' + rowsXml + '</sheetData></worksheet>');
+'<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' +
+'<sheetViews><sheetView workbookViewId="0" showGridLines="0">' + freeze + '</sheetView></sheetViews>' +
+'<sheetFormatPr defaultRowHeight="18"/>' +
+'<cols>' + colWidths + '</cols><sheetData>' + rowsXml + '</sheetData>' + mergesXml +
+'<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>' +
+'<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>' +
+'</worksheet>');
 });
 return zip.generateAsync({ type: 'uint8array'});
 }

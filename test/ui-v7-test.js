@@ -188,7 +188,7 @@ app.whenReady().then(async () => {
     check('OCR 校正套用', (await ev(`document.querySelector('#ocr-text').value`)).includes('飛行'));
 
     /* 匯出 DOCX 版面分析 */
-    await ev(`document.querySelector('.panel[data-panel="convert"] [data-act="exportDocx"]').closest('.split-menu').hidden = false`);
+    /* #238 Word 已搬到 Office 轉換群組大按鈕，不再藏下拉選單 */
     await clickSel('.panel[data-panel="convert"] [data-act="exportDocx"]');
     await modalOk();
     await sleep(800);

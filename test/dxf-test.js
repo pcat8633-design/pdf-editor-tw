@@ -104,6 +104,41 @@ const SAMPLE_DXF = [
   const dwgPdf = await DxfCore.entitiesToPdf(PDFLib, back.entities, {});
   ok(dwgPdf.length > 1000, 'DWG -> PDF');
 
+  console.log('頁面旋轉（建築施工圖 rotation=90）');
+  const rotVec = { paths: [{ subpaths: [[[0, 0], [842, 1191]]], closed: false, stroke: [0,0,0], fill: null }], images: 0 };
+  const rotEnts = DxfCore.pdfPageToEntities(rotVec,
+    [{ str: '平面圖', transform: [0, 10, -10, 0, 100, 200] }], 0, 0,
+    { rotation: 90, width: 842, height: 1191 });
+  const rl = rotEnts.find(e => e.type === 'line');
+  ok(rl && near(rl.x1, 0, 0.1) && near(rl.y1, 842, 0.1) && near(rl.x2, 1191, 0.1) && near(rl.y2, 0, 0.1),
+    'rot90 線條轉正 ' + JSON.stringify(rl));
+  const rt = rotEnts.find(e => e.type === 'text');
+  ok(rt && near(rt.x, 200, 0.1) && near(rt.y, 742, 0.1) && near(rt.rotation, 0, 0.01),
+    'rot90 文字可讀（水平） ' + JSON.stringify(rt));
+
+  console.log('1:1 mm 單位/線寬/虛線（施工圖轉 CAD）');
+  const mmDxf = DxfCore.entitiesToDxf([
+    { type: 'line', layer: 'WALL', color: [0, 0, 0], width: 0.48, x1: 0, y1: 0, x2: 9000, y2: 0 },
+    { type: 'line', layer: 'OTHER', color: [255, 0, 0], width: 0.24, dash: [6, 3], x1: 0, y1: 100, x2: 9000, y2: 100 },
+    { type: 'text', layer: 'DIM', x: 4000, y: 200, height: 458, rotation: 0, text: '900' },
+  ], null, null, { units: 'mm' });
+  ok(mmDxf.includes('$INSUNITS'), 'DXF $INSUNITS=mm');
+  ok(/\n370\n/.test(mmDxf), 'DXF lineweight 370');
+  ok(mmDxf.includes('DASHED'), 'DXF dashed linetype');
+  const mmBack = DxfCore.parseDxf(mmDxf);
+  const mmLine = mmBack.entities.find(e => e.type === 'line' && e.layer === 'WALL');
+  ok(mmLine && near(mmLine.x2, 9000, 0.1), 'DXF 1:1 mm 座標往返');
+  const mmDwg = DxfCore.entitiesToDwgBytes(AcadTs, [
+    { type: 'line', layer: 'WALL', color: [0, 0, 0], width: 0.48, x1: 0, y1: 0, x2: 9000, y2: 0 },
+  ], { units: 'mm' });
+  const mmDwgBack = DxfCore.dwgBytesToEntities(AcadTs, mmDwg);
+  ok(mmDwgBack.entities.length === 1 && near(mmDwgBack.entities[0].x2, 9000, 0.1), 'DWG 1:1 mm 往返');
+  // 線寬/虛線保留：pdfPageToEntities 帶 width/dash
+  const wEnts = DxfCore.pdfPageToEntities(
+    { paths: [{ subpaths: [[[0, 0], [100, 0]]], closed: false, stroke: [0, 0, 0], fill: null, width: 0.48, dash: [6, 3] }], images: 0 },
+    [], 0, 0);
+  ok(wEnts[0].width === 0.48 && wEnts[0].dash.length === 2, 'width/dash carried');
+
   console.log('錯誤處理');
   let threw = false;
   try { DxfCore.dwgBytesToEntities(AcadTs, new Uint8Array([1, 2, 3])); } catch (e) { threw = true; }

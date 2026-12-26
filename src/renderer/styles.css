@@ -910,6 +910,26 @@ body.rb-fit-3 .rb-ctl-grid select{max-width:76px}
 .split-sm .rb-sm{padding-right:2px}
 .split-sm .split-arrow{width:18px;min-width:18px;height:24px;min-height:24px;margin-top:0;margin-left:-1px}
 
+
+/* #238 Office 轉換群組（wang 核准設計圖）：Word/Excel 大按鈕直接點，
+   淺色卡片底＋彩色自製圖示＋副標，放在 CAD 群組左邊。 */
+.office-convert-group .group-body{gap:6px}
+.rb-lg.office-convert-btn{min-width:92px;padding:6px 8px 4px;border-radius:8px;gap:2px}
+.rb-lg.office-word{background:#eff6ff;border-color:#bfdbfe}
+.rb-lg.office-excel{background:#f0fdf4;border-color:#bbf7d0}
+.rb-lg.office-word:hover{background:#dbeafe;border-color:#93c5fd}
+.rb-lg.office-excel:hover{background:#dcfce7;border-color:#86efac}
+.rb-lg.office-convert-btn .ic{width:calc(var(--rb-icon-lg)*1.08);height:calc(var(--rb-icon-lg)*1.08)}
+.rb-lg.office-convert-btn .rb-label{font-weight:700;white-space:nowrap}
+.rb-lg .rb-sub{font-size:10.5px;line-height:1.2;color:var(--muted);white-space:nowrap}
+body.dark .rb-lg.office-word{background:rgba(37,99,235,.16);border-color:rgba(147,197,253,.45)}
+body.dark .rb-lg.office-excel{background:rgba(22,128,60,.18);border-color:rgba(134,239,172,.42)}
+body.dark .rb-lg.office-word:hover{background:rgba(37,99,235,.28)}
+body.dark .rb-lg.office-excel:hover{background:rgba(22,128,60,.30)}
+body.ribbon-label-icon-only .rb-lg .rb-sub{display:none}
+body.rb-fit-3 .rb-lg.office-convert-btn{min-width:calc(var(--rb-icon-lg) + 16px)}
+body.rb-fit-3 .rb-lg .rb-sub{display:none}
+
 /* ===== #46 新 UI 實作（討論 #86 設計圖落地，2026-12-25）=====
    設計 token：8px 間距基準、四階字級、圓角、淺/深色語意色。
    涵蓋主畫面/ribbon/左右窗格/屬性/偏好/AI/模型管理/列印/對話框，
@@ -1461,8 +1481,20 @@ body.ribbon-label-icon-only .zoom-fit{min-width:calc(var(--rb-icon-lg)*.9 + 14px
   .aux-dl-side{display:none}
 }
 
-/* AI 製作簡報大綱預覽 */
-.aipres-list{overflow:auto;min-height:0;display:flex;flex-direction:column;gap:12px}
+/* AI 製作簡報大綱預覽（#240：寬對話框內容區 overflow:hidden，
+   大綱容器必須撐滿高度、清單在框內捲動，否則後面的頁被裁掉捲不到；
+   底部按鈕列由對話框 flex 固定在可見區） */
+#modal-body:has(>.aipres-outline){display:flex;flex-direction:column;
+  height:100%;box-sizing:border-box;overflow:hidden}
+.aipres-outline{display:flex;flex-direction:column;flex:1 1 auto;
+  min-height:0;height:100%}
+.aipres-outline>.hint{flex:none;margin-top:0}
+.aipres-notice{flex:none;margin:0 0 10px;padding:10px 12px;border-radius:10px;
+  border:1px solid #f59e0b;background:#fffbeb;color:#92400e;line-height:1.55}
+.aipres-list{flex:1 1 auto;overflow-y:auto;overflow-x:hidden;min-height:0;
+  display:flex;flex-direction:column;gap:12px;padding-right:6px;
+  padding-bottom:4px;scrollbar-width:auto}
+.aipres-row{flex:none}
 .aipres-row{border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:var(--card)}
 .aipres-row .aipres-title{flex:1;min-width:0}
 .aipres-bullets{width:100%;box-sizing:border-box;margin:8px 0;resize:vertical}
