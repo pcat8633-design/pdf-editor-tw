@@ -20,7 +20,8 @@ if (host) {
     '<p class="hint">用一句話叫 AI 操作文件：它先產生動作清單給你預覽勾選，' +
     '確認後才執行；整批可用一次 Ctrl+Z 復原。' +
     '例：「把提到『保固』的地方螢光標記，並在第 3 頁加書籤『保固條款』」、' +
-    '「搜尋 Skydio 並跳到第一處」、「在第 1 頁加便箋：待確認金額」。</p>' +
+    '「搜尋 Skydio 並跳到第一處」、「在第 1 頁加便箋：待確認金額」。' +
+    '關鍵字不用打太精準：支援模糊關鍵字，精確找不到會自動放寬同義/近義、部分、近似詞，並明說用了哪個詞。</p>' +
     '<textarea id="ai-agent-input" rows="3" style="width:100%" ' +
     'placeholder="輸入指令，例如：把『警告』螢光標記，每章加書籤"></textarea>' +
     '<div class="row" style="flex-wrap:wrap;gap:6px">' +
@@ -305,25 +306,40 @@ function renderPreview() {
   if (run) run.disabled = false;
 }
 /* ---- 執行器 ---- */
-async function findHits(query, pageIdx) {
-  const hits = [];
+/* 模糊關鍵字（wang：太精準常常失敗）：精確找不到自動依序放寬
+   同義/近義→部分→近似（agent-core fuzzySearchText），全文件只取
+   最低放寬等級的命中，訊息明說實際用了哪個詞。 */
+async function findHits(query, pageIdx, keywords) {
   const from = pageIdx == null ? 0 : pageIdx;
   const to = pageIdx == null ? B.pages.length - 1 : pageIdx;
+  const perPage = [];
   for (let i = from; i <= to; i++) {
     const pg = B.pages[i];
     if (!pg || pg.blank || pg.imageDataUrl) continue;
     const { text, items } = await B.pageText(pg);
-    let at = 0;
-    for (;;) {
-      const idx = text.toLowerCase().indexOf(query.toLowerCase(), at);
-      if (idx < 0) break;
-      const its = items.filter(it => it.end > idx && it.start < idx + query.length);
-      if (its.length) hits.push({ page: i, items: its });
-      at = idx + Math.max(1, query.length);
-      if (hits.length >= 300) return hits;
-    }
+    const r = Core.fuzzySearchText(text, query,
+      { keywords: keywords || [], maxHits: 300 });
+    if (r.matches.length) perPage.push({ page: i, items, result: r });
   }
-  return hits;
+  if (!perPage.length)
+    return { hits: [], level: -1, via: '', relaxed: false, note: '' };
+  const level = Math.min(...perPage.map(x => x.result.level));
+  const hits = [], vias = [];
+  for (const x of perPage) {
+    if (x.result.level !== level) continue;
+    if (vias.indexOf(x.result.via) < 0) vias.push(x.result.via);
+    for (const m of x.result.matches) {
+      const its = x.items.filter(it => it.end > m.start && it.start < m.end);
+      if (its.length) hits.push({ page: x.page, items: its, matched: m.matched });
+      if (hits.length >= 300) break;
+    }
+    if (hits.length >= 300) break;
+  }
+  const via = vias.join('、');
+  const note = level > 0
+    ? '（精確找不到「' + query + '」，已自動放寬用' +
+      Core.FUZZY_LEVELS[level] + '關鍵字「' + via + '」）' : '';
+  return { hits, level, via, relaxed: level > 0, note };
 }
 function itemRect(it) {
   const h = it.height || Math.abs(it.transform[3]) || 10;
@@ -338,11 +354,13 @@ async function execAction(a) {
         (text.trim().slice(0, 300) || '（無文字層）');
     }
     case 'search': {
-      const hits = await findHits(a.query, null);
-      if (!hits.length) return '搜尋「' + a.query + '」：找不到';
+      const found = await findHits(a.query, null, a.keywords);
+      const hits = found.hits;
+      if (!hits.length) return '搜尋「' + a.query + '」：找不到' +
+        '（已試同義/近義、部分、近似關鍵字都沒有，換個說法再試）';
       await B.goPage(hits[0].page);
-      const si = $('#search-input'); if (si) si.value = a.query;
-      return '搜尋「' + a.query + '」：共 ' + hits.length +
+      const si = $('#search-input'); if (si) si.value = found.via || a.query;
+      return '搜尋「' + a.query + '」' + found.note + '：共 ' + hits.length +
         ' 處（第 ' + [...new Set(hits.map(h => h.page + 1))].join('、') +
         ' 頁），已跳到第一處';
     }
@@ -360,9 +378,10 @@ async function execAction(a) {
         w: 320, size: 12, color: a.color || '#d32f2f' }, a.page - 1);
       return '第 ' + a.page + ' 頁已加文字註解';
     case 'add_highlight': {
-      const hits = await findHits(a.query, a.page ? a.page - 1 : null);
+      const found = await findHits(a.query, a.page ? a.page - 1 : null, a.keywords);
+      const hits = found.hits;
       if (!hits.length)
-        throw new Error('找不到「' + a.query + '」，無法螢光標記');
+        throw new Error('找不到「' + a.query + '」（已試同義/近義、部分、近似關鍵字都沒有），無法螢光標記');
       const byPage = {};
       hits.forEach(h => { (byPage[h.page] = byPage[h.page] || [])
         .push(...h.items.map(itemRect)); });
@@ -374,7 +393,7 @@ async function execAction(a) {
           h: Math.max(...rects.map(r => r.y + r.h)) - y,
           rects, color: a.color || '#ffee58', opacity: 0.45 }, Number(p));
       });
-      return '已螢光標記「' + a.query + '」共 ' + hits.length + ' 處';
+      return '已螢光標記「' + a.query + '」' + found.note + '共 ' + hits.length + ' 處';
     }
     case 'add_bookmark': {
       B.extras.bookmarks = B.extras.bookmarks || [];
@@ -458,6 +477,43 @@ function parseRangeInput(v, pageCount) {
   });
   return [...new Set(out)].sort((a, b) => a - b);
 }
+/* #193 每頁排版障礙：圖片與線條（表格格線/分隔線）供 planTranslateLayout
+   避讓；鄰近文字在 collectSegments 另外加入。偵測失敗回空陣列，
+   規劃器仍以頁邊與鄰字限制，不因偵測失敗整批翻譯失敗。 */
+async function pageLayoutObstacles(pi, pg) {
+  const out = [];
+  try {
+    if (window.UxLayer && window.UxLayer.pageImages) {
+      const imgs = await window.UxLayer.pageImages(pi);
+      (imgs || []).forEach(im => {
+        if (im.w > 4 && im.h > 4)
+          out.push({ x: im.x, y: im.y, w: im.w, h: im.h, kind: 'image' });
+      });
+    }
+  } catch (e) { /* 圖片偵測失敗：仍以文字/線條避讓 */ }
+  try {
+    const src = B.sources && B.sources[pg.src];
+    if (src && window.DxfCore && window.pdfjsLib) {
+      const page = await src.doc.getPage(pg.srcIndex + 1);
+      const ops = await page.getOperatorList();
+      const vec = window.DxfCore.extractPdfVectors(ops, window.pdfjsLib.OPS);
+      (vec.paths || []).forEach(path => {
+        if (!path.stroke) return; // 填色多為底色/色塊，不當障礙
+        (path.subpaths || []).forEach(sp => {
+          for (let i = 1; i < sp.length; i++) {
+            const x1 = sp[i - 1][0], y1 = sp[i - 1][1];
+            const x2 = sp[i][0], y2 = sp[i][1];
+            const w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
+            if ((h <= 2.5 && w >= 18) || (w <= 2.5 && h >= 18))
+              out.push({ x: Math.min(x1, x2), y: Math.min(y1, y2),
+                w: Math.max(1, w), h: Math.max(1, h), kind: 'line' });
+          }
+        });
+      });
+    }
+  } catch (e) { /* 線條偵測失敗：仍以圖片/文字避讓 */ }
+  return out;
+}
 async function collectSegments(scope, targetLang) {
   let pageIdxs;
   if (scope === 'doc') pageIdxs = B.pages.map((_, i) => i);
@@ -493,6 +549,10 @@ async function collectSegments(scope, targetLang) {
           text: seg ? seg.text : B.selection.text }];
       }
     }
+    const dims = (B.sources[pg.src] && B.sources[pg.src].dims &&
+      B.sources[pg.src].dims[pg.srcIndex]) || { w: pg.w || 612, h: pg.h || 792 };
+    const pageObstacles = await pageLayoutObstacles(pi, pg);
+    const pageUnits = [];
     blocks.forEach((b, bi) => {
       // 清單逐項拆段：每項對應原位置/欄寬/字級/行距，不擠成一段
       const parts = Core.splitTranslateBlock ? Core.splitTranslateBlock(b) : null;
@@ -506,32 +566,21 @@ async function collectSegments(scope, targetLang) {
         /* 依目前目標語言篩選：切換語言後重新產生預覽會重新篩選，
            不沿用上一個目標語言的判斷（選俄文時中文段落也要翻） */
         if (!Core.isTranslatable(text, targetLang)) return;
-        /* 標題欄寬：原文短標題寬度不足放譯文（擠壓斷字），向右擴到
-           同高其他區塊/頁邊前；一般段落維持原欄寬不侵入圖片欄 */
-        const pageW = pg.w || 612;
-        let rightLimit = pageW - 36;
-        blocks.forEach(o => {
-          if (o === b) return;
-          const overlapY = Math.min(o.y + o.h, u.y + u.h) - Math.max(o.y, u.y);
-          if (overlapY > 2 && o.x > u.x + u.w) rightLimit = Math.min(rightLimit, o.x - 12);
-        });
-        /* 只擴真正大字標題；時刻表等單行列不擴寬壓到圖示/鄰欄（wang 截圖重疊） */
-        const isHeading = (u.fontSize || 12) >= 13;
-        if (isHeading && u.w < 300)
-          u.w = Math.max(u.w, Math.min(rightLimit - u.x, Math.max(300, u.w * 2.4)));
-        /* #193 短標題（如「詳細資訊」字級未達標題門檻）譯俄文變長被
-           小框截斷：單行短中文段落向右擴到鄰欄/頁邊前；時刻表長列
-           不符合短段條件，維持不擴寬不壓圖示。 */
-        const hanCount = (text.match(/[\u3400-\u9fff]/g) || []).length;
-        if (!isHeading && hanCount >= 1 && hanCount <= 8 &&
-            text.length <= 12 && u.w < 220)
-          u.w = Math.max(u.w, Math.min(rightLimit - u.x, Math.max(220, u.w * 3)));
-        segs.push({ id: 'p' + (pi + 1) + 'b' + bi + (parts ? 's' + ui : ''), page: pi,
-          x: u.x, y: u.y, w: u.w, h: u.h, lines: u.lines || null,
+        pageUnits.push({ id: 'p' + (pi + 1) + 'b' + bi + (parts ? 's' + ui : ''),
+          page: pi, x: u.x, y: u.y, w: u.w, h: u.h, lines: u.lines || null,
+          origRect: { x: u.x, y: u.y, w: u.w, h: u.h },
+          pageW: dims.w, pageH: dims.h,
           fontSize: u.fontSize || 12, lineHeight: u.lineHeight || 1.3,
-          bold: !!u.bold, italic: !!u.italic,
-          text, orig: text });
+          bold: !!u.bold, italic: !!u.italic, text, orig: text });
       });
+    });
+    /* 鄰近文字也是障礙：擴寬/增高不得壓到其他段落；自己不算。 */
+    pageUnits.forEach(u => {
+      u.obstacles = pageObstacles.concat(blocks.map(o =>
+        ({ x: o.x, y: o.y, w: o.w, h: o.h, kind: 'text' })),
+        pageUnits.filter(o => o !== u)
+        .map(o => ({ x: o.x, y: o.y, w: o.w, h: o.h, kind: 'text' })));
+      segs.push(u);
     });
   }
   return { segs, noTextPages, pageCount: pageIdxs.length };
@@ -551,14 +600,24 @@ function renderTrPreview() {
       lastPage = it.page;
       html += '<h4 style="margin:8px 0 4px">第 ' + (it.page + 1) + ' 頁</h4>';
     }
+    const layout = it.translated && Core.planTranslateLayout
+      ? Core.planTranslateLayout(it, it.translated, it.obstacles,
+          { w: it.pageW, h: it.pageH }) : null;
+    it.layout = layout;
+    const layoutNote = layout && layout.overflow
+      ? '<br><span class="hint">⚠ 排版放不下：' + esc(layout.reason) +
+        '，已取消勾選；縮短譯文後再勾選</span>'
+      : layout && (layout.shrunk || layout.expanded)
+        ? '<br><span class="hint">排版：字級 ' + layout.size +
+          '，已避開圖片與線條</span>' : '';
     html += '<label class="row" style="gap:6px;align-items:flex-start">' +
       '<input type="checkbox" class="ai-tr-pick" data-i="' + i + '"' +
-      (it.failed ? '' : ' checked') + '>' +
+      (it.failed || (layout && layout.overflow) ? '' : ' checked') + '>' +
       '<span style="flex:1"><span class="hint">' + esc(it.orig) + '</span>' +
       (it.failed
         ? '<br><span class="hint">⚠ ' + esc(it.failReason || '這段沒翻好') +
           '，可手填譯文後勾選</span>'
-        : '') + '<br>' +
+        : '') + layoutNote + '<br>' +
       '<textarea class="ai-tr-text" data-i="' + i + '" rows="2" style="width:100%">' +
       esc(it.translated) + '</textarea></span></label>';
   });
@@ -801,13 +860,25 @@ async function runTranslateReplace() {
       '」），未執行取代。請在預覽改掉中文或取消勾選那幾段，再按執行。');
     return;
   }
+  picks.forEach(p => {
+    p.layout = Core.planTranslateLayout
+      ? Core.planTranslateLayout(p, p.translated, p.obstacles,
+          { w: p.pageW, h: p.pageH }) : null;
+  });
+  const overflowPicks = picks.filter(p => p.layout && p.layout.overflow);
+  const applyPicks = picks.filter(p => !(p.layout && p.layout.overflow));
+  if (!applyPicks.length) {
+    trStatus('勾選的 ' + overflowPicks.length +
+      ' 段排版都放不下，未執行取代，避免壓到圖片或線條。請縮短譯文後再執行。');
+    return;
+  }
   busy = true;
   const viewBefore = captureViewState();
   const before = B.snapshotState();
   B.pushHistory(); // 整批一次 undo
   try {
     const byPage = {};
-    picks.forEach(p => { (byPage[p.page] = byPage[p.page] || []).push(p); });
+    applyPicks.forEach(p => { (byPage[p.page] = byPage[p.page] || []).push(p); });
     Object.keys(byPage).forEach(pi => {
       const pg = B.pages[Number(pi)];
       // 同位置舊的編輯區塊先移除，避免新舊譯文疊在一起
@@ -830,8 +901,9 @@ async function runTranslateReplace() {
       const ctx = canvas.getContext('2d');
       const H = canvas.height;
       const counts = new Map();
-      const x0 = Math.max(0, Math.floor(p.x)), x1 = Math.min(canvas.width - 1, Math.ceil(p.x + p.w));
-      const y0 = Math.max(0, Math.floor(H - (p.y + p.h))), y1 = Math.min(H - 1, Math.ceil(H - p.y));
+      const orc = p.origRect || p;
+      const x0 = Math.max(0, Math.floor(orc.x)), x1 = Math.min(canvas.width - 1, Math.ceil(orc.x + orc.w));
+      const y0 = Math.max(0, Math.floor(H - (orc.y + orc.h))), y1 = Math.min(H - 1, Math.ceil(H - orc.y));
       if (x1 <= x0 || y1 <= y0) return 'transparent';
       let data;
       try { data = ctx.getImageData(x0, y0, x1 - x0 + 1, y1 - y0 + 1).data; }
@@ -851,12 +923,16 @@ async function runTranslateReplace() {
       if (r > 248 && g > 248 && b > 248) return '#ffffff'; // 白底逐行緊貼遮舊字，存檔真刪除後不畫
       return '#' + [r, g, b].map(v => Math.min(255, v).toString(16).padStart(2, '0')).join('');
     };
-    picks.forEach(p => {
-      B.addAnnNoHistory({ type: 'textblock',
-        x: p.x, y: p.y, w: p.w, h: p.h, text: p.translated,
+    applyPicks.forEach(p => {
+      const plan = p.layout || { x: p.x, y: p.y, w: p.w, h: p.h,
         size: Core.fitFontSize(p.fontSize, p.translated, p.w, p.h, p.lineHeight),
-        color: '#000000', align: 'left', lineHeight: Math.min(1.5, Math.max(1.28, p.lineHeight || 1.35)),
-        lineSpacing: Math.min(1.5, Math.max(1.28, p.lineHeight || 1.35)),
+        lineHeight: p.lineHeight || 1.3 };
+      const orc = p.origRect || p;
+      B.addAnnNoHistory({ type: 'textblock',
+        x: plan.x, y: plan.y, w: plan.w, h: plan.h, text: p.translated,
+        size: plan.size,
+        color: '#000000', align: 'left', lineHeight: plan.lineHeight,
+        lineSpacing: plan.lineHeight,
         /* #151 譯文不繼承斜體：中文無斜體字面，存檔以剪切矩陣模擬
            會讓字形歪斜（畫面正常、重開才歪）；粗體維持層級感。 */
         bold: !!p.bold || (p.fontSize || 0) >= 15, italic: false,
@@ -864,18 +940,29 @@ async function runTranslateReplace() {
         bg: sampleBg(p), preserveBackground: true,
         /* 白底貼合文字：逐行緊貼遮蓋，不用整塊框（遮分隔線/表格線/框線） */
         coverRects: (p.lines && p.lines.length)
-          ? p.lines.map(l => ({ x: l.x - 0.5, y: l.y - (l.size || p.fontSize) * 0.22,
-              w: l.w + 1, h: (l.size || p.fontSize) * 1.22 }))
+          ? p.lines.map(l => {
+              const cx = Math.max(orc.x, l.x);
+              const cy = Math.max(orc.y, l.y - (l.size || p.fontSize) * 0.22);
+              return { x: cx, y: cy,
+                w: Math.max(0, Math.min(orc.x + orc.w, l.x + l.w) - cx),
+                h: Math.max(0, Math.min(orc.y + orc.h,
+                  l.y + (l.size || p.fontSize)) - cy) };
+            }).filter(r => r.w > 0 && r.h > 0)
           : null,
-        eraseRect: { x: p.x - 1, y: p.y - 1, w: p.w + 2, h: p.h + 2 },
+        eraseRect: { x: orc.x, y: orc.y, w: orc.w, h: orc.h },
         origText: p.orig, translatedByAgent: true }, p.page);
     });
     B.drawOverlay(); B.buildAnnotList();
-    trStatus('已取代 ' + picks.length + ' 段。存檔時舊英文真移除；' +
-      '不滿意按一次 Ctrl+Z 整批復原。');
-    logTranslate('✓ 翻譯取代 ' + picks.length + ' 段（第 ' +
-      [...new Set(picks.map(p => p.page + 1))].join('、') + ' 頁）');
-    trItems = null; renderTrPreview();
+    trStatus('已取代 ' + applyPicks.length + ' 段。存檔時舊英文真移除；' +
+      '不滿意按一次 Ctrl+Z 整批復原。' +
+      (overflowPicks.length
+        ? '另有 ' + overflowPicks.length +
+          ' 段排版放不下已跳過（保留在預覽，未壓到圖片或線條），縮短譯文後可再執行。'
+        : ''));
+    logTranslate('✓ 翻譯取代 ' + applyPicks.length + ' 段（第 ' +
+      [...new Set(applyPicks.map(p => p.page + 1))].join('、') + ' 頁）' +
+      (overflowPicks.length ? '；排版放不下跳過 ' + overflowPicks.length + ' 段' : ''));
+    trItems = overflowPicks.length ? overflowPicks : null; renderTrPreview();
     restoreViewState(viewBefore); // #74 停留原頁/原捲動
   } catch (e) {
     B.restoreState(before);

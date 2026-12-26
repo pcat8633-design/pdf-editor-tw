@@ -31,7 +31,7 @@
     var lines = [];
     String(text || '').split('\n').forEach(function (para) {
       if (!para) { lines.push(''); return; }
-      var tokens = para.match(/[A-Za-z0-9][A-Za-z0-9._%+\/-]*|\s+|./g) || [];
+      var tokens = para.match(/[\p{L}\p{N}][\p{L}\p{N}._%+\/-]*|\s+|./gu) || [];
       var line = '';
       var push = function () { lines.push(line.replace(/\s+$/, '')); line = ''; };
       tokens.forEach(function (tok) {
@@ -881,6 +881,135 @@
     });
   }
 
+
+  /* 壓平（#243）：把來源頁原有註解／圖章／表單 widget 的外觀串流（/AP /N）
+     畫進頁面內容，之後移除 /Annots 與 AcroForm，定版不可再編輯。
+     無外觀的註解以邊框＋文字內容近似繪出並警告，不靜默丟棄。
+     skipFieldNames：使用者已改值的表單欄位，值由 drawFormValues 畫，不畫舊外觀。 */
+  var flattenCounter = 0;
+  function lookupDict(ctx, dict, name, PDFLib) {
+    var raw = dict.get(PDFLib.PDFName.of(name));
+    if (!raw) return null;
+    var v = ctx.lookup(raw);
+    return v && v.lookup ? v : null;
+  }
+  function annotFieldName(ctx, dict, PDFLib) {
+    var cur = dict, parts = [], guard = 0;
+    while (cur && guard++ < 20) {
+      var t = cur.lookup(PDFLib.PDFName.of('T'));
+      if (t && t.decodeText) parts.unshift(t.decodeText());
+      cur = lookupDict(ctx, cur, 'Parent', PDFLib);
+    }
+    return parts.join('.');
+  }
+  function flattenSourceAnnots(out, page, font, PDFLib, skipFieldNames, onWarning) {
+    var annots = page.node.lookup(PDFLib.PDFName.of('Annots'));
+    if (!annots || !annots.asArray) return 0;
+    var items = annots.asArray().slice();
+    var drawn = 0, approximated = 0;
+    items.forEach(function (item) {
+      var dictRaw = out.context.lookup(item);
+      var dict = dictRaw && dictRaw.lookup ? dictRaw : null;
+      if (!dict) return;
+      var subtypeObj = dict.lookup(PDFLib.PDFName.of('Subtype'));
+      var subtype = subtypeObj && subtypeObj.asString ? subtypeObj.asString().replace('/', '') : '';
+      if (subtype === 'Popup' || subtype === 'Link') return;
+      var flagsObj = dict.lookup(PDFLib.PDFName.of('F'));
+      var flags = flagsObj && flagsObj.asNumber ? flagsObj.asNumber() : 0;
+      if (flags & 2 || flags & 32) return; // Hidden / NoView 不畫
+      if (subtype === 'Widget' && skipFieldNames &&
+          skipFieldNames.indexOf(annotFieldName(out.context, dict, PDFLib)) >= 0) return;
+      var rectArr = dict.lookup(PDFLib.PDFName.of('Rect'));
+      if (!rectArr || !rectArr.asArray || rectArr.asArray().length < 4) return;
+      var rv = rectArr.asArray().map(function (n) {
+        var v = out.context.lookup(n);
+        return v && v.asNumber ? v.asNumber() : 0;
+      });
+      var rx = Math.min(rv[0], rv[2]), ry = Math.min(rv[1], rv[3]);
+      var rw = Math.abs(rv[2] - rv[0]), rh = Math.abs(rv[3] - rv[1]);
+      if (!(rw > 0) || !(rh > 0)) return;
+      var ap = lookupDict(out.context, dict, 'AP', PDFLib);
+      var apN = ap ? ap.get(PDFLib.PDFName.of('N')) : null;
+      var apStream = apN ? out.context.lookup(apN) : null;
+      if (apStream && apStream.dict && !apStream.getContents) {
+        // 按鈕類外觀是狀態字典：依 /AS 選狀態，退回第一個
+        var asObj = dict.lookup(PDFLib.PDFName.of('AS'));
+        var stateRef = (asObj && apStream.get(asObj)) || null;
+        if (!stateRef) {
+          var entries = apStream.entries ? apStream.entries() : [];
+          if (entries.length) stateRef = entries[0][1];
+        }
+        apN = stateRef;
+        apStream = apN ? out.context.lookup(apN) : null;
+      }
+      if (apStream && apStream.dict && apStream.getContents) {
+        var bboxArr = apStream.dict.lookup(PDFLib.PDFName.of('BBox'));
+        var bbox = bboxArr && bboxArr.asArray ? bboxArr.asArray().map(function (n) {
+          var v = out.context.lookup(n);
+          return v && v.asNumber ? v.asNumber() : 0;
+        }) : [0, 0, rw, rh];
+        var matArr = apStream.dict.lookup(PDFLib.PDFName.of('Matrix'));
+        var mat = matArr && matArr.asArray && matArr.asArray().length >= 6
+          ? matArr.asArray().map(function (n) {
+              var v = out.context.lookup(n);
+              return v && v.asNumber ? v.asNumber() : 0;
+            }) : [1, 0, 0, 1, 0, 0];
+        var bw = Math.abs(bbox[2] - bbox[0]) || rw, bh = Math.abs(bbox[3] - bbox[1]) || rh;
+        // R：BBox -> Rect；CTM = R * Matrix^-1（Do 會先套 Matrix）
+        var sx = rw / bw, sy = rh / bh;
+        var R = [sx, 0, 0, sy, rx - Math.min(bbox[0], bbox[2]) * sx, ry - Math.min(bbox[1], bbox[3]) * sy];
+        var det = mat[0] * mat[3] - mat[1] * mat[2];
+        var inv = Math.abs(det) > 1e-9
+          ? [mat[3] / det, -mat[1] / det, -mat[2] / det, mat[0] / det,
+             (mat[2] * mat[5] - mat[3] * mat[4]) / det,
+             (mat[1] * mat[4] - mat[0] * mat[5]) / det]
+          : [1, 0, 0, 1, 0, 0];
+        var ctm = [
+          R[0] * inv[0] + R[2] * inv[1],
+          R[1] * inv[0] + R[3] * inv[1],
+          R[0] * inv[2] + R[2] * inv[3],
+          R[1] * inv[2] + R[3] * inv[3],
+          R[0] * inv[4] + R[2] * inv[5] + R[4],
+          R[1] * inv[4] + R[3] * inv[5] + R[5]
+        ];
+        var resources = lookupDict(out.context, page.node, 'Resources', PDFLib);
+        if (!resources) {
+          resources = out.context.obj({});
+          page.node.set(PDFLib.PDFName.of('Resources'), resources);
+        }
+        var xobjects = lookupDict(out.context, resources, 'XObject', PDFLib);
+        if (!xobjects) {
+          xobjects = out.context.obj({});
+          resources.set(PDFLib.PDFName.of('XObject'), xobjects);
+        }
+        var name = 'FlatAnnot' + (++flattenCounter);
+        xobjects.set(PDFLib.PDFName.of(name), apN);
+        page.pushOperators(
+          PDFLib.pushGraphicsState(),
+          PDFLib.concatTransformationMatrix(ctm[0], ctm[1], ctm[2], ctm[3], ctm[4], ctm[5]),
+          PDFLib.drawObject(name),
+          PDFLib.popGraphicsState());
+        drawn++;
+        return;
+      }
+      // 無外觀：邊框＋內容文字近似（FreeText/Text/Stamp 等），不靜默丟棄
+      var contents = dict.lookup(PDFLib.PDFName.of('Contents'));
+      var text = contents && contents.decodeText ? contents.decodeText() : '';
+      try {
+        page.drawRectangle({ x: rx, y: ry, width: rw, height: rh,
+          borderColor: PDFLib.rgb(0.6, 0.6, 0.6), borderWidth: 0.8, opacity: 0, borderOpacity: 1 });
+        if (text) drawTextBlock(page, font, PDFLib, text, rx + 3, ry + rh - 2,
+          Math.max(8, Math.min(14, rh - 4)), '#000000', Math.max(10, rw - 6));
+        approximated++;
+      } catch (e) { /* 近似失敗由下方警告涵蓋 */ }
+    });
+    page.node.delete(PDFLib.PDFName.of('Annots'));
+    if (approximated && onWarning) {
+      onWarning('有 ' + approximated + ' 個原有註解沒有外觀資料，壓平時以邊框與文字近似繪出，請檢查定版檔。');
+    }
+    return drawn + approximated;
+  }
+
   /* 建立真 AcroForm 欄位（v7 深化）。defs: [{name,fieldType(text/checkbox/dropdown/listbox/
      radiogroup/button/signature),x,y,w,h,page,options,defaultValue,required,readOnly,fontSize,
      multiline,password,comb,maxLength,align,borderColor,bgColor,textColor,borderWidth,
@@ -1457,6 +1586,7 @@
   }
 
   async function buildPdf(opts) {
+    if (opts.flattenAll) opts.flattenForms = true; // 壓平含表單（#243）
     var PDFLib = opts.PDFLib;
     ctxLib = PDFLib;
     var out = await PDFLib.PDFDocument.create({ updateMetadata: false });
@@ -1534,6 +1664,10 @@
           var psz = page.getSize();
           try { page.scale(psz.width * pg.pageScale, psz.height * pg.pageScale); } catch (e) { /* ignore */ }
         }
+        if (opts.flattenAll) {
+          flattenSourceAnnots(out, page, font, PDFLib,
+            Object.keys((opts.formValues || {})[pg.src] || {}), opts.onWarning);
+        }
         if (opts.flattenForms !== false && opts.sourceFields && opts.sourceFields[pg.src]) {
           drawFormValues(page, font, PDFLib, opts.sourceFields[pg.src],
             (opts.formValues || {})[pg.src] || {}, pg.srcIndex);
@@ -1569,7 +1703,7 @@
           }
           continue;
         }
-        if (ann.type === 'link') { linkAnns.push({ ann: ann, page: page }); continue; }
+        if (ann.type === 'link') { if (!opts.flattenAll) linkAnns.push({ ann: ann, page: page }); continue; }
         if (rewrite.replacedAnns.has(ann)) continue;
         try { await drawAnnotation(out, page, ann, { PDFLib: PDFLib, font: font, erased: rewrite.erasedAnns.has(ann) }); }
         catch (e) { skippedAnns++; if (opts.onWarning) opts.onWarning('有註解無法寫入已略過：' + e.message); }
@@ -1662,6 +1796,11 @@
       for (var ai = 0; ai < opts.attachments.length; ai++) {
         try { await out.attach(opts.attachments[ai].bytes, opts.attachments[ai].name, { description: opts.attachments[ai].description || '' }); } catch (e) { /* ignore */ }
       }
+    }
+    if (opts.flattenAll) {
+      // 定版：所有頁面不留註解，文件不留表單定義（#243）
+      out.getPages().forEach(function (p) { p.node.delete(PDFLib.PDFName.of('Annots')); });
+      try { out.catalog.delete(PDFLib.PDFName.of('AcroForm')); } catch (e) { /* ignore */ }
     }
     if (opts.sanitize) {
       out.setTitle(''); out.setAuthor(''); out.setSubject(''); out.setKeywords([]);
@@ -1778,7 +1917,7 @@
   var api = {
     buildPdf: buildPdf, getFormFields: getFormFields, hexToRgb: hexToRgb, wrapLines: wrapLines,
     batchTransform: batchTransform, imposePdf: imposePdf, bookletOrder: bookletOrder,
-    createFormFields: createFormFields, formatPageText: formatPageText
+    createFormFields: createFormFields, formatPageText: formatPageText, flattenSourceAnnots: flattenSourceAnnots
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.ExportCore = api;

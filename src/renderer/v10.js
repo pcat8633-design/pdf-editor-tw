@@ -39,15 +39,28 @@ function showAiErrorDetail(err, modelName) {
   if (pre) pre.textContent = lastAiErrorDetailText;
   if (box) box.hidden = false;
 }
+/* wang 2026-12-26：啟動/停止依目前狀態互斥——使用中啟動灰色不可按、
+   停止可按；未啟動反之；啟動中/停止中兩顆暫時不可按防重複點擊。 */
+function updateLlamaButtons(state) {
+  const start = $('#ai-llama-start'), stop = $('#ai-llama-stop');
+  if (!start || !stop) return;
+  const busy = state === 'starting' || state === 'stopping';
+  start.disabled = busy || state === 'running';
+  stop.disabled = busy || state !== 'running';
+  start.textContent = state === 'starting' ? '啟動中…' : '啟動 llama.cpp';
+  stop.textContent = state === 'stopping' ? '停止中…' : '停止';
+}
 function setAiCurrentModel(name, state) {
   const nameEl = $('#ai-current-model'), badge = $('#ai-current-badge'),
     dot = $('#ai-llama-dot');
   if (nameEl) nameEl.textContent = name || '尚未啟動任何模型';
   if (badge) {
     badge.textContent = state === 'running' ? '使用中'
-      : state === 'starting' ? '啟動中' : '未啟動';
+      : state === 'starting' ? '啟動中'
+      : state === 'stopping' ? '停止中' : '未啟動';
     badge.className = 'mm-badge mm-badge-' + (state || 'idle');
   }
+  updateLlamaButtons(state);
   if (dot) dot.className = 'mm-dot mm-dot-' + (state || 'idle');
   /* 上方一行狀態條與模型頁籤共用同一狀態來源，永遠一致 */
   const sDot = $('#ai-strip-dot'), sText = $('#ai-strip-text'), sBadge = $('#ai-strip-badge');
@@ -56,7 +69,8 @@ function setAiCurrentModel(name, state) {
   if (sText) sText.title = sText.textContent;
   if (sBadge) {
     sBadge.textContent = state === 'running' ? '使用中'
-      : state === 'starting' ? '啟動中' : '未啟動';
+      : state === 'starting' ? '啟動中'
+      : state === 'stopping' ? '停止中' : '未啟動';
     sBadge.className = 'mm-badge mm-badge-' + (state || 'idle');
   }
 }
@@ -117,7 +131,7 @@ aiPane.innerHTML =
   '<select id="ai-llama-model" style="flex:1;min-width:0"></select></div>' +
   '<div class="row" style="flex-wrap:wrap;gap:6px">' +
   '<button id="ai-llama-start">啟動 llama.cpp</button>' +
-  '<button id="ai-llama-stop">停止</button></div>' +
+  '<button id="ai-llama-stop" disabled>停止</button></div>' +
   '<p class="hint" id="ai-llama-status"></p>' +
   '<div class="mm-vc-help" id="ai-vc-help" hidden>' +
   '<b>缺少 Microsoft VC++ runtime？</b>' +
@@ -320,7 +334,7 @@ function applyInferenceStatus(inf) {
     setAiCurrentModel(inf.model, 'running');
     const idx = llamaModels.findIndex(m => m.name === inf.model);
     if (sel && idx >= 0) sel.value = String(idx);
-    if (rel) rel.textContent = '目前模型使用中，總結/翻譯/對話都用它。要換模型，先在選單選已下載模型再按「啟動 llama.cpp」。';
+    if (rel) rel.textContent = '目前模型使用中，總結/翻譯/對話都用它。要換模型，先按「停止」，再選已下載模型按「啟動 llama.cpp」。';
     if (st) st.textContent = 'llama.cpp 就緒：' + inf.model + '（http://localhost:' + (inf.port || 8080) + '/v1），總結/翻譯/對話可直接使用。';
   } else {
     setAiCurrentModel('', 'idle');
@@ -416,6 +430,8 @@ $('#ai-llama-start').addEventListener('click', async () => {
   }
 });
 $('#ai-llama-stop').addEventListener('click', async () => {
+  const cur = $('#ai-current-model');
+  setAiCurrentModel(cur ? cur.textContent : '', 'stopping');
   try { await window.api.modelStop(); } catch (e) { /* ignore */ }
   showAiVcHelp(false);
   await refreshLlamaBox();

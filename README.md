@@ -24,7 +24,8 @@
 
 | 版本 | 說明 |
 | --- | --- |
-| **[v12.10.26（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.26)** | 補下載輔助檔分組卡片新排版、左側選單設定拖曳修復＋往上／往下按鈕。詳見 [RELEASE-v12.10.26.md](RELEASE-v12.10.26.md) |
+| **[v12.10.27（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.27)** | AI 轉 Word/Excel、建築圖與流程圖轉 CAD、設備圖示成圖塊；AI 製作簡報（提示詞＋36 種分類範本）；AI Agent 模糊關鍵字；壓平定版另存；翻譯排版防遮擋；啟動/停止按鈕依狀態灰掉。詳見 [RELEASE-v12.10.27.md](RELEASE-v12.10.27.md) |
+| **[v12.10.26](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.26)** | 補下載輔助檔分組卡片新排版、左側選單設定拖曳修復＋往上／往下按鈕。詳見 [RELEASE-v12.10.26.md](RELEASE-v12.10.26.md) |
 | **[v12.10.25](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.25)** | 整合版：我的模型卡片新排版、快照/縮放排版重排、偏好左欄鍵盤上下選取、偏好設定改齒輪圖示、逐介面英俄翻譯零中文殘留＋長字不疊字、左側選單自訂（顯示勾選/拖曳排序/置頂置底）、語言切換改內建國旗 SVG。詳見 [RELEASE-v12.10.25.md](RELEASE-v12.10.25.md) |
 | **[v12.10.24](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.24)** | 圖片尺寸保留（#99）：快照貼上維持框選原尺寸不再變小、整頁快照維持整頁尺寸；Windows 擷取圖以 96dpi 換算不再變大；調整大小後 Ctrl+C／右鍵複製圖片保留調整後尺寸。詳見 [RELEASE-v12.10.24.md](RELEASE-v12.10.24.md) |
 | **[v12.10.23](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.23)** | 上方 AI 功能列「AI 面板」群組新增「模型管理」入口，點擊直接開啟本機模型下載／啟動，不必先進偏好設定；英文／俄文字典同步。詳見 [RELEASE-v12.10.23.md](RELEASE-v12.10.23.md) |

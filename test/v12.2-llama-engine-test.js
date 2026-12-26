@@ -20,6 +20,12 @@ function ok(c, n) { assert(c, n); passed++; console.log('ok -', n); }
   ok(eng.options.map(o => o[0]).join(',') === 'llama,ollama,api', '偏好引擎三選一');
   const v10 = fs.readFileSync(path.join(__dirname, '../src/renderer/v10.js'), 'utf8');
   ok(v10.includes('id="ai-engine"') && v10.includes('啟動 llama.cpp') && v10.includes('ai-llama-model'), 'AI 面板引擎選單+模型+啟動');
+  /* wang 2026-12-26：啟動/停止依狀態互斥灰掉 */
+  ok(v10.includes("start.disabled = busy || state === 'running'"), '使用中啟動灰色不可按');
+  ok(v10.includes("stop.disabled = busy || state !== 'running'"), '未啟動停止灰色、使用中停止可按');
+  ok(v10.includes("state === 'starting' || state === 'stopping'"), '啟動中/停止中兩顆暫時不可按');
+  ok(v10.includes('id="ai-llama-stop" disabled'), '初始未啟動停止鈕灰色');
+  ok(v10.includes("setAiCurrentModel(cur ? cur.textContent : '', 'stopping')"), '按停止進入停止中狀態');
 
   const requests = [];
   const server = http.createServer((req, res) => {
