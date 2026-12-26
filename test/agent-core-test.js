@@ -152,5 +152,70 @@ check('#193 嚴格提示含車種站名範例',
 check('#193 一般提示也要求不留漢字',
   A.buildTranslateMessages([{id:'p1',text:'潮州'}],'俄文')[0]
     .content.includes('不可留下中文漢字（任何一個都不行）'));
+
+/* 模糊關鍵字（wang 2026-12-26 截圖：太精準常常失敗） */
+check('模糊：精確命中不放寬', (()=>{const r=A.fuzzySearchText('保固期一年','保固');
+  return r.level===0 && !r.relaxed && r.matches[0].matched==='保固';})());
+check('模糊：同義詞自動放寬（保固→保修）', (()=>{const r=A.fuzzySearchText('本產品保修期一年','保固');
+  return r.level===2 && r.relaxed && r.via==='保修' && r.matches[0].start===3;})());
+check('模糊：中英對照（保固→WARRANTY）', A.fuzzySearchText('WARRANTY period','保固').via==='warranty');
+check('模糊：簡體輸入找繁體（螺旋桨→螺旋槳）',
+  A.fuzzySearchText('注意螺旋槳安全','螺旋桨').matches[0].matched==='螺旋槳');
+check('模糊：空白差異正規化', A.fuzzySearchText('保 固 期','保固').level===1);
+check('模糊：AI keywords 優先', A.fuzzySearchText('維修服務中心','保固',{keywords:['維修服務']}).via==='維修服務');
+check('模糊：長詞組部分命中', A.fuzzySearchText('保固條款如下','保固條款說明').matches.length>0);
+check('模糊：英文片語拆詞全中', A.fuzzySearchText('Skydio X2E operator manual','skydio manual').level===3);
+check('模糊：近似容錯一字', A.fuzzySearchText('警告標示：請勿靠近','警吿標示').level===4);
+check('模糊：完全沒有不亂配', A.fuzzySearchText('hello world','xyzqq').matches.length===0);
+check('模糊：放寬說明明說用了哪個詞',
+  A.fuzzyRelaxNote('保固', A.fuzzySearchText('保修期','保固')).includes('保修'));
+check('模糊：keywords 欄位通過驗證', V({actions:[
+  {action:'add_highlight',query:'保固',keywords:['保修','warranty']}]}).ok);
+check('模糊：keywords 型別錯誤拒絕', !V({actions:[
+  {action:'search',query:'保固',keywords:'保修'}]}).ok);
+check('模糊：預覽描述含放寬說明',
+  A.describeAction({action:'search',query:'保固',keywords:['保修']}).includes('自動放寬'));
+check('模糊：prompt 要求 AI 給同義 keywords',
+  A.buildMessages('標記保固',{name:'a.pdf',pageCount:5,currentPage:1,context:''})[0]
+    .content.includes('模糊關鍵字'));
+check('模糊：擴展清單含原詞與同義', A.expandKeywords('保固').includes('保修'));
+
+/* #193 wang 截圖：翻譯排版防遮擋（字級/換行/表格欄寬/圖片線條/溢出） */
+const layoutImg=A.planTranslateLayout(
+  {x:60,y:700,w:180,h:15,fontSize:12},
+  'Подробная информация о расписании поездов',
+  [{x:260,y:650,w:200,h:120,kind:'image'}],{w:612,h:792});
+check('#193 排版避開右方圖片不擴入', !layoutImg.overflow &&
+  layoutImg.x+layoutImg.w<=256 && layoutImg.lines.length>=2);
+const layoutTable=A.planTranslateLayout(
+  {x:60,y:700,w:90,h:30,fontSize:12},
+  'Функция препятствия и описание работы системы',
+  [{x:55,y:690,w:1,h:50,kind:'line'},{x:155,y:690,w:1,h:50,kind:'line'},
+   {x:55,y:689,w:101,h:1,kind:'line'},{x:55,y:739,w:101,h:1,kind:'line'}],
+  {w:612,h:792});
+check('#193 表格欄寬約束不跨格線', layoutTable.inTable &&
+  layoutTable.x>=58 && layoutTable.x+layoutTable.w<=152 &&
+  layoutTable.y>=692 && layoutTable.y+layoutTable.h<=737);
+check('#193 表格內自動縮字適框', layoutTable.size<12 && !layoutTable.overflow);
+const layoutLine=A.planTranslateLayout(
+  {x:60,y:700,w:220,h:15,fontSize:12},
+  'Подробная информация о расписании поездов и безопасности полёта',
+  [{x:40,y:682,w:500,h:1,kind:'line'}],{w:612,h:792});
+check('#193 換行不壓下方分隔線', layoutLine.overflow || layoutLine.y>=686);
+const layoutOverflow=A.planTranslateLayout(
+  {x:60,y:700,w:70,h:15,fontSize:12},
+  'Подробная информация о расписании поездов и безопасности полёта '.repeat(4),
+  [{x:140,y:650,w:200,h:120,kind:'image'},
+   {x:40,y:682,w:500,h:1,kind:'line'}],{w:612,h:792});
+check('#193 放不下標溢出不靜默套用', layoutOverflow.overflow===true &&
+  /放不下/.test(layoutOverflow.reason));
+check('#193 俄文單字整體換行不斷字',
+  A.wrapTranslateText('Функция препятствия',90,12).every(l=>
+    l==='Функция'||l==='препятствия'));
+const layoutHeading=A.planTranslateLayout(
+  {x:60,y:700,w:120,h:28,fontSize:24,bold:true},
+  'Начало работы',[],{w:612,h:792});
+check('#193 標題安全擴寬不亂縮', !layoutHeading.overflow &&
+  layoutHeading.size>=20 && layoutHeading.w>120);
 console.log(pass + '/' + (pass + fail));
 process.exit(fail ? 1 : 0);

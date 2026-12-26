@@ -1755,7 +1755,7 @@ function wrapCanvas(ctx, text, maxW) {
   String(text || '').split('\n').forEach(para => {
     if (!para) { out.push(''); return; }
     // 英文單字不斷字：Latin 詞整體換行，CJK 逐字可斷
-    const tokens = para.match(/[A-Za-z0-9][A-Za-z0-9._%+\/-]*|\s+|./g) || [];
+    const tokens = para.match(/[\p{L}\p{N}][\p{L}\p{N}._%+\/-]*|\s+|./gu) || [];
     let line = '';
     const push = () => { out.push(line.replace(/\s+$/, '')); line = ''; };
     for (const tok of tokens) {
@@ -2905,6 +2905,55 @@ async function rangeModal(title, hint) {
   if (!ok) return null;
   const idx = Core2.parsePageRange($('#range-input').value, pages.length);
   return idx.length ? idx : null;
+}
+/* #238 第二期：匯出對話框 AI 辨識勾選 + 視覺模型呼叫。
+   勾選才送圖給目前模型；模型不是視覺/未啟動/回覆驗證失敗，
+   一律退回幾何版面辨識並在狀態列明說，不變空包彈。 */
+async function aiConvertRangeModal(title, hint) {
+  const ok = await showModal(title,
+    '<div class="row"><label>頁面範圍</label><input id="range-input" type="text" value="1-' + pages.length + '"></div>' +
+    '<div class="row"><label>AI 辨識</label><input id="ai-convert-use" type="checkbox" checked>' +
+    '<span class="hint">用目前啟動的視覺模型看圖辨識；沒有視覺模型時自動退回版面辨識</span></div>' +
+    '<p class="hint">格式：1-3,5,8-（共 ' + pages.length + ' 頁）' + (hint ? '<br>' + hint : '') + '</p>');
+  if (!ok) return null;
+  const idx = Core2.parsePageRange($('#range-input').value, pages.length);
+  return idx.length ? { idx, useAi: $('#ai-convert-use').checked } : null;
+}
+async function aiConvertVision(kind, pg) {
+  const Llm = window.LlmCore, C = window.AiConvertCore;
+  if (!Llm || !C || !window.api || !window.api.llmChat)
+    return { parsed: null, note: 'AI 核心未載入，退回版面辨識' };
+  const cfg = Llm.normalizeConfig(store.prefs || {});
+  const invalid = Llm.validateConfig(cfg);
+  if (invalid) return { parsed: null, note: 'AI 未就緒（' + invalid + '），退回版面辨識' };
+  const modelName = cfg.engine === 'api' ? cfg.apiModel
+    : cfg.engine === 'llama' ? cfg.llamaModel : cfg.ollamaModel;
+  if (!Llm.isVisionModelName(modelName))
+    return { parsed: null, note: '目前模型不是視覺模型，退回版面辨識' };
+  try {
+    const vs = pageViewSize(pg);
+    const scale = Math.min(200 / 72, 1280 / Math.max(1, vs.w));
+    const { canvas } = await renderPageToCanvas(pg, scale);
+    const img = canvas.toDataURL('image/jpeg', 0.85);
+    const messages = Llm.attachImages(
+      [{ role: 'user', content: C.aiPrompt(kind) }], [img], cfg.engine);
+    const r = await window.api.llmChat({
+      id: 'ai-convert-' + Date.now(),
+      config: {
+        llmEngine: cfg.engine, llmApiBaseUrl: cfg.apiBaseUrl,
+        llmApiKey: cfg.apiKey, llmApiModel: cfg.apiModel,
+        llmOllamaUrl: cfg.ollamaUrl, llmOllamaModel: cfg.ollamaModel,
+        llmLlamaUrl: cfg.llamaUrl, llmLlamaModel: cfg.llamaModel,
+        llmStream: false, llmReasoningEffort: 'none', llmMaxTokens: 4096
+      },
+      messages
+    });
+    const parsed = C.parseAiStructure(r && r.text, kind);
+    if (!parsed) return { parsed: null, note: 'AI 回覆無法驗證，退回版面辨識' };
+    return { parsed, note: 'AI 辨識完成', imgW: canvas.width, imgH: canvas.height, vs };
+  } catch (e) {
+    return { parsed: null, note: 'AI 辨識失敗，退回版面辨識' };
+  }
 }
 let progressCancelled = false;
 function showProgress(title) {
@@ -4595,12 +4644,13 @@ async function saveAs(onlyIndices, defaultName, extraOpts, transform) {
     let bytes = await buildOutput(onlyIndices, extraOpts);
     if (transform) bytes = await transform(bytes);
     const saved = await window.api.savePdf(bytes, defaultName || defaultSaveName());
-    if (saved && !onlyIndices && sources[0] && /[\\/]/.test(String(saved))) {
+    const keepWorking = !!(extraOpts && extraOpts.keepWorkingFile);
+    if (saved && !onlyIndices && !keepWorking && sources[0] && /[\\/]/.test(String(saved))) {
       // 另存後更新原路徑，後續 Ctrl+S 存到新位置（#7）
       sources[0].path = String(saved);
       sources[0].name = String(saved).split(/[\\/]/).pop();
     }
-    if (saved && !onlyIndices) markClean();
+    if (saved && !onlyIndices && !keepWorking) markClean();
     status(saved ? '已儲存：' + saved : '已取消儲存');
     return saved;
   } catch (err) {
@@ -6867,8 +6917,15 @@ Object.assign(actions, {
   },
   flattenAll: async () => {
     if (!needDoc()) return;
-    await saveAs(null, defaultSaveName('-扁平化'), { flattenForms: true });
-    status('已扁平化另存（註解與表單固定在頁面上）');
+    const ok = await showModal('壓平另存',
+      '<p>把註解、表單填寫與圖章壓進頁面內容，另存成定版檔。</p>' +
+      '<p><b>壓平後不可逆</b>：定版檔的註解與表單不能再編輯或填寫，連結會移除，數位簽章會失效。</p>' +
+      '<p>原檔不會被覆蓋，目前開啟的文件也不會切換到定版檔。</p>',
+      '壓平另存');
+    if (!ok) return;
+    const saved = await saveAs(null, defaultSaveName('-壓平'),
+      { flattenAll: true, flattenForms: true, keepWorkingFile: true });
+    if (saved) status('已壓平另存（註解、表單與圖章固定在頁面上）');
   }
 });
 
@@ -7045,42 +7102,170 @@ Object.assign(actions, {
       '<div class="row"><label>輸出格式</label><select id="cad-fmt">' +
       '<option value="dxf">DXF（通用交換格式）</option><option value="dwg">DWG（R2018）</option></select></div>' +
       '<div class="row"><label>頁面範圍</label><input id="cad-range" type="text" value="1-' + pages.length + '"></div>' +
-      '<p class="hint">抽取 PDF 向量路徑與文字，向量/文字分圖層、多頁上下排列。掃描圖（圖片）沒有向量，無法轉成可編輯線條。</p>');
+      '<div class="row"><label>圖種</label><select id="cad-kind">' +
+      '<option value="auto">自動判斷</option><option value="arch">建築圖（牆/門/窗/尺寸）</option>' +
+      '<option value="flow">流程圖（框/菱形/箭頭）</option></select></div>' +
+      '<div class="row"><label>AI 辨識</label><input id="cad-ai" type="checkbox" checked>' +
+      '<span class="hint">掃描圖用視覺模型辨識牆/門/窗/尺寸或流程圖框/菱形/箭頭；向量圖自動分層</span></div>' +
+      '<div class="row"><label>設備圖塊</label><input id="cad-equip" type="checkbox" checked>' +
+      '<span class="hint">設備圖示（閥門/泵浦/馬達/開關等）辨識成 CAD 圖塊，同類共用一個圖塊重複插入</span></div>' +
+      '<p class="hint">抽取 PDF 向量路徑與文字，依圖種分圖層、多頁上下排列。掃描圖辨識結果僅供底圖參考，尺寸須核對。</p>');
     if (!ok) return;
     const fmt = $('#cad-fmt').value;
+    const useAiCad = $('#cad-ai').checked;
+    const useEquip = $('#cad-equip').checked;
+    const cadKind = $('#cad-kind').value;
     const idx = Core2.parsePageRange($('#cad-range').value, pages.length);
     if (!idx.length) return;
     status('抽取向量中…');
     try {
-      let entities = [], totalPaths = 0, totalImages = 0, yOffset = 0;
+      let entities = [], totalPaths = 0, totalImages = 0, yOffset = 0, aiNote = '';
+      let equipBlocks = [], equipInserts = [];
       for (const i of idx) {
         const pg = pages[i];
-        if (pg.blank || pg.imageDataUrl) { totalImages++; continue; }
+        const vs0 = pageViewSize(pg);
+        if (pg.blank || pg.imageDataUrl) {
+          totalImages++;
+          // #238 第二期：掃描頁接視覺模型辨識牆/門/窗/尺寸
+          if (useAiCad && !pg.blank) {
+            status('AI 辨識掃描圖中（第 ' + (i + 1) + ' 頁）…');
+            const r = await aiConvertVision(cadKind === 'flow' ? 'flow' : 'arch', pg);
+            if (r.parsed) {
+              const ae = (cadKind === 'flow'
+                ? window.AiConvertCore.flowAiToEntities(r.parsed,
+                    { imgW: r.imgW, imgH: r.imgH, pageW: vs0.w, pageH: vs0.h, yOffset })
+                : window.AiConvertCore.archAiToEntities(r.parsed,
+                    { imgW: r.imgW, imgH: r.imgH, pageW: vs0.w, pageH: vs0.h, yOffset }));
+              entities = entities.concat(ae.entities);
+              if (useEquip && r.parsed.symbols && r.parsed.symbols.length) {
+                const eb = window.AiConvertCore.equipSymbolsToBlocks(r.parsed.symbols,
+                  { imgW: r.imgW, imgH: r.imgH, pageW: vs0.w, pageH: vs0.h, yOffset });
+                equipBlocks = equipBlocks.concat(eb.blocks); equipInserts = equipInserts.concat(eb.inserts);
+              }
+              aiNote = '，AI 掃描辨識 ' + ae.entities.length + ' 個圖元';
+            } else aiNote = '，' + r.note;
+          }
+          yOffset -= (vs0.h + 50);
+          continue;
+        }
         const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
         const vp = page.getViewport({ scale: 1 });
         const ops = await page.getOperatorList();
         const vec = window.DxfCore.extractPdfVectors(ops, pdfjsLib.OPS);
         totalPaths += vec.paths.length; totalImages += vec.images;
         const { items } = await pageText(pg);
-        entities = entities.concat(window.DxfCore.pdfPageToEntities(vec, items, i, yOffset));
+        if (!vec.paths.length && useAiCad) {
+          // 無向量頁（掃描型 PDF）同樣走 AI 辨識
+          status('AI 辨識掃描圖中（第 ' + (i + 1) + ' 頁）…');
+          const r = await aiConvertVision(cadKind === 'flow' ? 'flow' : 'arch', pg);
+          if (r.parsed) {
+            const ae = (cadKind === 'flow'
+              ? window.AiConvertCore.flowAiToEntities(r.parsed,
+                  { imgW: r.imgW, imgH: r.imgH, pageW: vp.width, pageH: vp.height, yOffset })
+              : window.AiConvertCore.archAiToEntities(r.parsed,
+                  { imgW: r.imgW, imgH: r.imgH, pageW: vp.width, pageH: vp.height, yOffset }));
+            entities = entities.concat(ae.entities);
+            if (useEquip && r.parsed.symbols && r.parsed.symbols.length) {
+              const eb = window.AiConvertCore.equipSymbolsToBlocks(r.parsed.symbols,
+                { imgW: r.imgW, imgH: r.imgH, pageW: vp.width, pageH: vp.height, yOffset });
+              equipBlocks = equipBlocks.concat(eb.blocks); equipInserts = equipInserts.concat(eb.inserts);
+            }
+            aiNote = '，AI 掃描辨識 ' + ae.entities.length + ' 個圖元';
+          } else aiNote = '，' + r.note;
+        } else {
+          entities = entities.concat(window.DxfCore.pdfPageToEntities(vec, items, i, yOffset));
+        }
         yOffset -= (vp.height + 50);
       }
-      if (!totalPaths) {
+      if (!entities.length) {
         await showModal('PDF 轉 CAD', '<p>選取頁面沒有向量路徑' +
           (totalImages ? '，只有圖片（掃描圖）' : '') +
-          '，無法轉成可編輯的 CAD 線條。</p><p class="hint">掃描圖請先 OCR 或重新描圖；向量型 PDF（CAD 出圖、繪圖軟體匯出）才能轉換。</p>');
-        status('PDF 轉 CAD：無向量，已取消');
+          '，AI 辨識也沒有結果，無法轉成可編輯的 CAD 線條。</p>' +
+          '<p class="hint">請確認已啟動視覺模型（模型管理下載後自行挑選 mmproj），或改用向量型 PDF。</p>');
+        status('PDF 轉 CAD：無向量且 AI 無結果，已取消');
         return;
+      }
+      // #238 建築語意分層（牆/門/窗/尺寸）+ 比例校正；無 AI 模型時用幾何辨識
+      let archNote = aiNote;
+      if (window.AiConvertCore) {
+        // AI 掃描辨識圖元已有語意圖層，不再被幾何分類覆蓋
+        const aiEnts = entities.filter(e => ['WALL', 'DOOR', 'WINDOW', 'DIM',
+          'FLOW_BOX', 'FLOW_DECISION', 'FLOW_ARROW', 'FLOW_TEXT'].includes(e.layer));
+        const vecEnts = entities.filter(e => !aiEnts.includes(e));
+        // 圖種自動判斷：先試流程圖，框+菱形夠多就用流程圖分層，否則建築分層
+        let cls;
+        if (cadKind === 'flow') cls = window.AiConvertCore.classifyFlowEntities(vecEnts);
+        else if (cadKind === 'arch') cls = window.AiConvertCore.classifyArchEntities(vecEnts);
+        else {
+          const fc = window.AiConvertCore.classifyFlowEntities(vecEnts);
+          cls = (fc.boxes + fc.diamonds >= 2 && fc.diamonds >= 1)
+            ? fc : window.AiConvertCore.classifyArchEntities(vecEnts);
+        }
+        entities = cls.entities.concat(aiEnts);
+        const sc = window.AiConvertCore.estimateScale(entities);
+        const counts = {};
+        entities.forEach(e => { counts[e.layer] = (counts[e.layer] || 0) + 1; });
+        archNote += '，分層 ' + Object.entries(counts).map(([k, v]) => k + ' ' + v).join('/') +
+          (sc ? '，比例約 ' + sc.mmPerUnit.toFixed(2) + ' mm/單位' : '');
+      }
+      // 設備圖塊：向量圖重複小圖示也歸成圖塊；圖塊清單預覽校正後才寫檔
+      if (useEquip && window.AiConvertCore) {
+        const det = window.AiConvertCore.detectRepeatedSymbols(entities);
+        if (det.inserts.length) {
+          entities = det.entities;
+          equipBlocks = equipBlocks.concat(det.blocks);
+          equipInserts = equipInserts.concat(det.inserts);
+        }
+        // 同名圖塊去重（多頁 AI 辨識）
+        const seenB = {};
+        equipBlocks = equipBlocks.filter(b => !(b.name in seenB) && (seenB[b.name] = 1));
+        if (equipInserts.length) {
+          const sum = window.AiConvertCore.summarizeBlocks(equipBlocks, equipInserts);
+          const typeOptsFor = (cur) => Object.entries(window.AiConvertCore.EQUIP_TYPES)
+            .map(([k, v]) => '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + v.label + '</option>').join('');
+          const rows = sum.map((g, gi) =>
+            '<div class="row"><input type="checkbox" id="eq-use-' + gi + '" checked>' +
+            '<label>' + esc(g.label) + '（' + esc(g.name) + '）× ' + g.count + '</label>' +
+            (g.uncertain ? '<span class="hint" style="background:#fff3cd">不確定 ' + g.uncertain + ' 個，請核對</span>' : '') +
+            '<select id="eq-type-' + gi + '">' + typeOpts + '</select></div>').join('');
+          const okEq = await showModal('設備圖塊清單',
+            '<p class="hint">同類設備圖示共用一個圖塊插入。取消勾選可刪誤判，右側可改分類。</p>' + rows);
+          if (!okEq) { status('PDF 轉 CAD：已取消'); return; }
+          const keepBlocks = [], keepInserts = [];
+          sum.forEach((g, gi) => {
+            if (!$('#eq-use-' + gi).checked) return;
+            const newType = $('#eq-type-' + gi).value;
+            const blk = equipBlocks.find(b => b.name === g.name);
+            if (newType !== g.type && !g.name.startsWith('EQ_REPEAT')) {
+              const info = window.AiConvertCore.EQUIP_TYPES[newType];
+              let nb = keepBlocks.find(b => b.name === info.block);
+              if (!nb) {
+                nb = { name: info.block, type: newType, label: info.label,
+                  entities: window.AiConvertCore.equipSymbolEntities(newType) };
+                keepBlocks.push(nb);
+              }
+              equipInserts.filter(i => i.block === g.name)
+                .forEach(i => keepInserts.push(Object.assign({}, i, { block: info.block, equipType: newType })));
+            } else {
+              if (blk && !keepBlocks.some(b => b.name === blk.name)) keepBlocks.push(blk);
+              equipInserts.filter(i => i.block === g.name).forEach(i => keepInserts.push(i));
+            }
+          });
+          equipBlocks = keepBlocks; equipInserts = keepInserts;
+          archNote += '，設備圖塊 ' + equipBlocks.length + ' 種/' + equipInserts.length + ' 個插入';
+        }
       }
       let bytes;
       if (fmt === 'dwg') {
         const AcadTs = await loadAcadTs();
-        bytes = window.DxfCore.entitiesToDwgBytes(AcadTs, entities);
+        // DWG 寫入不支援圖塊定義，展開成一般圖元（形狀不變）
+        bytes = window.DxfCore.entitiesToDwgBytes(AcadTs,
+          entities.concat(window.AiConvertCore ? window.AiConvertCore.expandInserts(equipBlocks, equipInserts) : []));
       } else {
-        bytes = new TextEncoder().encode(window.DxfCore.entitiesToDxf(entities));
+        bytes = new TextEncoder().encode(window.DxfCore.entitiesToDxf(entities.concat(equipInserts), null, equipBlocks));
       }
       const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.' + fmt));
-      status(saved ? '已轉出 ' + fmt.toUpperCase() + '：' + entities.length + ' 個圖元（向量 ' + totalPaths + ' 條）→ ' + saved : '已取消');
+      status(saved ? '已轉出 ' + fmt.toUpperCase() + '：' + entities.length + ' 個圖元（向量 ' + totalPaths + ' 條）' + archNote + ' → ' + saved : '已取消');
     } catch (err) {
       status('PDF 轉 CAD 失敗：' + err.message);
     }
@@ -7143,27 +7328,52 @@ Object.assign(actions, {
   },
   exportDocx: async () => {
     if (!needDoc()) return;
-    const idx = await rangeModal('匯出 Word（.docx）', '版面分析匯出：標題樣式、條列、表格邊框。複雜欄位版面仍為近似。');
-    if (!idx) return;
+    const sel = await aiConvertRangeModal('匯出 Word（.docx）', '版面分析匯出：標題樣式、條列、表格邊框。複雜欄位版面仍為近似。');
+    if (!sel) return;
     status('產生 Word 中…');
-    const blocks = await extractAllBlocks(idx);
+    const blocks = await extractAllBlocks(sel.idx);
+    let aiNote = '';
+    if (sel.useAi) {
+      for (let k = 0; k < sel.idx.length; k++) {
+        status('AI 辨識版面中（第 ' + (sel.idx[k] + 1) + ' 頁）…');
+        const r = await aiConvertVision('doc', pages[sel.idx[k]]);
+        if (r.parsed) {
+          const aiBlocks = window.AiConvertCore.structureToBlocks(r.parsed);
+          if (aiBlocks.length) { blocks[k] = aiBlocks; aiNote = '（AI 版面辨識）'; }
+        } else aiNote = '（' + r.note + '）';
+      }
+    }
     const bytes = await window.V7Core.buildDocxLayout(window.JSZip, blocks, metadata.title || '文件');
     const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.docx'));
-    status(saved ? 'Word 已匯出：' + saved : '已取消');
+    status(saved ? 'Word 已匯出' + aiNote + '：' + saved : '已取消');
   },
   exportXlsx: async () => {
     if (!needDoc()) return;
-    const idx = await rangeModal('匯出 Excel（.xlsx）', '依文字位置分欄，每頁一張工作表。');
-    if (!idx) return;
+    const sel = await aiConvertRangeModal('匯出 Excel（.xlsx）', '依文字位置分欄，每頁一張工作表；數字/金額/日期轉真數值。');
+    if (!sel) return;
     status('產生 Excel 中…');
     const sheets = [];
-    for (const i of idx) {
+    let aiNote = '';
+    for (const i of sel.idx) {
       const { items } = await pageText(pages[i]);
-      sheets.push({ name: '第' + (i + 1) + '頁', rows: Core2.itemsToRows(items) });
+      let rows = window.AiConvertCore
+        ? window.AiConvertCore.itemsToTable(items).rows
+        : Core2.itemsToRows(items);
+      if (sel.useAi) {
+        status('AI 辨識表格中（第 ' + (i + 1) + ' 頁）…');
+        const r = await aiConvertVision('doc', pages[i]);
+        const tbl = r.parsed && (r.parsed.blocks || []).find(b => b.kind === 'table' && b.rows && b.rows.length);
+        if (tbl) {
+          rows = tbl.rows.map(row => (Array.isArray(row) ? row : [row])
+            .map(c => c == null ? '' : String(c)));
+          aiNote = '（AI 表格辨識）';
+        } else aiNote = '（' + r.note + '）';
+      }
+      sheets.push({ name: '第' + (i + 1) + '頁', rows });
     }
     const bytes = await Core2.buildXlsx(window.JSZip, sheets);
     const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.xlsx'));
-    status(saved ? 'Excel 已匯出：' + saved : '已取消');
+    status(saved ? 'Excel 已匯出' + aiNote + '：' + saved : '已取消');
   },
   exportCsv: async () => {
     if (!needDoc()) return;
@@ -7354,7 +7564,7 @@ Object.assign(actions, {
     status('偏好設定已儲存');
   },
   about: async () => {
-    await showModal('關於 PWD-Editor v12.10.26',
+    await showModal('關於 PWD-Editor v12.10.27',
       '<p>PWD-Editor（PingtungWanDan PDF Editor），原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +
       'OCR 使用開源 Tesseract（繁中+英文），準確率可能低於商業引擎。AI 助理依需求不做。</p>');

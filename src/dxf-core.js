@@ -345,11 +345,14 @@
   function dxfEscape(s) {
     return String(s == null ? '' : s).replace(/[\r\n]+/g, ' ');
   }
-  function entitiesToDxf(entities, layers) {
+  function entitiesToDxf(entities, layers, blocks) {
     var out = [];
     function p(code, val) { out.push(String(code), String(val)); }
     var layerNames = {};
     entities.forEach(function (e) { layerNames[e.layer || '0'] = e.color; });
+    (blocks || []).forEach(function (b) {
+      (b.entities || []).forEach(function (e) { if (!(e.layer in layerNames)) layerNames[e.layer || '0'] = e.color; });
+    });
     if (layers) Object.keys(layers).forEach(function (n) { if (!(n in layerNames)) layerNames[n] = layers[n].color; });
     layerNames['0'] = layerNames['0'] || [0, 0, 0];
     p(0, 'SECTION'); p(2, 'HEADER');
@@ -362,12 +365,11 @@
       p(0, 'LAYER'); p(2, dxfEscape(name) || '0'); p(70, 0); p(62, rgbToAci(layerNames[name])); p(6, 'Continuous');
     });
     p(0, 'ENDTAB'); p(0, 'ENDSEC');
-    p(0, 'SECTION'); p(2, 'ENTITIES');
     function head(type, e) {
       p(0, type); p(8, dxfEscape(e.layer || '0'));
       if (e.color) p(62, rgbToAci(e.color));
     }
-    entities.forEach(function (e) {
+    function writeEntity(e) {
       if (e.type === 'line') {
         head('LINE', e); p(10, e.x1); p(20, e.y1); p(30, 0); p(11, e.x2); p(21, e.y2); p(31, 0);
       } else if (e.type === 'circle') {
@@ -395,8 +397,26 @@
           p(40, e.height || 2.5); p(1, dxfEscape(line));
           if (e.rotation) p(50, e.rotation * 180 / Math.PI);
         });
+      } else if (e.type === 'insert') {
+        head('INSERT', e); p(2, dxfEscape(e.block || ''));
+        p(10, e.x); p(20, e.y); p(30, 0);
+        if (e.scale && e.scale !== 1) { p(41, e.scale); p(42, e.scale); p(43, e.scale); }
+        if (e.rotation) p(50, e.rotation * 180 / Math.PI);
       }
-    });
+    }
+    // 圖塊定義（設備圖示等）：BLOCK..圖元..ENDBLK，基點原點
+    if (blocks && blocks.length) {
+      p(0, 'SECTION'); p(2, 'BLOCKS');
+      blocks.forEach(function (b) {
+        p(0, 'BLOCK'); p(8, '0'); p(2, dxfEscape(b.name)); p(70, 0);
+        p(10, 0); p(20, 0); p(30, 0);
+        (b.entities || []).forEach(writeEntity);
+        p(0, 'ENDBLK'); p(8, '0');
+      });
+      p(0, 'ENDSEC');
+    }
+    p(0, 'SECTION'); p(2, 'ENTITIES');
+    entities.forEach(writeEntity);
     p(0, 'ENDSEC'); p(0, 'EOF');
     return out.join('\n') + '\n';
   }

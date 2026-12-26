@@ -1460,3 +1460,41 @@ body.ribbon-label-icon-only .zoom-fit{min-width:calc(var(--rb-icon-lg)*.9 + 14px
   .aux-dl-card{gap:10px;padding:11px 12px}
   .aux-dl-side{display:none}
 }
+
+/* AI 製作簡報大綱預覽 */
+.aipres-list{overflow:auto;min-height:0;display:flex;flex-direction:column;gap:12px}
+.aipres-row{border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:var(--card)}
+.aipres-row .aipres-title{flex:1;min-width:0}
+.aipres-bullets{width:100%;box-sizing:border-box;margin:8px 0;resize:vertical}
+.aipres-row .aipres-note{flex:1;min-width:0}
+.aipres-src{width:64px}
+
+/* AI 製作簡報設定（v3 設計圖：提示詞、快速標籤、36 範本分類格子） */
+.aipres-settings{overflow:auto;min-height:0;height:100%;padding-right:6px}
+.aipres-settings h4{margin:16px 0 8px;font-size:15px}
+.aipres-settings h4:first-of-type{margin-top:6px}
+.aipres-optional{float:right;font-size:12px;font-weight:400;color:var(--muted,#64748b)}
+#aipres-prompt{width:100%;box-sizing:border-box;resize:vertical;border-radius:10px;padding:10px 12px}
+.aipres-pills,.aipres-tags{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.aipres-pill,.aipres-tag{border:1px solid var(--border);background:var(--card);color:inherit;border-radius:999px;padding:7px 18px;cursor:pointer;font:inherit}
+.aipres-pill.selected{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600}
+.aipres-tag{background:#eff6ff;border-color:#bfdbfe;color:#2563eb;padding:6px 14px}
+.aipres-tag.selected{background:#2563eb;color:#fff}
+.aipres-tpl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;max-height:340px;overflow:auto;padding:4px}
+.aipres-tpl{display:flex;flex-direction:column;gap:2px;text-align:left;border:1px solid var(--border);border-radius:12px;background:var(--card);color:inherit;padding:8px;cursor:pointer;font:inherit}
+.aipres-tpl.selected{border:2px solid #2563eb;padding:7px}
+.aipres-tpl-name{font-weight:700;font-size:14px}
+.aipres-tpl-cat{font-size:12px;color:var(--muted,#64748b)}
+.aipres-tpl-prev{position:relative;display:block;height:72px;border-radius:8px;overflow:hidden;margin-bottom:6px}
+.aipres-tpl-prev .pv-line{position:absolute;left:14px;height:7px;border-radius:4px;background:#94a3b8}
+.aipres-tpl-prev .w70{width:55%;top:22px}.aipres-tpl-prev .w90{width:72%;top:36px}.aipres-tpl-prev .w55{width:42%;top:50px}
+.aipres-tpl-prev .pv-accent{position:absolute;background:var(--acc)}
+.aipres-tpl-prev.layout-top .pv-accent{left:0;right:0;top:0;height:10px}
+.aipres-tpl-prev.layout-side .pv-accent{left:0;top:0;bottom:0;width:16px}
+.aipres-tpl-prev.layout-side .pv-line{left:28px}
+.aipres-tpl-prev.layout-bottom .pv-accent{left:0;right:0;bottom:0;height:10px}
+.aipres-tpl-prev.layout-circle .pv-accent{right:12px;top:10px;width:34px;height:34px;border-radius:50%}
+.aipres-tpl-prev.layout-cards .pv-accent{left:10px;right:10px;bottom:8px;height:12px;border-radius:6px}
+.aipres-tpl-prev.layout-chart .pv-accent{right:12px;bottom:10px;width:52px;height:40px;clip-path:polygon(0 100%,0 55%,22% 55%,22% 100%,34% 100%,34% 30%,56% 30%,56% 100%,68% 100%,68% 45%,90% 45%,90% 100%)}
+.aipres-tpl-prev .pv-check{display:none;position:absolute;right:6px;top:6px;width:20px;height:20px;border-radius:50%;background:#2563eb;color:#fff;font-style:normal;font-size:13px;line-height:20px;text-align:center;z-index:2}
+.aipres-tpl.selected .pv-check{display:block}

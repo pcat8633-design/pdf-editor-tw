@@ -10,7 +10,7 @@
     query:        { label: '查詢文件', mutating: false,
       fields: { page: ['page', false], question: ['text', false] } },
     search:       { label: '搜尋文字', mutating: false,
-      fields: { query: ['text', true] } },
+      fields: { query: ['text', true], keywords: ['keywords', false] } },
     goto_page:    { label: '跳到頁面', mutating: false,
       fields: { page: ['page', true] } },
     add_note:     { label: '加便箋註解', mutating: true,
@@ -21,7 +21,7 @@
         x: ['coord', false], y: ['coord', false], color: ['color', false] } },
     add_highlight: { label: '螢光標記文字', mutating: true,
       fields: { page: ['page', false], query: ['text', true],
-        color: ['color', false] } },
+        keywords: ['keywords', false], color: ['color', false] } },
     add_bookmark: { label: '加書籤', mutating: true,
       fields: { page: ['page', true], title: ['text', true],
         depth: ['depth', false] } }
@@ -42,6 +42,11 @@
     if (type === 'color')
       return typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v)
         ? null : '顏色須為 #rrggbb';
+    if (type === 'keywords')
+      return Array.isArray(v) && v.length >= 1 && v.length <= 8 &&
+        v.every(function (k) { return typeof k === 'string' &&
+          k.trim().length >= 1 && k.length <= 100; })
+        ? null : 'keywords 須為 1–8 個關鍵字字串陣列';
     if (type === 'depth')
       return Number.isInteger(v) && v >= 0 && v <= 5
         ? null : '書籤層級須為 0–5 整數';
@@ -81,7 +86,11 @@
         }
         var err = checkField(type, a[k], pageCount);
         if (err) { errors.push(at + '（' + a.action + '）欄位 ' + k + '：' + err); bad = true; }
-        else out[k] = type === 'text' ? a[k].trim() : a[k];
+        else out[k] = type === 'text' ? a[k].trim()
+          : type === 'keywords'
+            ? a[k].map(function (x) { return x.trim(); })
+                .filter(function (x, i, arr) { return arr.indexOf(x) === i; })
+            : a[k];
       });
       if (!bad) actions.push(out);
     });
@@ -135,15 +144,20 @@
     if (!actions.length) return null;
     return { summary: '模型回覆異常，已用本機規則產生清單，請確認後執行。', actions: actions };
   }
+  function fuzzyNote(a) {
+    return a.keywords && a.keywords.length
+      ? '（模糊關鍵字，找不到會自動放寬：' + a.keywords.join('、') + '）'
+      : '（模糊關鍵字，找不到會自動放寬）';
+  }
   function describeAction(a) {
     var p = a.page ? '第 ' + a.page + ' 頁' : '';
     switch (a.action) {
       case 'query': return '查詢' + (p || '文件') + (a.question ? '：' + a.question : '');
-      case 'search': return '搜尋「' + a.query + '」';
+      case 'search': return '搜尋「' + a.query + '」' + fuzzyNote(a);
       case 'goto_page': return '跳到' + p;
       case 'add_note': return p + '加便箋：' + a.text;
       case 'add_annotation': return p + '加文字註解：' + a.text;
-      case 'add_highlight': return (p || '全文件') + '螢光標記「' + a.query + '」';
+      case 'add_highlight': return (p || '全文件') + '螢光標記「' + a.query + '」' + fuzzyNote(a);
       case 'add_bookmark': return '加書籤「' + a.title + '」— ' + p +
         '，階層：第 ' + ((a.depth || 0) + 1) + ' 層';
       default: return a.action;
@@ -153,14 +167,17 @@
     return [
       '可用動作（只能用這些，欄位不可多加）：',
       '- {"action":"query","page":頁碼(選填),"question":"問題(選填)"} 唯讀查詢',
-      '- {"action":"search","query":"關鍵字"} 全文件搜尋',
+      '- {"action":"search","query":"關鍵字","keywords":["同義/近似關鍵字"]} 全文件模糊搜尋',
       '- {"action":"goto_page","page":頁碼} 跳頁',
       '- {"action":"add_note","page":頁碼,"text":"便箋內容"}',
       '- {"action":"add_annotation","page":頁碼,"text":"註解文字"}',
-      '- {"action":"add_highlight","query":"要標記的原文","page":頁碼(選填，省略=全文件)}',
+      '- {"action":"add_highlight","query":"要標記的關鍵字","keywords":["同義/近似關鍵字"],"page":頁碼(選填，省略=全文件)}',
       '- {"action":"add_bookmark","page":頁碼,"title":"書籤名稱","depth":0}',
       '書籤 depth 是階層：0=第 1 層（章）、1=第 2 層（節）、2=第 3 層；' +
         '子書籤緊接在父書籤後面，階層一次最多深一層，名稱用章節標題原文。',
+      '搜尋/螢光標記支援模糊關鍵字：使用者用詞不精準也沒關係，query 放使用者原詞，' +
+        'keywords 放 2–6 個同義詞、近義詞、中英對照或文件裡可能出現的原文寫法；' +
+        '執行時精確找不到會自動依序放寬（同義→部分→近似）並明說用了哪個詞。',
       '頁碼為 1–' + pageCount + ' 整數（使用者看到的頁碼）。最多 ' + MAX_ACTIONS + ' 項。'
     ].join('\n');
   }
@@ -180,6 +197,287 @@
       { role: 'user', content: '上面的計畫未通過驗證：' + errors.join('；') +
         '。請只輸出修正後的 JSON 物件，不要其他文字。' }
     ]);
+  }
+
+  /* ---------- 模糊關鍵字（wang：太精準常常失敗） ----------
+     搜尋/螢光標記不再只做精確比對：精確找不到時自動依序放寬
+     同義/近義（含中英對照）→ 部分關鍵字 → 近似（容錯一兩個字），
+     並回報實際用了哪個詞、哪一級，執行訊息明說，不假裝精確命中。
+     純邏輯，renderer 以回傳的原文 start/end 對回文字項目座標。 */
+  var SYNONYM_GROUPS = [
+    ['保固', '保修', '保證', '質保', 'warranty', 'guarantee'],
+    ['警告', '警示', '警戒', 'warning', 'caution'],
+    ['注意', '留意', '注意事項', 'note', 'notice', 'attention'],
+    ['危險', 'danger', 'hazard'],
+    ['螺旋槳', '槳葉', '螺旋桨', 'propeller', 'props'],
+    ['電池', '電瓶', 'battery'],
+    ['充電', '充放電', 'charging', 'charge'],
+    ['安全', 'safety', 'security'],
+    ['維修', '修理', '修復', 'repair', 'maintenance'],
+    ['故障', '錯誤', '異常', 'error', 'fault', 'failure'],
+    ['更新', '升級', 'update', 'upgrade'],
+    ['安裝', '裝設', 'install', 'installation'],
+    ['設定', '設置', 'settings', 'setting', 'setup', 'configuration'],
+    ['檔案', '文件', 'file', 'document'],
+    ['金額', '價錢', '價格', '費用', 'price', 'cost', 'amount'],
+    ['合約', '合同', '契約', 'contract', 'agreement'],
+    ['條款', '條文', 'terms', 'clause'],
+    ['手冊', '說明書', '使用手冊', '操作手冊', 'manual', 'guide'],
+    ['無人機', '空拍機', '无人机', 'drone', 'uav', 'aircraft'],
+    ['飛行', '飛航', 'flight', 'flying'],
+    ['起飛', 'takeoff', 'take-off'],
+    ['降落', '著陸', '着陆', 'landing', 'land'],
+    ['遙控器', '控制器', '遥控器', 'controller', 'remote'],
+    ['相機', '攝影機', '相机', 'camera'],
+    ['影像', '視頻', '影片', 'video'],
+    ['照片', '圖片', '圖像', 'photo', 'image', 'picture'],
+    ['備份', '备份', 'backup'],
+    ['密碼', '密码', 'password'],
+    ['登入', '登錄', '登录', 'login', 'sign in'],
+    ['下載', '下载', 'download'],
+    ['上傳', '上传', 'upload'],
+    ['列印', '打印', 'print', 'printing'],
+    ['掃描', '扫描', 'scan', 'scanning'],
+    ['簽名', '簽署', '签名', 'signature', 'sign'],
+    ['註解', '批註', '注解', 'comment', 'annotation'],
+    ['書籤', '书签', 'bookmark'],
+    ['頁面', '页面', 'page'],
+    ['操作', '使用', 'operation', 'operate'],
+    ['規格', '規格表', 'specification', 'specs', 'spec'],
+    ['重量', 'weight'],
+    ['尺寸', '大小', 'dimension', 'size'],
+    ['溫度', '温度', 'temperature'],
+    ['保養', '保养', '維護', '维护'],
+    ['更換', '替換', '更换', 'replace', 'replacement'],
+    ['檢查', '檢驗', '检查', 'check', 'inspection', 'inspect'],
+    ['校準', '校正', '校准', 'calibration', 'calibrate'],
+    ['定位', 'gps', 'positioning'],
+    ['訊號', '信號', '信号', 'signal'],
+    ['遙控', '遥控'],
+    ['馬達', '電機', '电机', 'motor'],
+    ['感測器', '傳感器', '传感器', 'sensor'],
+    ['韌體', '固件', 'firmware'],
+    ['軟體', '軟件', '软件', 'software'],
+    ['硬體', '硬件', 'hardware'],
+    ['客戶', '顧客', '客户', 'customer', 'client'],
+    ['公司', 'company'],
+    ['日期', 'date'],
+    ['地址', 'address'],
+    ['電話', '电话', 'phone', 'telephone'],
+    ['信箱', '郵箱', '邮箱', 'email', 'e-mail'],
+    ['總計', '合計', '总计', '合计', 'total'],
+    ['數量', '数目', '数量', 'quantity', 'qty'],
+    ['項目', '项目', 'item'],
+    ['說明', '说明', 'description'],
+    ['步驟', '步序', '步骤', 'step', 'steps'],
+    ['方法', '方式', 'method'],
+    ['問題', '疑问', '问题', 'question', 'issue', 'problem'],
+    ['解決', '处理', '解決方法', 'solution'],
+    ['開始', '啟動', '开始', '启动', 'start'],
+    ['停止', '結束', '结束', 'stop', 'end'],
+    ['取消', 'cancel'],
+    ['確認', '確定', '确认', '确定', 'confirm'],
+    ['儲存', '存檔', '保存', 'save'],
+    ['開啟', '打開', '打开', 'open'],
+    ['關閉', '关闭', 'close']
+  ];
+  /* 繁簡/異體字正規化（只收常見字，避免誤併不同詞） */
+  var CHAR_NORM = {
+    '臺': '台', '裡': '里', '麼': '么', '這': '这', '個': '个', '們': '们',
+    '國': '国', '語': '语', '說': '说', '話': '话', '電': '电', '腦': '脑',
+    '機': '机', '圖': '图', '書': '书', '頁': '页', '檔': '档', '軟': '软',
+    '體': '体', '點': '点', '選': '选', '擇': '择', '開': '开', '關': '关',
+    '閉': '闭', '啟': '启', '動': '动', '運': '运', '轉': '转', '輸': '输',
+    '入': '入', '資': '资', '訊': '讯', '網': '网', '絡': '络', '連': '连',
+    '線': '线', '無': '无', '應': '应', '該': '该', '還': '还',
+    '進': '进', '過': '过', '來': '来', '時': '时', '間': '间', '長': '长',
+    '門': '门', '問': '问', '題': '题', '實': '实', '際': '际', '現': '现',
+    '場': '场', '產': '产', '業': '业', '務': '务', '員': '员', '會': '会',
+    '議': '议', '決': '决', '認': '认', '識': '识', '證': '证',
+    '據': '据', '數': '数', '計': '计', '算': '算', '測': '测',
+    '試': '试', '驗': '验', '檢': '检', '查': '查', '審': '审', '核': '核',
+    '簽': '签', '署': '署', '條': '条', '約': '约', '價': '价', '錢': '钱',
+    '費': '费', '額': '额', '總': '总', '單': '单', '雙': '双',
+    '對': '对', '顯': '显', '示': '示', '隱': '隐', '藏': '藏',
+    '刪': '删', '除': '除', '增': '增', '減': '减', '複': '复', '製': '制',
+    '貼': '贴', '剪': '剪', '編': '编', '輯': '辑', '歷': '历', '史': '史',
+    '紀': '纪', '錄': '录', '備': '备', '註': '注', '釋': '释', '譯': '译',
+    '翻': '翻', '簡': '简', '繁': '繁', '灣': '湾', '區': '区',
+    '縣': '县', '鄉': '乡', '鎮': '镇', '號': '号', '樓': '楼', '層': '层'
+  };
+  function normChar(ch) { return CHAR_NORM[ch] || ch; }
+  /* 正規化並保留每個正規化字元對回原文的索引（座標對位用）：
+     全形→半形、小寫、繁簡歸一、去掉空白與標點。 */
+  function normalizeWithMap(text) {
+    var src = String(text || '');
+    var out = '', map = [];
+    for (var i = 0; i < src.length; i++) {
+      var ch = src[i];
+      var code = ch.charCodeAt(0);
+      if (code >= 0xff01 && code <= 0xff5e) ch = String.fromCharCode(code - 0xfee0);
+      if (code === 0x3000) ch = ' ';
+      ch = normChar(ch).toLowerCase();
+      if (/[\s\p{P}\p{S}]/u.test(ch)) continue;
+      out += ch; map.push(i);
+    }
+    return { text: out, map: map };
+  }
+  function normalizeKeyword(kw) { return normalizeWithMap(kw).text; }
+  function synonymsOf(query) {
+    var q = normalizeKeyword(query), out = [];
+    SYNONYM_GROUPS.forEach(function (group) {
+      var hit = group.some(function (w) {
+        var n = normalizeKeyword(w);
+        return n === q || (q.length >= 2 && n.indexOf(q) >= 0) ||
+          /* 長詞組含同義詞根（保固條款→保固）只限無空白中文，
+             英文片語（skydio manual）不靠單字同義搶先命中 */
+          (n.length >= 2 && q.indexOf(n) >= 0 && !/\s/.test(query) &&
+            /[\u3400-\u9fff]/.test(q));
+      });
+      if (hit) group.forEach(function (w) {
+        if (normalizeKeyword(w) !== q && out.indexOf(w) < 0) out.push(w);
+      });
+    });
+    return out;
+  }
+  /* 擴展清單（供預覽/訊息/測試）：原詞＋AI 給的 keywords＋內建同義詞 */
+  function expandKeywords(query, keywords) {
+    var out = [], seen = {};
+    [query].concat(keywords || []).concat(synonymsOf(query))
+      .forEach(function (w) {
+        var t = String(w || '').trim(), n = normalizeKeyword(t);
+        if (t && n && !seen[n]) { seen[n] = 1; out.push(t); }
+      });
+    return out;
+  }
+  function editDistance(a, b, cap) {
+    var m = a.length, n = b.length;
+    if (Math.abs(m - n) > cap) return cap + 1;
+    var prev = [], cur = [], i, j;
+    for (j = 0; j <= n; j++) prev[j] = j;
+    for (i = 1; i <= m; i++) {
+      cur[0] = i;
+      var rowMin = cur[0];
+      for (j = 1; j <= n; j++) {
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1,
+          prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (cur[j] < rowMin) rowMin = cur[j];
+      }
+      if (rowMin > cap) return cap + 1;
+      var tmp = prev; prev = cur; cur = tmp;
+    }
+    return prev[n];
+  }
+  var FUZZY_LEVELS = ['精確', '正規化', '同義/近義', '部分關鍵字', '近似'];
+  /* 在一段原文裡模糊搜尋。opts.keywords=AI 擴展詞；opts.maxHits。
+     回 {matches:[{start,end,matched,via,level}], level, via, relaxed}
+     start/end 為原文索引（end 不含）。只回第一個有命中的放寬等級，
+     精確有命中就不混入模糊結果，避免標記一堆不相干處。 */
+  function fuzzySearchText(text, query, opts) {
+    opts = opts || {};
+    var maxHits = opts.maxHits || 300;
+    var src = String(text || '');
+    var q = String(query || '').trim();
+    var empty = { matches: [], level: -1, via: '', relaxed: false };
+    if (!src || !q) return empty;
+    var norm = normalizeWithMap(src);
+    var nq = normalizeKeyword(q);
+    if (!nq) return empty;
+    function collect(needleNorm, via, level) {
+      var hits = [], at = 0;
+      if (!needleNorm) return hits;
+      for (;;) {
+        var idx = norm.text.indexOf(needleNorm, at);
+        if (idx < 0 || hits.length >= maxHits) break;
+        var start = norm.map[idx];
+        var end = norm.map[idx + needleNorm.length - 1] + 1;
+        hits.push({ start: start, end: end, matched: src.slice(start, end),
+          via: via, level: level });
+        at = idx + Math.max(1, needleNorm.length);
+      }
+      return hits;
+    }
+    function done(hits, level, via) {
+      return { matches: hits, level: level, via: via, relaxed: level > 0 };
+    }
+    /* 0 精確（原文子字串，不分大小寫） */
+    var exact = [], lower = src.toLowerCase(), lq = q.toLowerCase(), at = 0;
+    for (;;) {
+      var ei = lower.indexOf(lq, at);
+      if (ei < 0 || exact.length >= maxHits) break;
+      exact.push({ start: ei, end: ei + q.length,
+        matched: src.slice(ei, ei + q.length), via: q, level: 0 });
+      at = ei + Math.max(1, q.length);
+    }
+    if (exact.length) return done(exact, 0, q);
+    /* 1 正規化：全半形/大小寫/繁簡/空白標點差異 */
+    var hits1 = collect(nq, q, 1);
+    if (hits1.length) return done(hits1, 1, q);
+    /* 2 同義/近義：AI keywords 優先，其次內建同義詞表 */
+    var alts = expandKeywords(q, opts.keywords).slice(1);
+    for (var ai = 0; ai < alts.length; ai++) {
+      var hits2 = collect(normalizeKeyword(alts[ai]), alts[ai], 2);
+      if (hits2.length) return done(hits2, 2, alts[ai]);
+    }
+    /* 3 部分關鍵字：長詞組拆詞全中（同一小段內），或長中文詞取
+       最長子字串（去頭去尾逐步縮短，至少 3 字或原長六成） */
+    var tokens = q.split(/[\s,，、;；/]+/).map(function (t) {
+      return t.trim(); }).filter(function (t) {
+      return normalizeKeyword(t).length >= 2; });
+    if (tokens.length >= 2) {
+      var ntoks = tokens.map(normalizeKeyword);
+      var firstHits = collect(ntoks[0], tokens[0], 3);
+      var windowHits = [];
+      firstHits.forEach(function (h) {
+        var from = Math.max(0, h.start - 40);
+        var seg = normalizeKeyword(src.slice(from, h.end + 80));
+        if (ntoks.every(function (t) { return seg.indexOf(t) >= 0; }))
+          windowHits.push(h);
+      });
+      if (windowHits.length) return done(windowHits, 3, tokens.join('＋'));
+    }
+    if (nq.length >= 4) {
+      var minLen = Math.max(3, Math.ceil(nq.length * 0.6));
+      for (var len = nq.length - 1; len >= minLen; len--) {
+        for (var off = 0; off + len <= nq.length; off++) {
+          var sub = nq.slice(off, off + len);
+          var hits3 = collect(sub, sub, 3);
+          if (hits3.length) return done(hits3, 3, sub);
+        }
+      }
+    }
+    /* 4 近似：容錯 1 字（長詞 2 字），滑動視窗編輯距離；
+       要求首字相同或距離為 1，避免亂配。 */
+    if (nq.length >= 3) {
+      var cap = nq.length >= 7 ? 2 : 1;
+      var best = [], bestDist = cap + 1;
+      for (var wlen = nq.length - cap; wlen <= nq.length + cap; wlen++) {
+        if (wlen < 2) continue;
+        for (var i = 0; i + wlen <= norm.text.length; i++) {
+          var cand = norm.text.slice(i, i + wlen);
+          if (cand[0] !== nq[0] && cand[cand.length - 1] !== nq[nq.length - 1])
+            continue;
+          var d = editDistance(nq, cand, cap);
+          if (d > cap || d === 0) continue;
+          if (d < bestDist) { bestDist = d; best = []; }
+          if (d === bestDist && best.length < maxHits) {
+            var st = norm.map[i], en = norm.map[i + wlen - 1] + 1;
+            if (!best.some(function (h) { return h.start === st; }))
+              best.push({ start: st, end: en, matched: src.slice(st, en),
+                via: src.slice(st, en), level: 4 });
+          }
+        }
+      }
+      if (best.length) return done(best, 4, best[0].matched);
+    }
+    return empty;
+  }
+  /* 放寬說明（執行訊息用，明說用了哪個詞） */
+  function fuzzyRelaxNote(query, result) {
+    if (!result || !result.matches || !result.matches.length) return '';
+    if (!result.relaxed) return '';
+    return '（精確找不到「' + query + '」，已自動放寬用' +
+      FUZZY_LEVELS[result.level] + '關鍵字「' + result.via + '」）';
   }
 
   /* ---------- 第二期：翻譯取代原文 ---------- */
@@ -557,6 +855,162 @@
     }
     return size;
   }
+  /* #193 翻譯排版防遮擋（wang 截圖：譯文變長後字級/換行壓到圖片與線條）：
+     先依圖片、線條、表格格線與鄰近文字算安全框，再在安全框內找
+     「字級最大、擴框最少」的排版；縮到可讀下限仍放不下就標 overflow，
+     由預覽取消勾選、執行時跳過，不靜默套用壓住其他內容。 */
+  function wrapTranslateText(text, width, size, bold) {
+    var maxW = Math.max(8, (width || 0) - 4); // 左右各留 2pt，不貼格線
+    var factor = bold ? 1.06 : 1;
+    var lines = [];
+    String(text || '').split('\n').forEach(function (para) {
+      if (!para.trim()) { lines.push(''); return; }
+      /* Unicode 單字整體換行（俄文/英文不斷字）；只有單字本身寬於欄寬
+         才逐字斷，避免截圖中「Функци/я」「Препятст/вие」式亂斷。 */
+      var tokens = para.match(/[\p{L}\p{N}][\p{L}\p{N}._%+\/-]*|\s+|./gu) || [];
+      var line = '';
+      function push() { if (line.trim()) lines.push(line.replace(/\s+$/, '')); line = ''; }
+      tokens.forEach(function (tok) {
+        if (/^\s+$/.test(tok)) {
+          if (line && estimateWidth(line + ' ', size) * factor <= maxW) line += ' ';
+          return;
+        }
+        if (estimateWidth(line + tok, size) * factor * 1.04 <= maxW) { line += tok; return; }
+        if (line.trim()) push();
+        if (estimateWidth(tok, size) * factor * 1.04 <= maxW) { line = tok; return; }
+        Array.from(tok).forEach(function (ch) {
+          if (line && estimateWidth(line + ch, size) * factor * 1.04 > maxW) push();
+          line += ch;
+        });
+      });
+      push();
+    });
+    return lines.length ? lines : [''];
+  }
+  function rectOverlap(a, b) {
+    var ix = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    var iy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    return ix > 0 && iy > 0 ? { x: ix, y: iy, area: ix * iy } : null;
+  }
+  function origSizeCap(seg) { return Math.max(6, (seg && seg.fontSize) || 12); }
+  function planTranslateLayout(seg, translated, obstacles, page) {
+    seg = seg || {}; page = page || {};
+    var pageW = page.w || seg.pageW || 612, pageH = page.h || seg.pageH || 792;
+    var orig = { x: seg.x || 0, y: seg.y || 0,
+      w: Math.max(12, seg.w || 120), h: Math.max(8, seg.h || (seg.fontSize || 12) * 1.3) };
+    var top = orig.y + orig.h;
+    var obs = (obstacles || seg.obstacles || []).filter(function (o) {
+      return o && isFinite(o.x) && isFinite(o.y) && o.w > 0 && o.h > 0;
+    });
+    /* 表格格線：垂直線決定欄左右界、水平線決定格上下界。
+       只認跨過本段中心附近的長線，避免一般底線把段落誤判成表格。 */
+    var cx = orig.x + orig.w / 2, cy = orig.y + orig.h / 2;
+    var cellLeft = null, cellRight = null, cellBottom = null, cellTop = null;
+    obs.forEach(function (o) {
+      if (o.kind !== 'line') return;
+      var vertical = o.w <= 2.5 && o.h >= Math.max(18, orig.h * 0.8);
+      var horizontal = o.h <= 2.5 && o.w >= Math.max(24, orig.w * 0.5);
+      if (vertical && cy >= o.y - 2 && cy <= o.y + o.h + 2) {
+        if (o.x + o.w <= cx && (cellLeft == null || o.x + o.w > cellLeft)) cellLeft = o.x + o.w;
+        if (o.x >= cx && (cellRight == null || o.x < cellRight)) cellRight = o.x;
+      }
+      if (horizontal && cx >= o.x - 2 && cx <= o.x + o.w + 2) {
+        if (o.y + o.h <= cy && (cellBottom == null || o.y + o.h > cellBottom)) cellBottom = o.y + o.h;
+        if (o.y >= cy && (cellTop == null || o.y < cellTop)) cellTop = o.y;
+      }
+    });
+    var inTable = cellLeft != null && cellRight != null && cellRight - cellLeft >= 24;
+    var left = inTable ? Math.max(orig.x, cellLeft + 3) : orig.x;
+    var rightLimit = Math.min(pageW - 24, inTable ? cellRight - 3 : pageW - 24);
+    var bottomLimit = Math.max(24, inTable && cellBottom != null ? cellBottom + 3 : 24);
+    var topLimit = Math.min(pageH - 18, inTable && cellTop != null ? cellTop - 2 : pageH - 18);
+    /* 鄰近文字/圖片/線條：右方同高者限制擴寬，下方同欄者限制增高，
+       上方同欄者限制往上。原框已壓到的圖片/線條也要把安全框縮回來。 */
+    obs.forEach(function (o) {
+      if (o.kind === 'line' && inTable) return; // 格線已處理
+      var overlapY = Math.min(top, o.y + o.h) - Math.max(orig.y, o.y);
+      var overlapX = Math.min(orig.x + orig.w, o.x + o.w) - Math.max(left, o.x);
+      if (overlapY > 2 && o.x > left + 8)
+        rightLimit = Math.min(rightLimit, o.x - (o.kind === 'text' ? 8 : 4));
+      if (overlapX > 4 && o.y + o.h < top - 2)
+        bottomLimit = Math.max(bottomLimit, o.y + o.h + (o.kind === 'text' ? 3 : 4));
+      if (overlapX > 4 && o.y > orig.y + 2)
+        topLimit = Math.min(topLimit, o.y - 2);
+    });
+    if (rightLimit < left + 24) rightLimit = Math.min(pageW - 18, left + Math.max(24, orig.w));
+    if (bottomLimit > orig.y) bottomLimit = orig.y;
+    var maxW = Math.max(24, Math.min(rightLimit - left,
+      inTable ? rightLimit - left : Math.max(orig.w * 2.4, orig.w + 180)));
+    /* 無下方障礙時也不能無限往下長：最多多用約兩行空白，
+       超過就縮字或標 overflow，避免蓋住未偵測到的內容。 */
+    var maxH = Math.max(8, Math.min(Math.min(top, topLimit) - bottomLimit,
+      inTable ? Math.min(top, topLimit) - bottomLimit
+        : orig.h + Math.max(24, origSizeCap(seg) * 2.2)));
+    var baseW = Math.min(orig.w, maxW), baseH = Math.min(orig.h, maxH);
+    var origSize = Math.max(6, seg.fontSize || 12);
+    var minSize = Math.max(6.5, Math.min(origSize, origSize >= 15 ? 10 : 7));
+    var widths = [];
+    [baseW, Math.min(maxW, baseW * 1.25), Math.min(maxW, baseW * 1.6), maxW]
+      .forEach(function (w) { w = Math.round(w * 10) / 10;
+        if (w >= 24 && widths.indexOf(w) < 0) widths.push(w); });
+    var heights = [];
+    [baseH, Math.min(maxH, baseH * 1.35), Math.min(maxH, baseH * 1.8), maxH]
+      .forEach(function (h) { h = Math.round(h * 10) / 10;
+        if (h >= 8 && heights.indexOf(h) < 0) heights.push(h); });
+    var best = null;
+    for (var size = origSize; size >= minSize - 0.01; size -= 0.25) {
+      size = Math.round(size * 100) / 100;
+      var lh = Math.max(1.16, Math.min(1.35, seg.lineHeight || 1.3));
+      if (size < origSize * 0.85) lh = Math.min(lh, 1.22);
+      var candW = widths.slice();
+      var exactW = Math.min(maxW, Math.max.apply(null, String(translated || '')
+        .split('\n').map(function (para) {
+          return estimateWidth(para, size) * (seg.bold ? 1.06 : 1) * 1.04 + 6;
+        })));
+      exactW = Math.round(exactW * 10) / 10;
+      if (exactW >= 24 && candW.indexOf(exactW) < 0) candW.push(exactW);
+      candW.forEach(function (w) {
+        var lines = wrapTranslateText(translated, w, size, seg.bold);
+        var needH = size + Math.max(0, lines.length - 1) * size * lh + 2;
+        var candH = heights.slice();
+        if (needH <= maxH && candH.indexOf(Math.round(needH * 10) / 10) < 0)
+          candH.push(Math.round(needH * 10) / 10);
+        candH.forEach(function (h) {
+          if (needH > h) return;
+          var rect = { x: left, y: top - h, w: w, h: h };
+          var hits = obs.filter(function (o) {
+            if (o.kind === 'line' && inTable) return false;
+            var ov = rectOverlap(rect, o);
+            if (!ov || ov.x <= 1 || ov.y <= 1) return false;
+            if (o.kind === 'text') {
+              var origOv = rectOverlap(orig, o);
+              return ov.x > 2 && ov.y > 2 &&
+                ov.area > (origOv ? origOv.area : 0) + 4;
+            }
+            return true;
+          });
+          if (hits.length) return;
+          var score = (origSize - size) * 100 +
+            Math.max(0, w - orig.w) * (origSize >= 15 ? 0.45 : 1.15) +
+            Math.max(0, h - orig.h) * 1.35 +
+            Math.max(0, lines.length - Math.max(1, (seg.lines || []).length)) *
+              Math.max(12, size * 1.7) + lines.length * 0.5;
+          if (!best || score < best.score)
+            best = { x: rect.x, y: rect.y, w: w, h: h, size: size,
+              lineHeight: lh, lines: lines, score: score, overflow: false,
+              inTable: inTable, shrunk: size < origSize - 0.01,
+              expanded: w > orig.w + 1 || h > orig.h + 1 };
+        });
+      });
+    }
+    if (best) { delete best.score; return best; }
+    var lines = wrapTranslateText(translated, maxW, minSize, seg.bold);
+    return { x: left, y: top - maxH, w: maxW, h: maxH, size: minSize,
+      lineHeight: 1.18, lines: lines, overflow: true, inTable: inTable,
+      shrunk: true, expanded: maxW > orig.w + 1 || maxH > orig.h + 1,
+      reason: inTable ? '表格格子太小，譯文縮到可讀下限仍放不下'
+        : '安全框太小，譯文縮到可讀下限仍放不下，會壓到圖片、線條或鄰近文字' };
+  }
   /* 翻譯取代排版（wang 回報清單擠成段落、換行亂）：
      清單型區塊逐項拆段，每項保留原 x/y/欄寬/可用高/字級/行距，
      譯文逐項塞回原位置；一般段落（多行滿欄）不拆，維持整段翻譯品質。
@@ -625,7 +1079,12 @@
     cleanTranslateText: cleanTranslateText,
     validateTranslation: validateTranslation,
     splitTranslateBlock: splitTranslateBlock,
-    estimateWidth: estimateWidth };
+    estimateWidth: estimateWidth,
+    expandKeywords: expandKeywords, synonymsOf: synonymsOf,
+    fuzzySearchText: fuzzySearchText, fuzzyRelaxNote: fuzzyRelaxNote,
+    normalizeKeyword: normalizeKeyword, FUZZY_LEVELS: FUZZY_LEVELS,
+    wrapTranslateText: wrapTranslateText,
+    planTranslateLayout: planTranslateLayout };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.AgentCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);
