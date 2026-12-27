@@ -819,6 +819,84 @@ function resolveDevice(opts, gpus) {
   return { device: 'gpu', gpuIndex: idx, gpuLayers: layers,
     gpuName: gpus[idx].name, note: 'GPU 執行：' + gpus[idx].name };
 }
+/* ---------- AI 系統環境參數（軟體一開就偵測） ----------
+   wang 指示：不要等打開 AI 模型介面才偵測。啟動時背景偵測一次：
+   有無可跑 AI 的顯卡（名稱/VRAM）、CPU 型號/核心、記憶體、llama
+   引擎與 GPU 加速後端可用性；結果快取（記憶體 + 家目錄硬體快取檔），
+   AI 設定/模型管理直接用，不重跑 PowerShell、不彈命令視窗
+   （detectGpus 已 windowsHide）。偵測中狀態明說，不誤報 CPU。 */
+let _aiEnv = null;
+let _aiEnvPromise = null;
+let _aiEnvDetecting = false;
+function buildAiEnvironment(input) {
+  input = input || {};
+  const gpus = Array.isArray(input.gpus) ? input.gpus : [];
+  const system = input.system || {};
+  const runtime = input.llamaRuntime || {};
+  const server = input.llamaServer || {};
+  const gpuBackend = !!(runtime.bundledHasGpu ||
+    (runtime.vulkan && runtime.vulkan.installed) ||
+    (server.path && serverHasGpuBackend(server.path)));
+  const hasGpu = gpus.length > 0;
+  return {
+    detected: true,
+    detecting: false,
+    detectedAt: input.detectedAt || new Date().toISOString(),
+    hasGpu,
+    gpuCount: gpus.length,
+    gpus,
+    cpuOnly: !hasGpu,
+    canRunGpu: hasGpu && gpuBackend,
+    acceleration: hasGpu && gpuBackend ? 'gpu' : 'cpu',
+    gpuBackend,
+    llamaEngineFound: !!server.found,
+    llamaBundled: !!runtime.bundled,
+    system,
+    cpuModel: system.cpuModel || '',
+    cpuCores: system.cpuCores || 0,
+    ramTotalBytes: system.ramTotalBytes || null
+  };
+}
+function aiEnvironmentState() {
+  return { detecting: _aiEnvDetecting, detected: !!_aiEnv,
+    environment: _aiEnv };
+}
+function detectAiEnvironment(opts) {
+  opts = opts || {};
+  if (_aiEnv && !opts.force) return Promise.resolve(_aiEnv);
+  if (_aiEnvPromise) return _aiEnvPromise;
+  _aiEnvDetecting = true;
+  _aiEnvPromise = (async () => {
+    try {
+      const gpus = await detectGpus(opts);
+      const env = buildAiEnvironment({
+        gpus,
+        system: opts.system || systemSpecs(opts.dir),
+        llamaServer: detectLlamaServer({ explicitPath: opts.serverPath,
+          extraDirs: opts.extraDirs, dir: opts.dir, bundledDir: opts.bundledDir }),
+        llamaRuntime: llamaRuntimeInfo(opts.dir, opts)
+      });
+      _aiEnv = env;
+      if (!opts.execFileImpl) {
+        saveHwCache({ aiEnvironment: { detectedAt: env.detectedAt,
+          hasGpu: env.hasGpu, gpuCount: env.gpuCount, cpuOnly: env.cpuOnly,
+          canRunGpu: env.canRunGpu, acceleration: env.acceleration,
+          gpuBackend: env.gpuBackend, llamaEngineFound: env.llamaEngineFound } });
+      }
+      return env;
+    } finally {
+      _aiEnvDetecting = false;
+      _aiEnvPromise = null;
+    }
+  })();
+  return _aiEnvPromise;
+}
+/* 啟動時呼叫：背景偵測、不擋開檔與操作、失敗不拋（面板開啟時再查） */
+function startAiEnvironmentDetection(opts) {
+  const p = detectAiEnvironment(opts);
+  p.catch(() => {});
+  return p;
+}
 function cancelledError(id) {
   const err = new Error('下載已取消（.part 檔保留，下次下載會自動續傳）。');
   err.code = 'cancelled';
@@ -1700,16 +1778,19 @@ function createInferenceManager(deps) {
   /* 綜合狀態：目前推論 + llama-server 偵測 + Ollama 偵測。 */
   async function fullStatus(opts) {
     opts = opts || {};
-    const [ollama, gpus] = await Promise.all([
+    /* 啟動時已背景偵測 AI 環境，這裡共用同一份結果/進行中偵測，
+       不因打開模型管理再重跑一次。 */
+    const [ollama, aiEnvironment] = await Promise.all([
       probeOllama({ ollamaUrl: opts.ollamaUrl, fetchImpl }),
-      detectGpus(opts)
+      detectAiEnvironment(opts)
     ]);
     return {
       inference: status(),
       llamaServer: detectLlamaServer({ explicitPath: opts.serverPath, extraDirs: opts.extraDirs, dir: opts.dir, bundledDir: opts.bundledDir }),
       llamaRuntime: llamaRuntimeInfo(opts.dir, opts),
-      ollama, gpus,
-      system: opts.system || systemSpecs(opts.dir),
+      ollama, gpus: aiEnvironment.gpus, aiEnvironment,
+      aiEnvironmentDetecting: false,
+      system: aiEnvironment.system,
       downloads: listActiveDownloads()
     };
   }
@@ -1728,6 +1809,8 @@ module.exports = {
   listLocalModels, detectLlamaServer, probeOllama, ollamaPull,
   LLAMA_RUNTIME, LLAMA_RUNTIME_VULKAN, runtimeSpec, serverHasGpuBackend,
   parseGpuList, detectGpus, resolveDevice, GPU_DETECT_SCRIPT,
+  buildAiEnvironment, detectAiEnvironment, startAiEnvironmentDetection,
+  aiEnvironmentState,
   llamaRuntimeDir, llamaRuntimeServerPath, llamaRuntimeInfo,
   bundledLlamaDirs, bundledLlamaServerPath, findFreePort, isPortInUseLog,
   installLlamaRuntime, extractRuntimeZip, isRuntimeEntry, buildLlamaArgs, buildLlamaArgsWithNotes,

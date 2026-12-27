@@ -1,0 +1,20 @@
+/* wang 2026-12-27：模型載入完成半透明提示 3 秒消失。 */
+'use strict';
+const fs = require('fs');
+const read = p => fs.readFileSync(p, 'utf8');
+let pass=0, fail=0;
+const check=(n,ok)=>{ok?pass++:fail++; console.log((ok?'PASS ':'FAIL ')+n);};
+const mm=read('src/renderer/model-manager.js');
+const v10=read('src/renderer/v10.js');
+const css=read('src/renderer/styles.css');
+const i18n=read('src/i18n-core.js');
+check('提示文字含模型載入完成與模型名', mm.includes("'模型載入完成' + (name ? '：' + name : '')"));
+check('3 秒後開始消失', /modelLoadedToastTimer = setTimeout\([\s\S]*?\}, 3000\);/.test(mm));
+check('半透明背景', css.includes('background:rgba(20,24,32,.72)'));
+check('不擋操作', /#model-loaded-toast\{[^}]*pointer-events:none/.test(css));
+check('llama 啟動成功顯示', mm.includes('showModelLoadedToast(model.name);'));
+check('Ollama 啟動成功顯示', mm.includes('showModelLoadedToast(model);'));
+check('AI 面板啟動成功顯示', v10.includes('window.showModelLoadedToast(m.name)'));
+check('英俄字典同步', i18n.includes('"模型載入完成": "Model loaded"') && i18n.includes('"模型載入完成": "Модель загружена"'));
+console.log(pass+' passed, '+fail+' failed');
+process.exit(fail?1:0);

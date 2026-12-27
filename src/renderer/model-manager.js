@@ -260,6 +260,34 @@ let lastDownload = null;  /* 最近一次下載進度欄位（狀態卡/進度�
 let detectedGpus = [];
 let gpusDetected = false; /* 偵測完成前不可誤報「未偵測到 GPU」（#46 截圖矛盾） */
 let deviceMsgShown = false;
+/* wang 2026-12-27：模型載入完成半透明提示，3 秒自動消失、不擋操作。 */
+let modelLoadedToastTimer = null;
+let modelLoadedToastKey = '';
+let modelLoadedToastAt = 0;
+function showModelLoadedToast(modelName) {
+  const name = String(modelName || '').trim();
+  const now = Date.now();
+  if (name && name === modelLoadedToastKey && now - modelLoadedToastAt < 3000) return;
+  modelLoadedToastKey = name; modelLoadedToastAt = now;
+  let el = document.getElementById('model-loaded-toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'model-loaded-toast';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    document.body.appendChild(el);
+  }
+  el.textContent = '模型載入完成' + (name ? '：' + name : '');
+  el.classList.remove('model-loaded-toast-hide');
+  el.classList.add('model-loaded-toast-show');
+  if (modelLoadedToastTimer) clearTimeout(modelLoadedToastTimer);
+  modelLoadedToastTimer = setTimeout(() => {
+    el.classList.remove('model-loaded-toast-show');
+    el.classList.add('model-loaded-toast-hide');
+    modelLoadedToastTimer = setTimeout(() => { el.remove(); }, 350);
+  }, 3000);
+}
+window.showModelLoadedToast = showModelLoadedToast;
 function deviceLabel() {
   const mode = prefs().aiDeviceMode || 'auto';
   if (mode === 'cpu') return 'CPU';
@@ -341,6 +369,8 @@ function renderGpus(status) {
   if (vb) vb.textContent = hasGpuRuntime
     ? '內建引擎：CPU＋GPU 已就緒'
     : '內建引擎：GPU 後端缺失（見詳細資訊）';
+  window.dispatchEvent(new CustomEvent('ai-device-changed',
+    { detail: { source: 'model-manager', gpus: detectedGpus } }));
 }
 
 function injectPaneStatus() {
@@ -575,6 +605,9 @@ function buildPanel() {
     await saveDevicePrefs();
     deviceMsgShown = true;
     syncDeviceUi();
+    /* 與 AI 面板模型狀態同步同一份 GPU/CPU 選擇 */
+    window.dispatchEvent(new CustomEvent('ai-device-changed',
+      { detail: { source: 'model-manager', gpus: detectedGpus } }));
     msg('執行裝置已設定（隨選即時儲存，下次啟動模型生效）：' + deviceLabel());
   };
   ['#mm-device-mode', '#mm-gpu-select', '#mm-gpu-layers'].forEach(sel =>
@@ -915,9 +948,10 @@ function specsSummary(system, gpus) {
   const sys = system || {};
   const gpu = (gpus || [])[0];
   const parts = [];
+  if (!gpusDetected && !gpu) parts.push('顯示卡偵測中…');
   if (sys.ramTotalBytes) parts.push('記憶體 ' + fmtBytes(sys.ramTotalBytes) +
     (sys.ramFreeBytes ? '（可用 ' + fmtBytes(sys.ramFreeBytes) + '）' : ''));
-  parts.push(gpu ? '顯示卡 ' + gpu.name + (gpu.vramBytes ? '（顯存約 ' + fmtBytes(gpu.vramBytes) + '）' : '（顯存未知）')
+  if (gpu || gpusDetected) parts.push(gpu ? '顯示卡 ' + gpu.name + (gpu.vramBytes ? '（顯存約 ' + fmtBytes(gpu.vramBytes) + '）' : '（顯存未知）')
     : '未偵測到顯示卡（CPU 執行）');
   if (sys.cpuCores) parts.push('CPU ' + (sys.cpuModel ? sys.cpuModel + '，' : '') + sys.cpuCores + ' 執行緒');
   if (sys.diskFreeBytes != null) parts.push('模型磁碟剩 ' + fmtBytes(sys.diskFreeBytes));
@@ -1792,6 +1826,7 @@ async function startLlama(model) {
     });
     showVcHelp(false);
     hideErrorDetail();
+    showModelLoadedToast(model.name);
     await applyLlmPrefs(r, 'llama-server 已啟動（' + model.name + '，' +
       (r.deviceNote || (r.device === 'gpu' ? 'GPU 執行' : 'CPU 執行')) +
       '，http://localhost:' + (r.port || prefs().llamaPort || 8080) + '/v1）');
@@ -1825,6 +1860,7 @@ async function startOllama() {
       kind: 'ollama', ollamaModel: model, id: activeId,
       ollamaUrl: prefs().llmOllamaUrl || 'http://localhost:11434'
     });
+    showModelLoadedToast(model);
     await applyLlmPrefs(r, 'Ollama 模型已啟動（' + model + '）');
   } catch (e) {
     if (!/取消/.test(errText(e)))
@@ -1862,6 +1898,50 @@ window.addEventListener('model-inference-changed', (e) => {
   lastInferenceSig = sig;
   if (panel && !panel.hidden) refreshStatus();
 });
-window.ModelManagerUI = { openPanel, refreshAll,
-  _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, errText, needsVcHelp, modelVerdict, specsSummary,
-    VC_REDIST_URL, showVcHelp, showErrorDetail } };
+/* AI 面板改了 GPU/CPU，模型管理這邊即時同步（面板未建時開面板會還原） */
+window.addEventListener('ai-device-changed', (e) => {
+  const d = e.detail || {};
+  if (d.source !== 'ai-panel' || !panel) return;
+  const sel = $('#mm-gpu-select', panel);
+  if (sel && gpusDetected && detectedGpus.length)
+    sel.value = String(Math.min(prefs().aiGpuIndex || 0,
+      detectedGpus.length - 1));
+  syncDeviceUi();
+});
+/* 軟體一開就背景取得 AI 系統環境（後端啟動時已偵測並快取）：
+   不等打開模型管理才偵測；完成後廣播，AI 面板/模型管理直接用
+   同一份結果，裝置選擇還原記住的顯卡、不用重選。失敗不擋操作，
+   開面板時 refreshStatus 會再查。 */
+let aiEnvStartupStarted = false;
+async function detectAiEnvironmentAtStartup() {
+  if (aiEnvStartupStarted || !apiReady() || !window.api.modelStatus) return null;
+  aiEnvStartupStarted = true;
+  try {
+    const s = await window.api.modelStatus({
+      serverPath: prefs().llamaServerPath || '',
+      ollamaUrl: prefs().llmOllamaUrl || 'http://localhost:11434',
+      dir: prefs().modelDir || ''
+    });
+    lastStatus = s;
+    effectiveDir = s.dir || effectiveDir;
+    renderGpus(s);
+    if (panel && !panel.hidden) {
+      if (recommended.length) renderRecommended();
+      renderStatusCard(s);
+    }
+    window.dispatchEvent(new CustomEvent('ai-environment-detected', {
+      detail: s.aiEnvironment || { gpus: s.gpus || [], system: s.system || {} }
+    }));
+    return s;
+  } catch (e) {
+    aiEnvStartupStarted = false;
+    return null;
+  }
+}
+if (typeof requestIdleCallback === 'function')
+  requestIdleCallback(() => detectAiEnvironmentAtStartup(), { timeout: 3000 });
+else setTimeout(() => detectAiEnvironmentAtStartup(), 800);
+
+window.ModelManagerUI = { openPanel, refreshAll, detectAiEnvironmentAtStartup,
+  _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, errText, needsVcHelp, modelVerdict, specsSummary, deviceLabel,
+    VC_REDIST_URL, showVcHelp, showErrorDetail, showModelLoadedToast } };

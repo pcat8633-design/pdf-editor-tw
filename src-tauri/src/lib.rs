@@ -7,6 +7,22 @@ mod commands;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            // Windows 工作列/標題列圖示：明確設定視窗圖示並確保顯示在工作列，
+            // 不只靠 exe 資源自動載入（載入失敗時會退回通用視窗圖示）。
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_skip_taskbar(false);
+                if let Ok(icon) =
+                    tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))
+                {
+                    let _ = window.set_icon(icon);
+                }
+            }
+            // 軟體一開就背景偵測 AI 環境參數，不等打開模型管理才偵測
+            commands::start_startup_detection(app.handle());
+            Ok(())
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -16,6 +32,7 @@ pub fn run() {
             commands::llm_test,
             commands::read_file_base64,
             commands::write_file_base64,
+            commands::write_file_base64_no_overwrite,
             commands::save_overwrite,
             commands::store_get,
             commands::store_set,

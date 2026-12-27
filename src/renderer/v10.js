@@ -129,6 +129,16 @@ aiPane.innerHTML =
   '按「啟動 llama.cpp」成功後，才會成為目前模型（使用中）。</p></div>' +
   '<div class="row"><label>llama.cpp 模型</label>' +
   '<select id="ai-llama-model" style="flex:1;min-width:0"></select></div>' +
+  /* wang：AI 面板模型狀態也要能選 GPU/CPU，與模型管理同一份選擇同步 */
+  '<div class="row" style="display:block"><label>AI 執行裝置</label>' +
+  '<div class="mm-seg" id="ai-device-seg" role="group" aria-label="AI 執行裝置" style="margin-top:4px">' +
+  '<button type="button" data-ai-device-mode="auto">自動（推薦）</button>' +
+  '<button type="button" data-ai-device-mode="gpu">GPU 顯示卡</button>' +
+  '<button type="button" data-ai-device-mode="cpu">CPU 處理器</button></div></div>' +
+  '<div class="row" style="display:block"><label>哪一顆顯示卡</label>' +
+  '<select id="ai-gpu-select" style="width:100%;min-width:0;margin-top:4px"></select></div>' +
+  '<p class="hint"><span id="ai-device-current" class="mm-chip"></span> ' +
+  '與模型管理同步，隨選即時儲存，下次啟動模型生效。</p>' +
   '<div class="row" style="flex-wrap:wrap;gap:6px">' +
   '<button id="ai-llama-start">啟動 llama.cpp</button>' +
   '<button id="ai-llama-stop" disabled>停止</button></div>' +
@@ -308,8 +318,96 @@ async function savePrefs() {
   await window.api.storeSet({ prefs: B.store.prefs });
 }
 let llamaModels = [];
+/* GPU/CPU 選擇與模型管理共用同一份 prefs（aiDeviceMode/aiGpuIndex/
+   aiGpuName），任一處改了廣播 ai-device-changed，另一處即時同步。 */
+let aiGpus = [], aiGpusDetected = false;
+function aiDeviceLabel() {
+  const p = B.store.prefs || {};
+  if ((p.aiDeviceMode || 'auto') === 'cpu') return 'CPU';
+  if (!aiGpusDetected)
+    return p.aiGpuName ? 'GPU：' + p.aiGpuName + '（偵測顯示卡中…）'
+      : 'GPU（偵測顯示卡中…）';
+  if (!aiGpus.length) return 'CPU（未偵測到 GPU）';
+  const idx = Math.min(p.aiGpuIndex || 0, aiGpus.length - 1);
+  return 'GPU：' + aiGpus[idx].name;
+}
+function syncAiDeviceUi() {
+  const mode = (B.store.prefs || {}).aiDeviceMode || 'auto';
+  document.querySelectorAll('[data-ai-device-mode]').forEach(b => {
+    const on = b.dataset.aiDeviceMode === mode;
+    b.classList.toggle('mm-seg-on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  const sel = $('#ai-gpu-select');
+  if (sel && aiGpusDetected && aiGpus.length)
+    sel.value = String(Math.min((B.store.prefs || {}).aiGpuIndex || 0,
+      aiGpus.length - 1));
+  const cur = $('#ai-device-current');
+  if (cur) cur.textContent = '目前選擇：' + aiDeviceLabel();
+}
+function renderAiGpus(status) {
+  if (!status || !Array.isArray(status.gpus)) return;
+  aiGpus = status.gpus; aiGpusDetected = true;
+  const p = B.store.prefs = B.store.prefs || {};
+  if (p.aiGpuName && aiGpus.length) {
+    const byName = aiGpus.findIndex(g => g.name === p.aiGpuName);
+    if (byName >= 0) p.aiGpuIndex = byName;
+  }
+  const sel = $('#ai-gpu-select');
+  if (sel) {
+    sel.innerHTML = aiGpus.length
+      ? aiGpus.map((g, i) => '<option value="' + i + '">' + esc(g.name) +
+          (g.vramBytes ? '（VRAM 約 ' +
+            (g.vramBytes / 1073741824).toFixed(1) + ' GB）' : '') +
+          '</option>').join('')
+      : '<option value="0">（未偵測到 GPU）</option>';
+    sel.disabled = !aiGpus.length;
+  }
+  syncAiDeviceUi();
+}
+async function saveAiDevice() {
+  const p = B.store.prefs = B.store.prefs || {};
+  let latest = {};
+  try { const s = await window.api.storeGet(); latest = (s && s.prefs) || {}; }
+  catch (e) { /* 讀不到就以目前 prefs 為底 */ }
+  const merged = Object.assign({}, latest, p, {
+    aiDeviceMode: p.aiDeviceMode || 'auto',
+    aiGpuIndex: p.aiGpuIndex || 0,
+    aiGpuName: p.aiGpuName || '',
+    aiGpuLayers: p.aiGpuLayers === undefined ? 999 : p.aiGpuLayers
+  });
+  B.store.prefs = merged;
+  await window.api.storeSet({ prefs: merged });
+  syncAiDeviceUi();
+  window.dispatchEvent(new CustomEvent('ai-device-changed',
+    { detail: { source: 'ai-panel' } }));
+  B.status('執行裝置已設定（隨選即時儲存，下次啟動模型生效）：' +
+    aiDeviceLabel());
+}
+document.querySelectorAll('[data-ai-device-mode]').forEach(b =>
+  b.addEventListener('click', () => {
+    B.store.prefs = B.store.prefs || {};
+    B.store.prefs.aiDeviceMode = b.dataset.aiDeviceMode;
+    saveAiDevice().catch(e => B.status('執行裝置儲存失敗：' + errText(e)));
+  }));
+$('#ai-gpu-select').addEventListener('change', () => {
+  if (!aiGpusDetected || !aiGpus.length) return;
+  const idx = Math.min(parseInt($('#ai-gpu-select').value, 10) || 0,
+    aiGpus.length - 1);
+  B.store.prefs = B.store.prefs || {};
+  B.store.prefs.aiGpuIndex = idx;
+  B.store.prefs.aiGpuName = aiGpus[idx].name;
+  saveAiDevice().catch(e => B.status('執行裝置儲存失敗：' + errText(e)));
+});
+window.addEventListener('ai-device-changed', (e) => {
+  const d = e.detail || {};
+  if (d.source === 'ai-panel') return;
+  if (Array.isArray(d.gpus)) renderAiGpus({ gpus: d.gpus });
+  else syncAiDeviceUi();
+});
 async function refreshLlamaBox() {
   const sel = $('#ai-llama-model'), st = $('#ai-llama-status');
+  syncAiDeviceUi(); /* 開面板立即還原上次 GPU/CPU 選擇，不等偵測 */
   if (!sel || !window.api.modelList) return;
   try {
     const list = await window.api.modelList({ dir: (B.store.prefs || {}).modelDir || '' });
@@ -321,6 +419,7 @@ async function refreshLlamaBox() {
     const idx = llamaModels.findIndex(m => m.name === cur);
     if (idx >= 0) sel.value = String(idx);
     const s = await window.api.modelStatus({ serverPath: (B.store.prefs || {}).llamaServerPath || '' });
+    renderAiGpus(s);
     const inf = s.inference || {};
     applyInferenceStatus(inf);
   } catch (e) { if (st) st.textContent = 'llama.cpp 狀態讀取失敗：' + errText(e); }
@@ -398,6 +497,10 @@ $('#ai-llama-start').addEventListener('click', async () => {
       dir: (B.store.prefs || {}).modelDir || '',
       serverPath: (B.store.prefs || {}).llamaServerPath || '',
       port: (B.store.prefs || {}).llamaPort || 8080,
+      deviceMode: (B.store.prefs || {}).aiDeviceMode || 'auto',
+      gpuIndex: (B.store.prefs || {}).aiGpuIndex || 0,
+      gpuLayers: (B.store.prefs || {}).aiGpuLayers === undefined
+        ? 999 : B.store.prefs.aiGpuLayers,
       mmprojPath: auxChoice.mmprojPath || '',
       draftPath: auxChoice.draftPath || '',
       loraPath: auxChoice.loraPath || '' });
@@ -408,6 +511,7 @@ $('#ai-llama-start').addEventListener('click', async () => {
     window.dispatchEvent(new CustomEvent('model-inference-changed',
       { detail: { running: true, kind: 'llama', model: m.name, port: r.port || 8080 } }));
     showAiVcHelp(false);
+    if (window.showModelLoadedToast) window.showModelLoadedToast(m.name);
     B.status('內建 llama.cpp 已就緒：' + m.name);
   } catch (e) {
     /* 啟動失敗也要廣播實際狀態（成功/停止都有廣播，舊版唯獨失敗
@@ -1034,5 +1138,6 @@ window.addEventListener('pdf-doc-changed', (e) => {
 });
 setTimeout(refreshEngineLabel, 600);
 window.V10UI = { openAiPane, runAi, llmConfig, chatFn, refreshEngineLabel, sendChat, showAiTab,
+  visionCapability, visionPageImages,
   get chatHistory() { return chatHistory; }, pagesTextInfo,
   _test: { errText, needsVcHelp, VC_REDIST_URL, showAiVcHelp } };

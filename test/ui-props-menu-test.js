@@ -178,8 +178,9 @@ app.whenReady().then(async () => {
   await js(`document.getElementById('viewer-wrap').scrollTop += 350`);
   await sleep(500);
   labels = await rightClick(105, 395); // image
-  ok(labels.includes('取代圖片…') && labels.includes('擷取/另存圖片…') && labels.includes('旋轉 15°'),
-    '右鍵圖片選單齊全 ' + labels.join('/'));
+  ok(labels.includes('取代圖片…') && labels.includes('擷取/另存圖片…') && labels.includes('旋轉 15°') &&
+     labels.includes('轉成 CAD 圖塊…'),
+    '右鍵圖片選單齊全（含轉成 CAD 圖塊） ' + labels.join('/'));
   await closeMenu();
 
   /* Ctrl+D 複製文字框（不是開編輯） */

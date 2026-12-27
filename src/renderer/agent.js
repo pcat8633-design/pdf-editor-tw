@@ -38,7 +38,7 @@ if (host) {
     '<p class="hint">把 PDF 逐段翻成下方所選語言（預設繁體中文台灣用語）並原地取代：' +
     '先產生譯文預覽，逐段勾選（譯文可直接修改）後才套用；' +
     '套用整批可用一次 Ctrl+Z 復原，存檔時舊原文自檔案底層真移除。' +
-    '掃描件無文字層無法定位取代，請先 OCR。也可以在上方指令打「把整份文件翻譯成繁體中文並取代原文」。</p>' +
+    '圖片／掃描頁無文字層會自動 OCR 辨識，視覺模型可用時再以視覺辨識補強，再原地取代。也可以在上方指令打「把整份文件翻譯成繁體中文並取代原文」。</p>' +
     '<div class="ai-tr-controls">' +
     '<label class="ai-tr-field"><span>範圍</span><select id="ai-tr-scope">' +
     '<option value="selection">選取文字</option>' +
@@ -309,20 +309,50 @@ function renderPreview() {
 /* 模糊關鍵字（wang：太精準常常失敗）：精確找不到自動依序放寬
    同義/近義→部分→近似（agent-core fuzzySearchText），全文件只取
    最低放寬等級的命中，訊息明說實際用了哪個詞。 */
-async function findHits(query, pageIdx, keywords) {
-  const from = pageIdx == null ? 0 : pageIdx;
-  const to = pageIdx == null ? B.pages.length - 1 : pageIdx;
+/* 搜尋用文字：文字層優先；圖片/掃描頁或文字太少時自動 OCR 取
+   帶座標的詞（與產生計畫時的上下文 OCR 一致）。舊版只查文字層
+   並跳過圖片頁，頁面明明看得到 Skydio 卻說找不到、無法螢光。 */
+async function pageSearchData(pg, i) {
+  let data = { text: '', items: [] };
+  if (!pg.blank && !pg.imageDataUrl) {
+    try { data = await B.pageText(pg); } catch (e) { /* 走 OCR */ }
+  }
+  const plain = (data.text || '').replace(/\s+/g, '');
+  if (plain.length >= 20) return { ...data, ocr: false };
+  if (pg.ocrWords && pg.ocrWords.length) {
+    const built = Core.buildSearchItems(pg.ocrWords.map(w => ({
+      str: w.text, width: w.w, height: w.h,
+      transform: [w.h || 11, 0, 0, w.h || 11, w.x, w.y] })));
+    if (built.text.trim()) return { ...built, ocr: true };
+  }
+  if (B.ocrItemsForExport && !pg.blank) {
+    try {
+      setStatus('第 ' + (i + 1) + ' 頁沒有文字層（掃描件），自動 OCR 辨識中…');
+      const built = Core.buildSearchItems(await B.ocrItemsForExport(pg));
+      if (built.text.trim()) {
+        B.extras.ocrText = B.extras.ocrText || {};
+        B.extras.ocrText[i] = built.text.trim();
+        return { ...built, ocr: true };
+      }
+    } catch (e) { /* OCR 失敗保留文字層結果，錯誤訊息會明說 */ }
+  }
+  return { ...data, ocr: false };
+}
+async function findHitsInRange(query, from, to, keywords) {
   const perPage = [];
+  let ocrUsed = false;
   for (let i = from; i <= to; i++) {
     const pg = B.pages[i];
-    if (!pg || pg.blank || pg.imageDataUrl) continue;
-    const { text, items } = await B.pageText(pg);
+    if (!pg || pg.blank) continue;
+    const { text, items, ocr } = await pageSearchData(pg, i);
+    if (ocr) ocrUsed = true;
+    if (!text.trim()) continue;
     const r = Core.fuzzySearchText(text, query,
       { keywords: keywords || [], maxHits: 300 });
     if (r.matches.length) perPage.push({ page: i, items, result: r });
   }
   if (!perPage.length)
-    return { hits: [], level: -1, via: '', relaxed: false, note: '' };
+    return { hits: [], level: -1, via: '', relaxed: false, note: '', ocrUsed };
   const level = Math.min(...perPage.map(x => x.result.level));
   const hits = [], vias = [];
   for (const x of perPage) {
@@ -339,7 +369,20 @@ async function findHits(query, pageIdx, keywords) {
   const note = level > 0
     ? '（精確找不到「' + query + '」，已自動放寬用' +
       Core.FUZZY_LEVELS[level] + '關鍵字「' + via + '」）' : '';
-  return { hits, level, via, relaxed: level > 0, note };
+  return { hits, level, via, relaxed: level > 0, note, ocrUsed };
+}
+async function findHits(query, pageIdx, keywords) {
+  if (pageIdx == null)
+    return findHitsInRange(query, 0, B.pages.length - 1, keywords);
+  const one = await findHitsInRange(query, pageIdx, pageIdx, keywords);
+  if (one.hits.length || B.pages.length <= 1) return one;
+  /* 計畫只指定一頁但那頁找不到（模型常自己猜第 1 頁）：自動
+     擴大搜全文件，不讓使用者卡在單頁失敗，訊息明說。 */
+  const all = await findHitsInRange(query, 0, B.pages.length - 1, keywords);
+  if (all.hits.length)
+    all.note = '（第 ' + (pageIdx + 1) + ' 頁找不到，已自動搜尋全文件）' + all.note;
+  all.ocrUsed = all.ocrUsed || one.ocrUsed;
+  return all;
 }
 function itemRect(it) {
   const h = it.height || Math.abs(it.transform[3]) || 10;
@@ -349,15 +392,15 @@ async function execAction(a) {
   switch (a.action) {
     case 'query': {
       const i = a.page ? a.page - 1 : B.current;
-      const { text } = await B.pageText(B.pages[i]);
+      const { text } = await pageSearchData(B.pages[i], i);
       return '第 ' + (i + 1) + ' 頁內容節錄：' +
-        (text.trim().slice(0, 300) || '（無文字層）');
+        (text.trim().slice(0, 300) || '（無文字層，自動 OCR 也未辨識出文字）');
     }
     case 'search': {
       const found = await findHits(a.query, null, a.keywords);
       const hits = found.hits;
       if (!hits.length) return '搜尋「' + a.query + '」：找不到' +
-        '（已試同義/近義、部分、近似關鍵字都沒有，換個說法再試）';
+        '（已試同義/近義、部分、近似關鍵字，圖片頁也已自動 OCR，都沒有，換個說法再試）';
       await B.goPage(hits[0].page);
       const si = $('#search-input'); if (si) si.value = found.via || a.query;
       return '搜尋「' + a.query + '」' + found.note + '：共 ' + hits.length +
@@ -381,7 +424,7 @@ async function execAction(a) {
       const found = await findHits(a.query, a.page ? a.page - 1 : null, a.keywords);
       const hits = found.hits;
       if (!hits.length)
-        throw new Error('找不到「' + a.query + '」（已試同義/近義、部分、近似關鍵字都沒有），無法螢光標記');
+        throw new Error('找不到「' + a.query + '」（已搜全文件、試同義/近義、部分、近似關鍵字，圖片頁也已自動 OCR，都沒有），無法螢光標記');
       const byPage = {};
       hits.forEach(h => { (byPage[h.page] = byPage[h.page] || [])
         .push(...h.items.map(itemRect)); });
@@ -514,6 +557,67 @@ async function pageLayoutObstacles(pi, pg) {
   } catch (e) { /* 線條偵測失敗：仍以圖片/文字避讓 */ }
   return out;
 }
+
+/* 圖片/掃描頁翻譯：無文字層（或文字很少）時自動 OCR 取詞座標；
+   OCR 取得太少且視覺模型可用時，頁面轉圖送視覺模型逐行辨識。
+   回傳可併入文字層的 items（ocr:true），失敗回空陣列不擋整批。 */
+async function imageTranslateItems(pi, pg, existingItems, dims) {
+  let words = (pg.ocrWords && pg.ocrWords.length) ? pg.ocrWords : null;
+  if (!words && window.api && window.api.ocrRecognize) {
+    try {
+      trStatus('第 ' + (pi + 1) + ' 頁是圖片／掃描頁，自動 OCR 辨識中…');
+      const prefs = (B.store && B.store.prefs) || {};
+      const scale = Math.max(150, Math.min(400, prefs.ocrDpi || 300)) / 72;
+      const { canvas, vs } = await B.renderPageToCanvas(pg, scale);
+      if (window.api.ocrStart)
+        await window.api.ocrStart(prefs.ocrLang || 'chi_tra+eng');
+      const result = await window.api.ocrRecognize(canvas.toDataURL('image/png'));
+      words = (result.words || []).filter(w => w.text && w.text.trim())
+        .map(w => ({ text: w.text, confidence: w.confidence,
+          x: w.bbox.x0 / scale, y: vs.baseH - w.bbox.y1 / scale,
+          w: (w.bbox.x1 - w.bbox.x0) / scale,
+          h: (w.bbox.y1 - w.bbox.y0) / scale }));
+      if (words.length) {
+        pg.ocrWords = words;
+        B.extras.ocrText = B.extras.ocrText || {};
+        if (result.text) B.extras.ocrText[pi] = result.text;
+      }
+    } catch (e) { words = null; }
+  }
+  let items = Core.ocrWordsToTranslateItems(words || [], existingItems);
+  const chars = items.reduce((n, it) => n + it.str.length, 0);
+  if (chars < 20 && window.V10UI && window.V10UI.visionCapability) {
+    try {
+      const cfg = window.V10UI.llmConfig();
+      const cap = await window.V10UI.visionCapability(cfg);
+      if (cap.ok) {
+        trStatus('第 ' + (pi + 1) + ' 頁 OCR 文字太少，改用視覺模型辨識圖片文字中…');
+        const imgs = await window.V10UI.visionPageImages('page');
+        // visionPageImages 取目前頁；非目前頁時直接渲染該頁
+        let img = imgs[0];
+        if (pi !== B.current) {
+          const vs = B.pageViewSize(pg);
+          const sc = Math.min(200 / 72, 1280 / Math.max(1, vs.w));
+          const r = await B.renderPageToCanvas(pg, sc);
+          img = r.canvas.toDataURL('image/jpeg', 0.82);
+        }
+        const msgs = window.LlmCore.attachImages(
+          Core.buildVisionOcrMessages(), [img], cfg.engine);
+        const reply = await llmReply(msgs, { signal: trAbort && trAbort.signal });
+        const vItems = Core.parseVisionOcrItems(reply, dims.w, dims.h)
+          .filter(it => !existingItems.some(e =>
+            Math.abs(e.transform[4] - it.transform[4]) < 4 &&
+            Math.abs(e.transform[5] - it.transform[5]) < 4));
+        if (vItems.reduce((n, it) => n + it.str.length, 0) > chars)
+          items = vItems;
+      }
+    } catch (e) {
+      if (window.LlmCore && window.LlmCore.isChatAbortedError(e)) throw e;
+      /* 視覺辨識失敗：保留 OCR 結果 */
+    }
+  }
+  return items;
+}
 async function collectSegments(scope, targetLang) {
   let pageIdxs;
   if (scope === 'doc') pageIdxs = B.pages.map((_, i) => i);
@@ -527,11 +631,21 @@ async function collectSegments(scope, targetLang) {
       ? B.selection.pages : [B.selection.page]; // 跨頁選取涵蓋每一頁
   } else pageIdxs = [B.current];
   const segs = [];
-  let noTextPages = 0;
+  let noTextPages = 0, imagePages = 0;
   for (const pi of pageIdxs) {
     const pg = B.pages[pi];
-    if (!pg || pg.blank || pg.imageDataUrl) { noTextPages++; continue; }
-    const { items } = await B.pageText(pg);
+    if (!pg || pg.blank) { noTextPages++; continue; }
+    let items = pg.imageDataUrl ? [] : (await B.pageText(pg)).items;
+    const dims0 = (B.sources[pg.src] && B.sources[pg.src].dims &&
+      B.sources[pg.src].dims[pg.srcIndex]) ||
+      { w: pg.w || 612, h: pg.h || 792 };
+    const textChars = items.reduce((n, it) => n + String(it.str || '').trim().length, 0);
+    /* 圖片頁/掃描頁/文字很少：自動 OCR＋視覺辨識補圖片文字，
+       不再叫使用者先手動辨識（wang 實機圖片報價單翻俄文被擋）。 */
+    if (pg.imageDataUrl || textChars < 20) {
+      const imgItems = await imageTranslateItems(pi, pg, items, dims0);
+      if (imgItems.length) { items = items.concat(imgItems); imagePages++; }
+    }
     if (!items.length) { noTextPages++; continue; }
     let blocks = window.Core3.groupTextBlocks(items);
     if (scope === 'selection') {
@@ -566,24 +680,30 @@ async function collectSegments(scope, targetLang) {
         /* 依目前目標語言篩選：切換語言後重新產生預覽會重新篩選，
            不沿用上一個目標語言的判斷（選俄文時中文段落也要翻） */
         if (!Core.isTranslatable(text, targetLang)) return;
-        pageUnits.push({ id: 'p' + (pi + 1) + 'b' + bi + (parts ? 's' + ui : ''),
+        pageUnits.push({ _blockIdx: bi,
+        id: 'p' + (pi + 1) + 'b' + bi + (parts ? 's' + ui : ''),
           page: pi, x: u.x, y: u.y, w: u.w, h: u.h, lines: u.lines || null,
           origRect: { x: u.x, y: u.y, w: u.w, h: u.h },
           pageW: dims.w, pageH: dims.h,
           fontSize: u.fontSize || 12, lineHeight: u.lineHeight || 1.3,
-          bold: !!u.bold, italic: !!u.italic, text, orig: text });
+          bold: !!u.bold, italic: !!u.italic, text, orig: text,
+          source: items.some(it => it.ocr &&
+            it.transform[4] >= u.x - 2 && it.transform[4] <= u.x + u.w &&
+            it.transform[5] >= u.y - 2 && it.transform[5] <= u.y + u.h + 4)
+            ? 'image' : 'text' });
       });
     });
     /* 鄰近文字也是障礙：擴寬/增高不得壓到其他段落；自己不算。 */
     pageUnits.forEach(u => {
-      u.obstacles = pageObstacles.concat(blocks.map(o =>
+      u.obstacles = pageObstacles.concat(
+        blocks.filter((o, oi) => oi !== u._blockIdx).map(o =>
         ({ x: o.x, y: o.y, w: o.w, h: o.h, kind: 'text' })),
         pageUnits.filter(o => o !== u)
         .map(o => ({ x: o.x, y: o.y, w: o.w, h: o.h, kind: 'text' })));
       segs.push(u);
     });
   }
-  return { segs, noTextPages, pageCount: pageIdxs.length };
+  return { segs, noTextPages, imagePages, pageCount: pageIdxs.length };
 }
 function renderTrPreview() {
   const el = $('#ai-tr-preview'), run = $('#ai-tr-run');
@@ -595,14 +715,19 @@ function renderTrPreview() {
     '<button id="ai-tr-all">全選</button><button id="ai-tr-none">全不選</button>' +
     '<span class="hint">共 ' + trItems.length + ' 段，譯文可直接修改</span></div>';
   let lastPage = -1;
+  /* 整頁聯合排版：同頁譯文框互斥，不再每段各自擴框互相壓（炸開）。 */
+  const jointPlans = Core.planTranslateLayouts
+    ? Core.planTranslateLayouts(trItems.map(it => ({ ...it }))) : null;
   trItems.forEach((it, i) => {
     if (it.page !== lastPage) {
       lastPage = it.page;
       html += '<h4 style="margin:8px 0 4px">第 ' + (it.page + 1) + ' 頁</h4>';
     }
-    const layout = it.translated && Core.planTranslateLayout
-      ? Core.planTranslateLayout(it, it.translated, it.obstacles,
-          { w: it.pageW, h: it.pageH }) : null;
+    const layout = it.translated
+      ? (jointPlans ? jointPlans[i]
+        : Core.planTranslateLayout
+          ? Core.planTranslateLayout(it, it.translated, it.obstacles,
+              { w: it.pageW, h: it.pageH }) : null) : null;
     it.layout = layout;
     const layoutNote = layout && layout.overflow
       ? '<br><span class="hint">⚠ 排版放不下：' + esc(layout.reason) +
@@ -664,6 +789,7 @@ async function makeTranslatePreview() {
     const collected = await collectSegments(scope, langCode);
     const segs = collected.segs;
     noTextPages = collected.noTextPages;
+    const imagePages = collected.imagePages || 0;
     if (!segs.length)
       throw new Error(Core.emptyTranslateMessage(langCode, noTextPages));
     totalSegs = segs.length;
@@ -769,7 +895,8 @@ async function makeTranslatePreview() {
           ? '，另有 ' + failedSegs.length +
             ' 段模型翻不好（預覽中未勾選，可手填譯文後勾選，或換大一點的模型重跑）'
           : '') +
-        (noTextPages ? '（' + noTextPages + ' 頁無文字層略過）' : '') +
+        (imagePages ? '（圖片頁自動 OCR／視覺辨識：' + imagePages + ' 頁）' : '') +
+        (noTextPages ? '（仍未辨識出文字略過：' + noTextPages + ' 頁）' : '') +
         '。逐段勾選、需要可改譯文，再按「執行勾選取代」。');
   } catch (e) {
     /* #138 取消/逾時/傳輸錯誤：已完成的段落保留預覽，錯誤明說，
@@ -860,7 +987,10 @@ async function runTranslateReplace() {
       '」），未執行取代。請在預覽改掉中文或取消勾選那幾段，再按執行。');
     return;
   }
-  picks.forEach(p => {
+  if (Core.planTranslateLayouts) {
+    const plans = Core.planTranslateLayouts(picks.map(p => ({ ...p })));
+    picks.forEach((p, i) => { p.layout = plans[i]; });
+  } else picks.forEach(p => {
     p.layout = Core.planTranslateLayout
       ? Core.planTranslateLayout(p, p.translated, p.obstacles,
           { w: p.pageW, h: p.pageH }) : null;
@@ -937,9 +1067,12 @@ async function runTranslateReplace() {
            會讓字形歪斜（畫面正常、重開才歪）；粗體維持層級感。 */
         bold: !!p.bold || (p.fontSize || 0) >= 15, italic: false,
         fontFamily: 'sans', cover: true,
-        bg: sampleBg(p), preserveBackground: true,
+        bg: sampleBg(p), preserveBackground: p.source !== 'image',
+        imageSource: p.source === 'image',
         /* 白底貼合文字：逐行緊貼遮蓋，不用整塊框（遮分隔線/表格線/框線） */
-        coverRects: (p.lines && p.lines.length)
+        coverRects: p.source === 'image'
+          ? [{ x: orc.x - 1, y: orc.y - 1, w: orc.w + 2, h: orc.h + 2 }]
+          : (p.lines && p.lines.length)
           ? p.lines.map(l => {
               const cx = Math.max(orc.x, l.x);
               const cy = Math.max(orc.y, l.y - (l.size || p.fontSize) * 0.22);

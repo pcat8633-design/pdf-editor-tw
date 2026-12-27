@@ -611,7 +611,7 @@
         dataUrl: 'data:' + mime + ';base64,' + r.base64 };
     },
     savePdf: function (bytes, defaultName) { return saveAs(bytes, defaultName || '文件.pdf'); },
-    saveFile: function (bytes, defaultName) { return saveAs(bytes, defaultName || '文件.bin'); },
+    saveFile: function (bytes, defaultName, opts) { return saveAs(bytes, defaultName || '文件.bin', opts || {}); },
     saveOverwrite: function (filePath, bytes, makeBackup) {
       return invoke('save_overwrite', {
         path: filePath, base64: bytesToBase64(bytes), makeBackup: makeBackup !== false
@@ -821,7 +821,21 @@
     onWatchConverted: function (cb) { watchState.cb = cb; }
   };
 
-  async function saveAs(bytes, defaultName) {
+  /* noOverwrite（圖片轉 CAD 等）：永不刪除/覆寫任何既有檔案。
+     受保護路徑（原圖）或已存在同名檔，自動改「名稱 (1).ext」；
+     Rust 以 create-new 寫入，競態下也不覆寫。 */
+  function normPathKey(p) {
+    return String(p || '').replace(/\\/g, '/').toLowerCase();
+  }
+  function numberedPath(p, n) {
+    if (n === 0) return p;
+    var slash = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+    var dot = p.lastIndexOf('.');
+    if (dot > slash) return p.slice(0, dot) + ' (' + n + ')' + p.slice(dot);
+    return p + ' (' + n + ')';
+  }
+  async function saveAs(bytes, defaultName, opts) {
+    opts = opts || {};
     var ext = (String(defaultName).split('.').pop() || 'bin').toLowerCase();
     var picked = await dialogSave({
       title: '另存新檔', defaultPath: defaultName,
@@ -829,7 +843,24 @@
         { name: '所有檔案', extensions: ['*'] }]
     });
     if (!picked) return null;
-    await invoke('write_file_base64', { path: picked, base64: bytesToBase64(bytes) });
-    return picked;
+    if (!opts.noOverwrite) {
+      await invoke('write_file_base64', { path: picked, base64: bytesToBase64(bytes) });
+      return picked;
+    }
+    var protect = {};
+    (opts.protectPaths || []).forEach(function (p) { if (p) protect[normPathKey(p)] = true; });
+    var b64 = bytesToBase64(bytes);
+    for (var n = 0; n < 10000; n++) {
+      var cand = numberedPath(picked, n);
+      if (protect[normPathKey(cand)]) continue;
+      try {
+        await invoke('write_file_base64_no_overwrite', { path: cand, base64: b64 });
+        return cand;
+      } catch (e) {
+        if (String((e && e.message) || e).indexOf('檔案已存在') >= 0) continue;
+        throw e;
+      }
+    }
+    throw new Error('找不到未被使用的檔名，未覆寫任何檔案');
   }
 })();
