@@ -135,7 +135,7 @@ console.log('== Excel pageMargins/pageSetup 順序與空 cols ==');
     I18nCore.t('en', '完成') === 'Done', I18nCore.t('en', '完成'));
   check("I18nCore.t('ru','完成') === 'Готово'",
     I18nCore.t('ru', '完成') === 'Готово', I18nCore.t('ru', '完成'));
-  const src = read('src/i18n-core.js');
+  const src = read('src/i18n-core.js').replace(/\r\n/g, '\n'); // Windows CRLF checkout 正規化，否則切段標記對不上
   const section = (from, to) => src.split(from)[1].split(to)[0];
   const pairRe = /("(?:[^"\\]|\\.)*")\s*:\s*("(?:[^"\\]|\\.)*")/g;
   const dictKeys = part => [...part.matchAll(pairRe)]
