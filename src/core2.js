@@ -54,7 +54,7 @@ var label = { add: '新增', del: '刪除', mod: '修改'};
 var lines = ['文件比對報告', '原文件：' + nameA, '新文件：' + nameB,
 '差異共 ' + results.length + ' 處', ''];
 results.forEach(function (r) {
-lines.push('第 ' + r.page + ' 頁' + r.text +
+lines.push('第 ' + r.page + ' 頁【' + (label[r.type] || r.type || '差異') + '】' + r.text +
 (r.type === 'mod'? ' → ' + r.newText: ''));
 });
 return lines.join('\n');
@@ -283,6 +283,9 @@ return reg(cellXfs, xfMap, xfKey,
   (st.wrap ? ' wrapText="1"' : '') + '/></xf>');
 }
 var colName = function (n) { var s = ''; n++; while (n > 0) { var m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26);} return s;};
+/* 預設樣式保底：純字串/空工作表也要有 fonts/borders/cellXfs 各至少
+   1 筆，否則 Excel 開啟會跳「檔案部分內容發生問題」復原警告。 */
+styleIndex({});
 /* 先掃全部儲存格註冊樣式，再寫工作表 */
 sheets.forEach(function (sh) {
 (sh.rows || []).forEach(function (row) {

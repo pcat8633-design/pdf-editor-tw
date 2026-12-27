@@ -79,13 +79,20 @@ function mockGrantedResponseWithTstInfo() {
   const unsigned = await makePdf();
 
   console.log('== 未簽署 PDF ==');
-  check('unsigned -> []', Protect3.verifySignatures(unsigned).length === 0);
+  const unsignedRes = Protect3.verifySignatures(unsigned);
+  check('unsigned -> {error:null,signatures:[]}',
+    unsignedRes.error === null && Array.isArray(unsignedRes.signatures) &&
+    unsignedRes.signatures.length === 0);
+  const badRes = Protect3.verifySignatures(Buffer.from('not a pdf'));
+  check('損壞檔同形狀 {error,signatures:[]}',
+    typeof badRes.error === 'string' && badRes.error.length > 0 &&
+    Array.isArray(badRes.signatures) && badRes.signatures.length === 0);
 
   console.log('== 簽署後驗證 ==');
   const signed = await signPdfBytes(unsigned, {
     name: 'Wang Test', reason: '測試簽署', location: 'Taipei'
   });
-  const sigs = Protect3.verifySignatures(signed);
+  const sigs = Protect3.verifySignatures(signed).signatures;
   check('找到 1 個簽章', sigs.length === 1);
   const sig = sigs[0] || {};
   check('digestMatches = true', sig.digestMatches === true);
@@ -118,7 +125,7 @@ function mockGrantedResponseWithTstInfo() {
   check('竄改位置在第一段 ByteRange 內',
     flipIdx > sig.byteRange[0] && flipIdx < sig.byteRange[0] + sig.byteRange[1]);
   tampered[flipIdx] = tampered[flipIdx] ^ 0xff;
-  const tamperedSigs = Protect3.verifySignatures(tampered);
+  const tamperedSigs = Protect3.verifySignatures(tampered).signatures;
   check('竄改後仍找到 1 個簽章', tamperedSigs.length === 1);
   check('竄改後 digestMatches = false',
     tamperedSigs.length === 1 && tamperedSigs[0].digestMatches === false);
@@ -130,7 +137,7 @@ function mockGrantedResponseWithTstInfo() {
   console.log('== 簽署後尾端附加內容 ==');
   const appended = Buffer.concat([
     Buffer.from(signed), Buffer.from('\n% incremental junk\n')]);
-  const appendedSigs = Protect3.verifySignatures(appended);
+  const appendedSigs = Protect3.verifySignatures(appended).signatures;
   check('附加內容時 modifiedAfterSigning = true',
     appendedSigs.length === 1 && appendedSigs[0].modifiedAfterSigning === true);
   check('附加內容但涵蓋範圍未改，digest 仍相符',

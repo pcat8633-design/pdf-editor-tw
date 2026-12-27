@@ -58,8 +58,15 @@ function evalCalc(expr,values){
     return Math.max.apply(null,vs);}
   var js=expr.replace(/\[([^\]]+)\]/g,function(_,n){return '('+num(n)+')';});
   if(!/^[0-9+\-*/().\s]+$/.test(js))return null;
-  try{var r=Function('"use strict";return ('+js+')')();return typeof r==='number'&&isFinite(r)?r:null;}
-  catch(e){return null;}
+  /* CSP（script-src 無 unsafe-eval）下動態函式建構會被擋並靜默失效：
+     改走 v8-core 的 CSP 安全運算式解析器。介面中 v8-core 先載入；
+     Node 單獨 require 本檔時才後備 require。 */
+  try{
+    var V8=global.V8Core||(typeof require!=='undefined'?require('./v8-core.js'):null);
+    if(!V8||!V8.evalArithmetic)return null;
+    var r=V8.evalArithmetic(js);
+    return typeof r==='number'&&isFinite(r)?r:null;
+  }catch(e){return null;}
 }
 function applyFormat(fmt,value){
   if(value==null||value==='')return value;

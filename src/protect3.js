@@ -270,6 +270,9 @@ function parsePkcs7(derBuf) {
 
 /* ---------- 1. 簽章驗證 ---------- */
 
+/* 回傳型別統一為物件 { error, signatures }：正常時 error=null，
+   損壞/非 PDF 時 error 為繁中訊息、signatures=[]。呼叫端一律讀
+   .error 與 .signatures，不可直接當陣列用（Rust 版同形狀）。 */
 function verifySignatures(bytes) {
   const buf = toBuffer(bytes);
   if (buf.slice(0, 5).toString('latin1') !== '%PDF-') {
@@ -409,7 +412,7 @@ function verifySignatures(bytes) {
     }
     results.push(entry);
   }
-  return results;
+  return { error: null, signatures: results };
 }
 
 /* ---------- 2. RFC 3161 時間戳記 ---------- */

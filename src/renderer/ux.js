@@ -273,7 +273,7 @@
     };
     const focusProp = id => () => { B.updateProps();
       const el = document.getElementById(id);
-      if (el) { el.focus(); if (el.select) el.select(); } };
+      if (el) { el.focus({ preventScroll: true }); if (el.select) el.select(); } };
     const items = [
       ...(TEXT_ANN.includes(a.type)
         ? [{ label: '編輯文字', fn: () => B.inlineEditAnn &&
@@ -358,7 +358,9 @@
     }
     return items;
   }
+  let ctxSeq = 0; /* 右鍵非同步競態：快速連點捨棄過期選單 */
   document.addEventListener('contextmenu', e => {
+    const seq = ++ctxSeq;
     const thumb = e.target.closest('.thumb');
     const thumbPane = e.target.closest('#side-thumbs');
     const bm = e.target.closest('#outline-list li, .outline-item');
@@ -497,6 +499,7 @@
                 p.x >= im.x && p.x <= im.x + im.w && p.y >= im.y && p.y <= im.y + im.h) || null;
             }
           } catch (err) { imgHit = null; }
+          if (seq !== ctxSeq) return; /* 已有更新的右鍵事件，捨棄過期選單 */
           if (!imgHit && !wholePageDataUrl) {
             showMenu(e.clientX, e.clientY, genericItems);
             return;

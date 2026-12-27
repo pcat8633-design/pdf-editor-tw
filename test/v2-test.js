@@ -153,6 +153,14 @@ const basePages = (anns) => [
   check('比對偵測修改', diff.some(d => d.type === 'mod'));
   check('比對偵測差異總數 >=2', diff.length >= 2);
   check('比對報告產生', Core2.diffReportText(diff, 'a.pdf', 'b.pdf').includes('文件比對報告'));
+  const report = Core2.diffReportText(diff, 'a.pdf', 'b.pdf');
+  check('比對報告含修改標籤', report.includes('【修改】'));
+  const addReport = Core2.diffReportText(
+    Core2.compareDocuments(['留下'], ['留下', '新增這行']), 'a.pdf', 'b.pdf');
+  check('比對報告含新增標籤', addReport.includes('【新增】新增這行'));
+  const delReport = Core2.diffReportText(
+    Core2.compareDocuments(['留下', '刪掉這行'], ['留下']), 'a.pdf', 'b.pdf');
+  check('比對報告含刪除標籤', delReport.includes('【刪除】刪掉這行'));
 
   console.log('== 搜尋取代邏輯 / 表單辨識 / 測量 ==');
   check('全字搜尋', Core2.findMatches('cat category cat', 'cat', { wholeWord: true }).length === 2);
@@ -179,6 +187,16 @@ const basePages = (anns) => [
   const xlsxZip = await JSZip.loadAsync(xlsx);
   const sheetXml = await xlsxZip.file('xl/worksheets/sheet1.xml').async('string');
   check('XLSX 有效且含資料', sheetXml.includes('王小明') && sheetXml.includes('<v>1200</v>'));
+  const plainStyles = await xlsxZip.file('xl/styles.xml').async('string');
+  check('純字串 XLSX 樣式保底', /<fonts count="[1-9]/.test(plainStyles) &&
+    /<borders count="[1-9]/.test(plainStyles) && /<cellXfs count="[1-9]/.test(plainStyles),
+    plainStyles);
+  const emptyXlsx = await Core2.buildXlsx(JSZip, [{ name: '空表', rows: [] }]);
+  const emptyStyles = await (await JSZip.loadAsync(emptyXlsx))
+    .file('xl/styles.xml').async('string');
+  check('空工作表 XLSX 樣式保底', /<fonts count="[1-9]/.test(emptyStyles) &&
+    /<borders count="[1-9]/.test(emptyStyles) && /<cellXfs count="[1-9]/.test(emptyStyles),
+    emptyStyles);
   const pptx = await Core2.buildPptx(JSZip, ['投影片標題\n重點一'], '簡報');
   const pptxZip = await JSZip.loadAsync(pptx);
   check('PPTX 有效', !!(await pptxZip.file('ppt/slides/slide1.xml').async('string')).includes('投影片標題'));

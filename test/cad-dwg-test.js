@@ -44,6 +44,33 @@ check('DXF 解析圖元數', p2.entities.length === 4, String(p2.entities.length
 check('DXF 單位 cm→mm x10', Cad.insUnitsToMm(p2.insUnits) === 10);
 check('DXF 文字解析', p2.entities.some(e => e.type === 'text' && e.text === '廚房'));
 
+/* BLOCKS 圖塊定義不可混進 ENTITIES（原點幽靈圖塊回歸） */
+const withBlock = ['0','SECTION','2','BLOCKS',
+  '0','BLOCK','8','0','2','GHOST','10','0','20','0',
+  '0','LINE','8','GHOST','10','0','20','0','11','5','21','5',
+  '0','CIRCLE','8','GHOST','10','0','20','0','40','3',
+  '0','ENDBLK','0','ENDSEC',
+  '0','SECTION','2','ENTITIES',
+  '0','LINE','8','WALL','10','100','20','100','11','110','21','100',
+  '0','ENDSEC','0','EOF',''].join('\n');
+const pb = Cad.parseDxf(withBlock);
+check('BLOCKS 定義不混入圖元', pb.entities.length === 1 && pb.entities[0].layer === 'WALL',
+  JSON.stringify(pb.entities));
+check('幽靈圖塊不污染 bbox', pb.bbox && pb.bbox.minX === 100 && pb.bbox.minY === 100,
+  JSON.stringify(pb.bbox));
+
+/* 旋轉橢圓寫出保留 angle（往返解析角度/半軸不變） */
+const ellDxf = Cad.dxfDocument([{ type: 'ellipse', layer: 'MECH', cx: 10, cy: 20,
+  rx: 8, ry: 3, angle: Math.PI / 4 }]);
+const ellBack = Cad.parseDxf(ellDxf).entities.find(e => e.type === 'ellipse');
+check('旋轉橢圓往返保留角度', !!ellBack && Math.abs(ellBack.angle - Math.PI / 4) < 1e-6 &&
+  Math.abs(ellBack.rx - 8) < 1e-6 && Math.abs(ellBack.ry - 3) < 1e-6,
+  JSON.stringify(ellBack));
+const ellFlat = Cad.parseDxf(Cad.dxfDocument([{ type: 'ellipse', layer: 'MECH',
+  cx: 0, cy: 0, rx: 3, ry: 8 }])).entities.find(e => e.type === 'ellipse');
+check('無角度直立橢圓仍正確', !!ellFlat && Math.abs(Math.abs(ellFlat.angle) - Math.PI / 2) < 1e-6 &&
+  Math.abs(ellFlat.rx - 8) < 1e-6 && Math.abs(ellFlat.ry - 3) < 1e-6, JSON.stringify(ellFlat));
+
 /* 圖片轉 DXF：腳踏車/濾器模擬圖 → 標準圖層 LWPOLYLINE/CIRCLE */
 function canvas(w, h) {
   const data = new Uint8ClampedArray(w * h * 4);

@@ -204,8 +204,8 @@ app.whenReady().then(async () => {
     const signed = await window.api.signPdf(bytes,
       { name: '測試簽署人', reason: '核准文件', location: '台灣' });
     const v = await window.api.verifySignatures(signed);
-    return { size: signed.length, verdict: v && v[0] && v[0].verdict,
-      signer: v && v[0] && v[0].signerName };
+    return { size: signed.length, verdict: v && v.signatures && v.signatures[0] && v.signatures[0].verdict,
+      signer: v && v.signatures && v.signatures[0] && v.signatures[0].signerName };
   })()`);
   check('數位簽章 + 驗證 valid', sign.verdict === 'valid', JSON.stringify(sign));
 

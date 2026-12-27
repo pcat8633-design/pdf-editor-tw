@@ -497,7 +497,8 @@ pub fn verify_signatures(bytes: &[u8]) -> Value {
         }
         results.push(entry);
     }
-    json!(results)
+    // 回傳型別與 JS 版統一：{ error, signatures }，正常時 error=null
+    json!({ "error": null, "signatures": results })
 }
 
 /* ---------- RFC 3161 TSA ---------- */
@@ -629,9 +630,12 @@ mod tests {
 
     #[test]
     fn verify_no_signature_and_bad_pdf() {
-        assert_eq!(verify_signatures(b"not pdf")["signatures"].as_array().unwrap().len(), 0);
+        let bad = verify_signatures(b"not pdf");
+        assert!(bad["error"].as_str().is_some());
+        assert_eq!(bad["signatures"].as_array().unwrap().len(), 0);
         let v = verify_signatures(b"%PDF-1.7\n%%EOF");
-        assert_eq!(v.as_array().unwrap().len(), 0);
+        assert!(v["error"].is_null());
+        assert_eq!(v["signatures"].as_array().unwrap().len(), 0);
     }
 
     #[test]
@@ -642,7 +646,8 @@ mod tests {
         let b64 = std::fs::read_to_string(path).expect("signed-sample.pdf.b64 fixture 應存在");
         let bytes = crate::util::base64_decode(&b64).expect("signed-sample.pdf.b64 應可解碼");
         let v = verify_signatures(&bytes);
-        let sigs = v.as_array().expect("應回傳陣列");
+        assert!(v["error"].is_null());
+        let sigs = v["signatures"].as_array().expect("signatures 應為陣列");
         assert_eq!(sigs.len(), 1, "{}", v);
         assert_eq!(sigs[0]["verdict"], "valid", "{}", v);
         assert_eq!(sigs[0]["digestMatches"], true);
@@ -653,7 +658,7 @@ mod tests {
         let pos = tampered.windows(7).position(|w| w == b"%PDF-1.").unwrap();
         tampered[pos + 5] = b'9';
         let v2 = verify_signatures(&tampered);
-        assert_eq!(v2[0]["verdict"], "tampered", "{}", v2);
+        assert_eq!(v2["signatures"][0]["verdict"], "tampered", "{}", v2);
     }
 
     #[test]

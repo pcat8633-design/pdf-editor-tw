@@ -74,8 +74,10 @@
       case 'fit': default: return fit;
     }
   }
-  function tileCount(pageW, pageH, sheetW, sheetH, scale) {
-    var margin = 36;
+  function tileCount(pageW, pageH, sheetW, sheetH, scale, opts) {
+    // 與 scaleFor 一致：勾「忽略印表機邊距」時不扣邊距
+    var ignore = opts === true || !!(opts && opts.ignoreMargins);
+    var margin = ignore ? 0 : 36;
     var cols = Math.max(1, Math.ceil(pageW * scale / (sheetW - margin)));
     var rows = Math.max(1, Math.ceil(pageH * scale / (sheetH - margin)));
     return { cols: cols, rows: rows, sheets: cols * rows };
@@ -113,7 +115,7 @@
     if (opts.scaleType === 'tile') {
       po.order.forEach(function (idx) {
         var ps = pageSizes[idx] || first;
-        var tc = tileCount(ps.w, ps.h, sheet.w, sheet.h, 1);
+        var tc = tileCount(ps.w, ps.h, sheet.w, sheet.h, 1, opts);
         for (var t = 0; t < tc.sheets; t++)
           sheets.push({ pages: [idx], tile: { index: t, cols: tc.cols, rows: tc.rows } });
       });

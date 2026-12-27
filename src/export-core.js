@@ -300,8 +300,8 @@
       case 'rect':
         page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h,
           borderColor: ann.dashed ? undefined : color, borderWidth: ann.dashed ? 0 : lw,
-          opacity: (ann.fill || ann.bg) ? (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op : 0, borderOpacity: op,
-          color: (ann.fill || ann.bg) ? hexToRgb(PDFLib, ann.fill) : undefined });
+          opacity: (ann.fill || (ann.bg && ann.bg !== 'transparent')) ? (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op : 0, borderOpacity: op,
+          color: (ann.fill || (ann.bg && ann.bg !== 'transparent')) ? hexToRgb(PDFLib, ann.fill || ann.bg) : undefined });
         if (ann.dashed) {
           segLine(ann.x, ann.y, ann.x + ann.w, ann.y);
           segLine(ann.x + ann.w, ann.y, ann.x + ann.w, ann.y + ann.h);
@@ -312,8 +312,8 @@
       case 'ellipse':
         page.drawEllipse({ x: ann.x + ann.w / 2, y: ann.y + ann.h / 2, xScale: ann.w / 2, yScale: ann.h / 2,
           borderColor: ann.dashed ? undefined : color, borderWidth: ann.dashed ? 0 : lw,
-          opacity: (ann.fill || ann.bg) ? (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op : 0, borderOpacity: op,
-          color: (ann.fill || ann.bg) ? hexToRgb(PDFLib, ann.fill) : undefined });
+          opacity: (ann.fill || (ann.bg && ann.bg !== 'transparent')) ? (ann.fillOpacity == null ? 0.5 : ann.fillOpacity) * op : 0, borderOpacity: op,
+          color: (ann.fill || (ann.bg && ann.bg !== 'transparent')) ? hexToRgb(PDFLib, ann.fill || ann.bg) : undefined });
         if (ann.dashed) {
           var eprev = null;
           for (var ei = 0; ei <= 48; ei++) {
@@ -410,7 +410,7 @@
               return (i ? 'L' : 'M') + q[0] + ' ' + (-q[1]);
             }).join(' ') + ' Z';
             page.drawSvgPath(tp, { x: 0, y: 0,
-              color: (ann.fill || ann.bg) ? hexToRgb(PDFLib, ann.fill) : color,
+              color: (ann.fill || (ann.bg && ann.bg !== 'transparent')) ? hexToRgb(PDFLib, ann.fill || ann.bg) : color,
               opacity: ann.fill
                 ? Math.max(ann.fillOpacity == null ? 0.5 : ann.fillOpacity, 0.85) * op : op,
               borderColor: color, borderWidth: lw, borderOpacity: op });
@@ -727,7 +727,7 @@
       }
       case 'barcode': {
         if (!BarcodeCore) throw new Error('條碼模組未載入');
-        var enc = (ann.modules && ann.modules.length) ? { kind: 'linear', modules: ann.modules } : BarcodeCore.encode(ann.format || 'qr', ann.text || '');
+        var enc = (ann.modules && ann.modules.length) ? { kind: 'linear', modules: ann.modules, text: ann.text || '' } : BarcodeCore.encode(ann.format || 'qr', ann.text || '');
         page.drawRectangle({ x: ann.x, y: ann.y, width: ann.w, height: ann.h, color: PDFLib.rgb(1, 1, 1) });
         if (enc.kind === 'qr') {
           var n = enc.rows.length, quiet = 2;
@@ -1676,8 +1676,8 @@
         var baseRot = page.getRotation().angle || 0;
         if (pg.rot) page.setRotation(PDFLib.degrees(((baseRot + pg.rot) % 360 + 360) % 360));
         if (pg.pageScale && pg.pageScale !== 1 && page.scale) {
-          var psz = page.getSize();
-          try { page.scale(psz.width * pg.pageScale, psz.height * pg.pageScale); } catch (e) { /* ignore */ }
+          /* pdf-lib page.scale(x, y) 吃縮放倍率，不是目標寬高 */
+          try { page.scale(pg.pageScale, pg.pageScale); } catch (e) { /* ignore */ }
         }
         if (opts.flattenAll) {
           flattenSourceAnnots(out, page, font, PDFLib,

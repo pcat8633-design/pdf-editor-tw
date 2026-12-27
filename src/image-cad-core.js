@@ -903,12 +903,20 @@
         pair(10, e.cx); pair(20, e.cy); pair(30, 0); pair(40, e.r); return;
       }
       if (e.type === 'ellipse') {
-        var major = Math.max(e.rx, e.ry), minor = Math.min(e.rx, e.ry);
+        /* angle 為長軸方向時保留旋轉，不拉回水平/垂直（同 cad-core） */
+        var major, minor, mx, my;
+        if (e.angle != null && isFinite(e.angle)) {
+          major = e.rx; minor = e.ry;
+          mx = major * Math.cos(e.angle); my = major * Math.sin(e.angle);
+        } else {
+          major = Math.max(e.rx, e.ry); minor = Math.min(e.rx, e.ry);
+          mx = e.rx >= e.ry ? major : 0; my = e.rx >= e.ry ? 0 : major;
+        }
         pair(0, 'ELLIPSE'); pair(5, H()); pair(330, 0);
         pair(100, 'AcDbEntity'); pair(8, e.layer); pair(100, 'AcDbEllipse');
         pair(10, e.cx); pair(20, e.cy); pair(30, 0);
-        pair(11, e.rx >= e.ry ? major : 0); pair(21, e.rx >= e.ry ? 0 : major); pair(31, 0);
-        pair(40, +(minor / major).toFixed(6)); pair(41, 0); pair(42, 6.283185307179586); return;
+        pair(11, mx); pair(21, my); pair(31, 0);
+        pair(40, major ? +(minor / major).toFixed(6) : 1); pair(41, 0); pair(42, 6.283185307179586); return;
       }
       if (e.type === 'text') {
         pair(0, 'TEXT'); pair(5, H()); pair(330, 0);
@@ -961,10 +969,16 @@
       out.push('-LAYER', 'S', e.layer, '');
       if (e.type === 'circle') out.push('CIRCLE', pt([e.cx, e.cy]), e.r.toFixed(1));
       else if (e.type === 'ellipse') {
-        var horiz = e.rx >= e.ry;
-        out.push('ELLIPSE', pt([e.cx, e.cy]),
-          pt(horiz ? [e.cx + e.rx, e.cy] : [e.cx, e.cy + e.ry]),
-          (horiz ? e.ry : e.rx).toFixed(1));
+        if (e.angle != null && isFinite(e.angle)) {
+          out.push('ELLIPSE', pt([e.cx, e.cy]),
+            pt([e.cx + e.rx * Math.cos(e.angle), e.cy + e.rx * Math.sin(e.angle)]),
+            e.ry.toFixed(1));
+        } else {
+          var horiz = e.rx >= e.ry;
+          out.push('ELLIPSE', pt([e.cx, e.cy]),
+            pt(horiz ? [e.cx + e.rx, e.cy] : [e.cx, e.cy + e.ry]),
+            (horiz ? e.ry : e.rx).toFixed(1));
+        }
       } else if (e.type === 'text') out.push('TEXT', pt([e.x, e.y]), (e.height || 10).toFixed(1), '0', e.text);
       else if (e.type === 'line') out.push('LINE', pt(e.points[0]), pt(e.points[1]), '');
       else {

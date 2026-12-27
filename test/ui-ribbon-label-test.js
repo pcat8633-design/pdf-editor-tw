@@ -38,7 +38,7 @@ app.whenReady().then(async () => {
       const was = p.classList.contains('active');
       document.querySelectorAll('.panel.active').forEach(x => x.classList.remove('active'));
       p.classList.add('active');
-      if (window.RibbonOverflow) window.RibbonOverflow.fit();
+      if (window.RibbonOverflow) window.RibbonOverflow.fit(true);
       const pr = p.getBoundingClientRect();
       p.querySelectorAll('.rb-label').forEach(l => {
         const cs = getComputedStyle(l);
@@ -189,6 +189,128 @@ app.whenReady().then(async () => {
   ok(Number(scenD.split('/')[0]) >= 120 &&
     Number(scenD.split('/')[1]) <= Number(scenD.split('/')[2]) + 1,
     '情境D 900px 狀態訊息寬度>=120px 未裁切（' + scenD + '）');
+  /* 群組漸進收合（wang ribbon.md）：註解頁籤窄視窗逐組收合不藏字、
+     浮層搬移原 DOM、控件/色票不誤關、Esc 歸位、深色頁籤、三語。 */
+  const clickAt = async (x, y) => {
+    win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+    await sleep(40);
+    win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    await sleep(160);
+  };
+  const centerOf = sel => js(`(() => { const el = document.querySelector(${JSON.stringify(sel)});
+    if (!el) return null; const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2),
+      w: Math.round(r.width), h: Math.round(r.height) }; })()`);
+  await applyDisplay('medium', 'iconText');
+  await js(`window.I18n && window.I18n.apply({ uiLanguage: 'zh-Hant' })`);
+  await sleep(300);
+  for (const width of [1280, 1024, 900]) {
+    win.setSize(width, 900); await sleep(300);
+    const tabC = await centerOf('#tabs .tab[data-tab="comment"]');
+    if (tabC) await clickAt(tabC.x, tabC.y);
+    await js(`window.RibbonOverflow && window.RibbonOverflow.sync()`);
+    await sleep(120);
+    const st = await js(`(() => {
+      const p = document.querySelector('.panel[data-panel="comment"]');
+      const collapsed = [...p.querySelectorAll(':scope > .group.rb-collapsed')]
+        .map(g => { const t = g.querySelector('.rb-group-trigger .rb-label');
+          return t ? t.textContent.trim() : '?'; });
+      const hiddenLabels = [];
+      p.querySelectorAll(':scope > .group:not(.rb-collapsed) .rb-sm .rb-label, ' +
+        ':scope > .group:not(.rb-collapsed) > .glabel').forEach(l => {
+        if (l.textContent.trim() && getComputedStyle(l).display === 'none')
+          hiddenLabels.push(l.textContent.trim());
+      });
+      return { fit2: document.body.classList.contains('rb-fit-2'),
+        fit3: document.body.classList.contains('rb-fit-3'),
+        collapsed, hiddenLabels,
+        active: p.classList.contains('active') };
+    })()`);
+    ok(st.active && !st.fit2 && !st.fit3 && st.hiddenLabels.length === 0,
+      width + 'px 註解不藏字（收合：' + (st.collapsed.join('、') || '無') + '）' +
+      (st.hiddenLabels.length ? ' 藏了：' + st.hiddenLabels.slice(0, 3).join('、') : ''));
+    if (width === 1024)
+      ok(st.collapsed.includes('管理') && st.collapsed.includes('樣式'),
+        '1024px 管理/樣式群組優先收合（' + st.collapsed.join('、') + '）');
+  }
+  // 1024px 點開「樣式」浮層：原控件在浮層、調滑桿/開色票不關、Esc 歸位
+  win.setSize(1024, 900); await sleep(300);
+  await js(`window.RibbonOverflow && window.RibbonOverflow.sync()`); await sleep(120);
+  const styleTrig = await js(`(() => {
+    const p = document.querySelector('.panel[data-panel="comment"]');
+    const g = p.querySelector(':scope > .group.rb-collapsed[data-collapse-priority="2"]');
+    if (!g) return null;
+    const r = g.querySelector('.rb-group-trigger').getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+  })()`);
+  ok(!!styleTrig, '1024px 樣式群組收合為下拉按鈕');
+  if (styleTrig) {
+    await clickAt(styleTrig.x, styleTrig.y);
+    const fly = await js(`(() => { const f = document.querySelector('#ribbon-group-flyout');
+      return { open: !!f && !f.hidden,
+        hasSlider: !!f && !!f.querySelector('#opt-linewidth'),
+        hasColor: !!f && !!f.querySelector('#opt-color'),
+        dupIds: document.querySelectorAll('#opt-linewidth').length }; })()`);
+    ok(fly.open && fly.hasSlider && fly.hasColor && fly.dupIds === 1,
+      '樣式浮層開啟、原控件搬入且 id 不重複');
+    await js(`(() => { const s = document.querySelector('#opt-linewidth-range');
+      if (s) { s.value = '5'; s.dispatchEvent(new Event('input', { bubbles: true })); } })()`);
+    await sleep(120);
+    const stillOpen = await js(`(() => { const f = document.querySelector('#ribbon-group-flyout');
+      return !!f && !f.hidden; })()`);
+    ok(stillOpen, '浮層內調線寬滑桿不關閉');
+    const colorC = await centerOf('#ribbon-group-flyout #opt-color');
+    if (colorC) await clickAt(colorC.x, colorC.y);
+    const popState = await js(`(() => ({
+      pop: !!document.querySelector('.color-picker-pop'),
+      fly: (() => { const f = document.querySelector('#ribbon-group-flyout');
+        return !!f && !f.hidden; })() }))()`);
+    ok(popState.fly, '開色票盤不關樣式浮層（色票盤：' + popState.pop + '）');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    await sleep(150);
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    await sleep(200);
+    const restored = await js(`(() => {
+      const f = document.querySelector('#ribbon-group-flyout');
+      const g = document.querySelector('.panel[data-panel="comment"] ' +
+        '.group[data-collapse-priority="2"]');
+      return { flyHidden: !f || f.hidden,
+        backInGroup: !!g && !!g.querySelector(':scope > .group-body #opt-linewidth') };
+    })()`);
+    ok(restored.flyHidden && restored.backInGroup, 'Esc 關浮層且 group-body 歸位');
+  }
+  // 深色模式作用中頁籤非純白底
+  await js(`document.body.classList.add('dark')`);
+  await sleep(450); /* 等背景轉場結束再量 */
+  const darkBg = await js(`(() => {
+    const t = document.querySelector('#tabs .tab.active');
+    const bg = t ? getComputedStyle(t).backgroundColor : '';
+    document.body.classList.remove('dark'); return bg; })()`);
+  ok(darkBg && darkBg !== 'rgb(255, 255, 255)',
+    '深色模式作用中頁籤非純白底（' + darkBg + '）');
+  // 三語切換：收合按鈕標籤同步、en 1280px 狀態訊息 >=120px
+  win.setSize(1280, 900); await sleep(300);
+  for (const lang of ['en', 'ru', 'zh-Hant']) {
+    await js(`window.I18n && window.I18n.apply({ uiLanguage: '${lang}' })`);
+    await sleep(250);
+    await js(`window.RibbonOverflow && window.RibbonOverflow.sync()`);
+    await sleep(150);
+    const st = await js(`(() => {
+      const p = document.querySelector('.panel[data-panel="comment"]');
+      const trigs = [...p.querySelectorAll('.group.rb-collapsed .rb-group-trigger .rb-label')]
+        .map(l => l.textContent.trim());
+      const m = document.querySelector('#status-msg');
+      m.textContent = 'Status message test for ribbon collapse layout check';
+      return { lang: document.documentElement.lang, trigs,
+        msgW: Math.round(m.getBoundingClientRect().width),
+        fit2: document.body.classList.contains('rb-fit-2') };
+    })()`);
+    ok(st.lang === lang && !st.fit2 &&
+      (lang === 'zh-Hant' || st.trigs.every(t => !/[\u4e00-\u9fff]/.test(t))),
+      lang + ' 收合按鈕標籤同步（' + (st.trigs.join('、') || '無收合') + '）');
+    if (lang === 'en')
+      ok(st.msgW >= 120, 'en 1280px 狀態訊息寬度>=120px（' + st.msgW + '）');
+  }
   await applyDisplay('medium', 'iconText');
   ok(errors.length === 0, 'console error 0' + (errors.length ? '：' + errors[0] : ''));
   console.log(`\nui-ribbon-label: ${pass} passed, ${fail} failed`);

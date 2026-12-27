@@ -61,7 +61,9 @@
         else if (expectInsUnits && code === 70) { insUnits = parseInt(val, 10) || 0; expectInsUnits = false; }
         continue;
       }
-      if (section !== 'ENTITIES' && section !== 'BLOCKS') continue;
+      /* 只讀 ENTITIES：BLOCKS 是圖塊定義（未插入原件），混進來會在
+         原點出現幽靈圖塊；INSERT 展開為已知限制，見 app.js 註記。 */
+      if (section !== 'ENTITIES') continue;
       if (code === 0) {
         if (val === 'VERTEX') { polyVerts = polyVerts || []; continue; }
         if (val === 'SEQEND') {
@@ -199,11 +201,21 @@
       pair(100, 'AcDbArc'); pair(50, e.startDeg || 0); pair(51, e.endDeg || 360); return;
     }
     if (e.type === 'ellipse') {
-      var major = Math.max(e.rx, e.ry), minor = Math.min(e.rx, e.ry);
+      /* angle 為長軸方向（parseDxf 產出，rx=長半軸、ry=短半軸）；
+         無 angle 時 rx/ry 為水平/垂直半軸。長軸向量不可忽略角度，
+         否則旋轉橢圓會被拉回水平/垂直。 */
+      var major, minor, mx, my;
+      if (e.angle != null && isFinite(e.angle)) {
+        major = e.rx; minor = e.ry;
+        mx = major * Math.cos(e.angle); my = major * Math.sin(e.angle);
+      } else {
+        major = Math.max(e.rx, e.ry); minor = Math.min(e.rx, e.ry);
+        mx = e.rx >= e.ry ? major : 0; my = e.rx >= e.ry ? 0 : major;
+      }
       pair(0, 'ELLIPSE'); pair(5, H()); pair(330, 0);
       pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbEllipse');
       pair(10, e.cx); pair(20, e.cy); pair(30, 0);
-      pair(11, e.rx >= e.ry ? major : 0); pair(21, e.rx >= e.ry ? 0 : major); pair(31, 0);
+      pair(11, mx); pair(21, my); pair(31, 0);
       pair(40, major ? +(minor / major).toFixed(6) : 1); pair(41, 0); pair(42, 6.283185307179586);
       return;
     }

@@ -324,10 +324,10 @@ function makeEnv(prefs, prefEls) {
   check('CSS 特大/大 class 備援 1.5/1.2 與 1.333/1.12',
     css.includes('body.ribbon-icon-xlarge{--rb-icon-scale:1.5;--rb-text-scale:1.2}') &&
     css.includes('body.ribbon-icon-large{--rb-icon-scale:1.333;--rb-text-scale:1.12}'));
-  check('CSS rb-fit 公式係數保留（中27/22.5/20.25、大48/46.5/41.25）',
-    css.includes('max(var(--rb-icon-scale,1)*.75,var(--rb-icon-scale,1)*2 - 1.25)') &&
-    css.includes('max(var(--rb-icon-scale,1)*.625,var(--rb-icon-scale,1)*2 - 1.375)') &&
-    css.includes('max(var(--rb-icon-scale,1)*.5625,var(--rb-icon-scale,1)*1.75 - 1.1875)'));
+  check('CSS rb-fit-1 只縮間距/滑桿不縮圖示不藏字（群組收合接手）',
+    !css.includes('max(var(--rb-icon-scale,1)*.75,var(--rb-icon-scale,1)*2 - 1.25)') &&
+    css.includes('body.rb-fit-1 .panel .group{padding:0 4px}') &&
+    css.includes('body.rb-fit-1 .rb-ctl-grid input[type=range]{width:56px}'));
   check('CSS 無舊固定大圖示覆寫（滑桿不被蓋掉）',
     !css.includes('body.ribbon-icon-large.rb-fit-') &&
     !/--rb-icon-lg:40px/.test(css));

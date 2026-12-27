@@ -1,0 +1,16 @@
+'use strict';
+const fs=require('fs'),path=require('path'),ROOT=path.join(__dirname,'..');
+const html=fs.readFileSync(path.join(ROOT,'src/renderer/index.html'),'utf8');
+const css=fs.readFileSync(path.join(ROOT,'src/renderer/styles.css'),'utf8');
+const v12=fs.readFileSync(path.join(ROOT,'src/renderer/v12-ui.js'),'utf8');
+const ux=fs.readFileSync(path.join(ROOT,'src/renderer/ux.js'),'utf8');
+let pass=0,fail=0;const check=(n,ok)=>{ok?pass++:fail++;console.log((ok?'PASS ':'FAIL ')+n)};
+check('fitRibbon不藏字:rb-fit-1後改群組收合(#286+#290整合)',v12.includes("classList.add('rb-fit-1')")&&v12.includes('rb-collapsed')&&!v12.includes("add('rb-fit-2")&&!v12.includes("add('rb-fit-3"));
+check('1200px不藏小按鈕文字',css.includes('body:not(.ribbon-label-icon-only) .panel .rb-sm .rb-label'));
+check('深色頁籤非白底',css.includes('body.dark #tabs .tab.active')&&css.includes('background: var(--ribbon-panel) !important'));
+check('右鍵競態序號',ux.includes('let ctxSeq = 0')&&ux.includes('if (seq !== ctxSeq) return'));
+const start=html.indexOf('data-panel="comment"'),end=html.indexOf('data-panel="',start+10),chunk=html.slice(start,end);
+for(const a of ['hlSel','ulSel','stSel','noteSel','copySel'])check('註解頁籤移除'+a,!chunk.includes('data-act="'+a+'"'));
+for(const t of ['highlight','underline','strikethrough','freehand','rect','ellipse','line','arrow','polygon','polyline','cloud'])check('保留'+t,chunk.includes('data-tool="'+t+'"'));
+check('圖形分割按鈕',chunk.includes('split-menu')&&chunk.includes('data-act="barcode"'));
+console.log(`\n${pass} passed, ${fail} failed`);process.exit(fail?1:0);

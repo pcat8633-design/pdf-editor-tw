@@ -469,8 +469,9 @@ async function officeFileToHtml(name, bytes) {
   const stem = path.basename(String(name || ''), path.extname(String(name || ''))).trim();
   if (stem) {
     result.title = stem;
+    // 用函式回傳取代字串，避免檔名含 $& / $' 時被 replace 特殊語法展開
     result.html = result.html.replace(/<title>[\s\S]*?<\/title>/,
-      '<title>' + escapeHtml(stem) + '</title>');
+      () => '<title>' + escapeHtml(stem) + '</title>');
   }
   return result;
 }

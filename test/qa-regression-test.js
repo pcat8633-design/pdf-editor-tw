@@ -70,7 +70,7 @@ function ok(name, cond) { if (cond) { pass++; console.log('PASS', name); } else 
   ok('B-8 壞簽名註解被略過且整份可存', out3.length > 1000 && warned >= 1);
   // B-11 損壞檔簽章驗證回錯誤
   const v = Protect3.verifySignatures(Buffer.from('not a pdf'));
-  ok('B-11 損壞檔簽章驗證回繁中錯誤', !!(v && v.error));
+  ok('B-11 損壞檔簽章驗證回繁中錯誤', !!(v && v.error) && Array.isArray(v.signatures));
   // imageedit 匯出
   const png1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   const out4 = await ExportCore.buildPdf({

@@ -223,6 +223,12 @@ function openEditor(block, opts) {
     coverEl.style.background = /^#[0-9a-f]{6}$/i.test(style.bg || '') ? style.bg : '#ffffff';
     holderEl.appendChild(coverEl);
   }
+  /* wang 2026-12-27：點「編輯文字」頁面跳到左下角——聚焦/游標定位
+     會讓瀏覽器捲動所有可捲祖先。開啟前記下捲動位置，開啟後還原，
+     編輯框就在原地，頁面不跳。 */
+  const scrollKeep = ['#viewer-wrap', '#scroll-view', '#split-scroll', '#viewer']
+    .map(sel => document.querySelector(sel)).filter(Boolean)
+    .map(elm => ({ elm, l: elm.scrollLeft, t: elm.scrollTop }));
   holderEl.appendChild(wrap);
 
   const toolbar = document.createElement('div');
@@ -371,15 +377,15 @@ function openEditor(block, opts) {
     /^#[0-9a-f]{6}$/i.test(style.borderColor || '') ? style.borderColor : '#333333';
   void bgApplicable;
   toolbar.querySelector('.te-lh').value = String(style.lineHeight);
-  toolbar.querySelector('.te-font').addEventListener('change', e => { style.fontFamily = e.target.value; applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-font').addEventListener('change', e => { style.fontFamily = e.target.value; applyStyle(); el.focus({ preventScroll: true }); });
   toolbar.querySelector('.te-size').addEventListener('input', e => { style.size = parseInt(e.target.value, 10) || style.size; applyStyle(); });
   toolbar.querySelector('.te-color').addEventListener('input', e => { style.color = e.target.value; applyStyle(); });
   toolbar.querySelector('.te-bg').addEventListener('input', e => { style.bg = e.target.value; editor.bgTouched = true; applyStyle(); });
-  toolbar.querySelector('.te-bg-none').addEventListener('click', () => { style.bg = 'transparent'; editor.bgTouched = true; applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-bg-none').addEventListener('click', () => { style.bg = 'transparent'; editor.bgTouched = true; applyStyle(); el.focus({ preventScroll: true }); });
   toolbar.querySelector('.te-border-on').addEventListener('change', e => {
     style.borderColor = e.target.checked
       ? toolbar.querySelector('.te-border').value : 'none';
-    applyStyle(); el.focus();
+    applyStyle(); el.focus({ preventScroll: true });
   });
   toolbar.querySelector('.te-border').addEventListener('input', e => {
     style.borderColor = e.target.value; applyStyle();
@@ -390,7 +396,7 @@ function openEditor(block, opts) {
       style.borderColor = toolbar.querySelector('.te-border').value;
     applyStyle();
   });
-  toolbar.querySelector('.te-lh').addEventListener('change', e => { style.lineHeight = parseFloat(e.target.value); applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-lh').addEventListener('change', e => { style.lineHeight = parseFloat(e.target.value); applyStyle(); el.focus({ preventScroll: true }); });
   if (annType === 'callout') {
     const asEl = toolbar.querySelector('.te-arrow-style');
     const azEl = toolbar.querySelector('.te-arrow-size');
@@ -418,12 +424,12 @@ function openEditor(block, opts) {
       x.addEventListener('input', applyArrowNow);
     } });
   }
-  toolbar.querySelector('.te-b').addEventListener('click', () => { style.bold = !style.bold; applyStyle(); el.focus(); });
-  toolbar.querySelector('.te-i').addEventListener('click', () => { style.italic = !style.italic; applyStyle(); el.focus(); });
-  toolbar.querySelector('.te-u').addEventListener('click', () => { style.underline = !style.underline; applyStyle(); el.focus(); });
-  toolbar.querySelector('.te-al').addEventListener('click', () => { style.align = 'left'; applyStyle(); el.focus(); });
-  toolbar.querySelector('.te-ac').addEventListener('click', () => { style.align = 'center'; applyStyle(); el.focus(); });
-  toolbar.querySelector('.te-ar').addEventListener('click', () => { style.align = 'right'; applyStyle(); el.focus(); });
+  toolbar.querySelector('.te-b').addEventListener('click', () => { style.bold = !style.bold; applyStyle(); el.focus({ preventScroll: true }); });
+  toolbar.querySelector('.te-i').addEventListener('click', () => { style.italic = !style.italic; applyStyle(); el.focus({ preventScroll: true }); });
+  toolbar.querySelector('.te-u').addEventListener('click', () => { style.underline = !style.underline; applyStyle(); el.focus({ preventScroll: true }); });
+  toolbar.querySelector('.te-al').addEventListener('click', () => { style.align = 'left'; applyStyle(); el.focus({ preventScroll: true }); });
+  toolbar.querySelector('.te-ac').addEventListener('click', () => { style.align = 'center'; applyStyle(); el.focus({ preventScroll: true }); });
+  toolbar.querySelector('.te-ar').addEventListener('click', () => { style.align = 'right'; applyStyle(); el.focus({ preventScroll: true }); });
   toolbar.querySelector('.te-del').addEventListener('click', () => {
     el.innerText = '';
     commitEditor(true);
@@ -464,7 +470,7 @@ function openEditor(block, opts) {
   });
   el.addEventListener('input', positionToolbar);
   applyStyle();
-  el.focus();
+  el.focus({ preventScroll: true });
   // 游標落在點選位置（比照參考編輯器 點哪裡就從哪裡改），不是跳回開頭
   const sel = window.getSelection();
   let placed = false;
@@ -481,6 +487,7 @@ function openEditor(block, opts) {
   if (!placed && sel && el.firstChild) {
     try { sel.collapse(el.firstChild, 0); } catch (e) { /* ignore */ }
   }
+  scrollKeep.forEach(({ elm, l, t }) => { elm.scrollLeft = l; elm.scrollTop = t; });
   B.status('原地編輯中：直接打字修改，文字自動換行；Esc 或點外面完成');
   void pg;
 }

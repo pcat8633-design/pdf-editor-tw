@@ -38,6 +38,16 @@ ok(!bkExplicit.sheet.landscape, '小冊子明確直向仍尊重使用者');
 const tile = P.printPlan({ total: 1, rangeKind: 'all', scaleType: 'tile', paper: 'a4', orient: 'portrait' },
   [{ w: 1190, h: 1684 }]);
 ok(tile.sheets.length >= 4, '分塊多張 ' + tile.sheets.length);
+// 忽略印表機邊距：分塊張數跟著少算邊距（1190x1684 / A4：扣邊距 3x3=9，不扣 2x2=4）
+const tileNoMargin = P.printPlan({ total: 1, rangeKind: 'all', scaleType: 'tile',
+  paper: 'a4', orient: 'portrait', ignoreMargins: true }, [{ w: 1190, h: 1680 }]);
+const tileMargin1680 = P.printPlan({ total: 1, rangeKind: 'all', scaleType: 'tile',
+  paper: 'a4', orient: 'portrait' }, [{ w: 1190, h: 1680 }]);
+ok(tileMargin1680.sheets.length === 9 && tileNoMargin.sheets.length === 4,
+  '分塊忽略邊距 9->4 張 (' + tileMargin1680.sheets.length + '->' + tileNoMargin.sheets.length + ')');
+ok(P.tileCount(1190, 1680, 595.28, 841.89, 1).sheets === 9 &&
+  P.tileCount(1190, 1680, 595.28, 841.89, 1, { ignoreMargins: true }).sheets === 4,
+  'tileCount 直接套用 ignoreMargins');
 const land = P.printPlan({ total: 1, rangeKind: 'all', scaleType: 'fit', paper: 'a4', orient: 'auto', autoRotate: true },
   [{ w: 1190, h: 842 }]);
 ok(land.sheet.landscape && land.sheet.mm[0] === 297, '自動旋轉橫向 A4 297mm');

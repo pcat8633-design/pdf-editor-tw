@@ -319,6 +319,12 @@ body.dark .rb-sm .ic{color:#b9c9dc}
   color:var(--muted);display:inline-flex}
 .pane-head-btns button:hover{background:var(--btn-hover)}
 #pane-pin.active{color:var(--accent-dark);background:var(--btn-active)}
+#pane-pin:not(.active) svg{transform:rotate(45deg);opacity:.65}
+/* 未釘選：窗格浮動覆蓋文件、不佔版面（PDF 不被擠壓），滑鼠移開自動收合 */
+#main{position:relative}
+#sidebar.pane-unpinned #side-body{position:absolute;left:56px;top:0;bottom:0;z-index:60;
+  border-right:1px solid var(--border);box-shadow:8px 0 24px rgba(0,0,0,.28)}
+#sidebar.pane-unpinned #side-resize{position:absolute;left:calc(56px + var(--side-w));top:0;bottom:0;z-index:61}
 #side-resize{width:5px;flex:none;cursor:ew-resize;background:transparent}
 #side-resize:hover{background:var(--btn-border)}
 
@@ -846,10 +852,7 @@ body.dark #split-pane{background:#33383f}
 
 /* ribbon 響應式收納（JS 依實際溢出加 rb-fit-1/2/3） */
 .rb-ctl-grid{align-content:center;max-height:100%}
-body.rb-fit-1{--rb-icon-lg:calc(36px*min(var(--rb-icon-scale,1),
-    max(var(--rb-icon-scale,1)*.75,var(--rb-icon-scale,1)*2 - 1.25)));
-  --rb-lg-minw:calc(52px + (var(--rb-icon-scale,1) - 1)*18px);
-  --rb-label-size:calc(11.5px*var(--rb-text-scale,1))}
+/* rb-fit-1 只縮間距/滑桿寬度，絕不縮圖示、絕不藏字（群組收合接手） */
 body.rb-fit-1 .panel .group{padding:0 4px}
 body.rb-fit-1 .rb-ctl-grid{gap:2px 6px}
 body.rb-fit-1 .rb-ctl-grid input[type=range]{width:56px}
@@ -1651,3 +1654,116 @@ body:not(.ribbon-label-icon-only) .panel .rb-lg.rb-custom-size .rb-label{
   #statusbar [data-act="actualSize"]{display:none}
   #status-msg{flex:1 1 120px;min-width:120px}
 }
+
+/* ===== Ribbon 群組收合為下拉按鈕 + 深色頁籤修復 + 多語系防呆 ===== */
+/* 1. 解除舊版 <=1200px 強制藏小按鈕文字與群組名（僅圖示模式除外） */
+@media (max-width: 1200px) {
+  body:not(.ribbon-label-icon-only) .panel .rb-sm .rb-label {
+    display: inline;
+  }
+  .panel .glabel {
+    display: block;
+  }
+}
+/* 2. 群組收合狀態：隱藏原內容與底部 glabel，改顯示單顆代表按鈕
+      （含 group-body 外的直接子按鈕，一併進浮層不遺失） */
+.panel .group > .rb-group-trigger {
+  display: none;
+}
+.panel .group.rb-collapsed > :not(.rb-group-trigger) {
+  display: none;
+}
+.panel .group.rb-collapsed > .rb-group-trigger {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: max(58px, var(--rb-lg-minw));
+  padding: 5px 8px 3px;
+}
+.rb-group-caret {
+  font-size: 10px;
+  line-height: 1;
+  color: var(--muted);
+}
+/* 3. 展開浮層（position: fixed，不受 .panel overflow 裁切） */
+#ribbon-group-flyout {
+  position: fixed;
+  z-index: 115;
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  box-shadow: var(--shadow-pop, 0 8px 28px rgba(20, 40, 80, .22));
+  padding: 10px 12px;
+  max-width: min(94vw, 680px);
+  max-height: 75vh;
+  overflow: auto;
+}
+#ribbon-group-flyout[hidden] {
+  display: none;
+}
+#ribbon-group-flyout > .group-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+.panel[data-panel="comment"] .group { padding: 0 7px; }
+.panel[data-panel="comment"] .rb-ctl-grid { gap: 2px 6px; }
+.panel[data-panel="comment"] .rb-ctl-grid input[type="range"] { width: 52px; }
+/* 4. 修正深色模式下作用中頁籤變純白底 */
+body.dark #tabs .tab.active,
+body.dark #tabs .tab[data-tab="ai"].active {
+  background: var(--ribbon-panel) !important;
+  color: var(--accent);
+}
+/* 5. 英／俄文大按鈕自然斷字與狀態列提早收斂 */
+html[lang="en"] .rb-lg,
+html[lang="ru"] .rb-lg {
+  max-width: max(132px, calc(132px * var(--rb-text-scale, 1)));
+}
+html[lang="en"] .rb-lg .rb-label,
+html[lang="ru"] .rb-lg .rb-label {
+  max-width: max(124px, calc(124px * var(--rb-text-scale, 1)));
+  overflow-wrap: break-word;
+  word-break: normal;
+  hyphens: auto;
+}
+html[lang="en"] .rb-sm .rb-label,
+html[lang="ru"] .rb-sm .rb-label {
+  max-width: none;
+}
+@media (max-width: 1480px) {
+  html[lang="en"] #zoom-slider,
+  html[lang="en"] #tool-label,
+  html[lang="en"] #engine-label,
+  html[lang="ru"] #zoom-slider,
+  html[lang="ru"] #tool-label,
+  html[lang="ru"] #engine-label,
+  html[lang="en"] #statusbar [data-act="fitW"],
+  html[lang="en"] #statusbar [data-act="fitP"],
+  html[lang="en"] #statusbar [data-act="actualSize"],
+  html[lang="ru"] #statusbar [data-act="fitW"],
+  html[lang="ru"] #statusbar [data-act="fitP"],
+  html[lang="ru"] #statusbar [data-act="actualSize"] {
+    display: none;
+  }
+  html[lang="en"] #status-msg,
+  html[lang="ru"] #status-msg {
+    flex: 1 1 120px;
+    min-width: 120px;
+  }
+}
+/* wang 2026-12-27：點選文字/圖片等物件時屬性視窗自動出現，
+   原本是 #main 的 flex 子元素，會擠壓 PDF 頁面並觸發 refit 跳頁。
+   改為同位置（右側全高）浮動覆蓋，不佔版面、不擠壓頁面；
+   圖片編輯器右側面板同理浮動，舞台不被擠壓。 */
+#main{position:relative}
+#props{position:absolute;top:0;right:0;bottom:0;z-index:60;flex:none;
+  box-shadow:-10px 0 28px rgba(10,40,80,.28)}
+body.dark #props{background:var(--panel)}
+#ie-main{position:relative}
+#ie-panel{position:absolute;top:0;right:0;bottom:0;z-index:5;
+  box-shadow:-10px 0 28px rgba(10,40,80,.28)}

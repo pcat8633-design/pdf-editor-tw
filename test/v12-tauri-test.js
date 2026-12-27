@@ -96,7 +96,8 @@ check('index.html CSP 允許 wasm',
 const signed = Buffer.from(fs.readFileSync(path.join(ROOT, 'test/fixtures/signed-sample.pdf.b64'), 'utf8').replace(/\s/g, ''), 'base64');
 const verify = require(path.join(ROOT, 'src/protect3.js')).verifySignatures(signed);
 check('signed fixture JS 驗證 valid',
-  Array.isArray(verify) && verify.length === 1 && verify[0].verdict === 'valid',
+  verify.error === null && Array.isArray(verify.signatures) &&
+  verify.signatures.length === 1 && verify.signatures[0].verdict === 'valid',
   JSON.stringify(verify).slice(0, 200));
 
 console.log(`\nv12-tauri-test: ${pass} passed, ${fail} failed`);

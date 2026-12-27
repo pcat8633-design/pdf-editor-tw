@@ -235,7 +235,8 @@
   /* 匯入設定安全清理：剔除金鑰與本機路徑/端點欄位，避免惡意設定植入
      執行檔路徑或把金鑰送往攻擊者端點；既有本機值保留不被匯入覆蓋。 */
   var SENSITIVE_PREF_KEYS = ['llmApiKey', 'hfToken', 'llamaServerPath', 'modelDir',
-    'llmApiBaseUrl', 'llmOllamaUrl', 'updateUrl', 'tsaUrl'];
+    'llmApiBaseUrl', 'llmOllamaUrl', 'updateUrl', 'tsaUrl',
+    'searchApiKey', 'searchApiUrl'];
   function sanitizeImportedPrefs(imported, current) {
     var clean = Object.assign({}, imported || {});
     SENSITIVE_PREF_KEYS.forEach(function (k) { delete clean[k]; });

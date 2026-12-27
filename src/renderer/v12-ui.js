@@ -57,6 +57,7 @@
   var menuBtn = null; /* 右鍵選單目前針對的按鈕 {el,key,kind,name}，null=全域 */
   var linkOn = false; /* 連動開關，預設關 */
   var lastScanAt = 0;
+  var overflowReady = false; /* 群組收合模組初始化完成後 apply 才觸發重算 */
 
   function round1(v) { return Math.round(v * 10) / 10; }
   function clampBtn(v, kind, field, fallback) {
@@ -144,7 +145,8 @@
     lastScanAt = now;
     if (!document.querySelectorAll) return [];
     var btns = document.querySelectorAll(
-      '#ribbon .panel .rb-lg, #ribbon .panel .rb-sm');
+      '#ribbon .panel .rb-lg:not(.rb-group-trigger), ' +
+      '#ribbon .panel .rb-sm');
     var seen = {};
     var list = [];
     Array.prototype.forEach.call(btns, function (el) {
@@ -344,6 +346,7 @@
       }
     } catch (e) { /* ignore */ }
     syncPrefsForm();
+    if (overflowReady) { closeFlyout(); fitRibbon(true); }
     if (menu && !menu.hidden) syncMenu();
     if (opts.persist) persist();
     if (opts.announce && window.AppBridge && window.AppBridge.status) {
@@ -657,6 +660,7 @@
      面板空白/群組名/分頁列→全域（快速存取列不在面板內，不攔截） */
   function btnFromTarget(target) {
     if (!target || !target.closest) return null;
+    if (target.closest('.rb-group-trigger')) return null;
     var btn = target.closest('#ribbon .panel .rb-lg, #ribbon .panel .rb-sm');
     if (btn) return btn;
     var arrow = target.closest('#ribbon .panel .split-arrow');
@@ -677,7 +681,7 @@
     if (menu && !menu.hidden && !e.target.closest('#ribbon-ctx-menu')) hideMenu();
   }, true);
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') { hideMenu(); return; }
+    if (e.key === 'Escape') { hideMenu(); closeFlyout(); return; }
     /* 鍵盤：按鈕聚焦後 Shift+F10 / ContextMenu 鍵開逐顆選單 */
     if ((e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) &&
         document.activeElement) {
@@ -720,14 +724,154 @@
   var ribbon = document.querySelector('#ribbon');
   if (ribbon) ribbon.appendChild(moreBtn);
   function activePanel() { return document.querySelector('.panel.active'); }
-  function fitRibbon() {
+
+  /* ===== Ribbon 群組漸進收合為下拉按鈕（取代 rb-fit-2/3 一口氣藏字）=====
+     寬度不足時：先緊湊間距（rb-fit-1，絕不藏字），再依優先級逐組收合
+     為單顆代表按鈕，點開把原 .group-body（及群組內其他直接子節點，如
+     工具群組的新分頁小按鈕）搬入 body 上的 fixed 浮層，關閉歸位。
+     搬移原 DOM 節點：事件、滑桿/下拉 id、i18n 動態翻譯零重綁、零重複 id。
+     浮層開啟中 fitRibbon 不重算，避免操作滑桿/色票時面板跳動；簽章
+     （頁籤/寬度/縮放/標籤模式/語系/按鈕數）未變也不重算，避免閃爍。 */
+  var flyoutEl = null;
+  var openFlyout = null; /* { group, nodes:[{el,next}], trigger } */
+  var lastFitSig = '';
+
+  function ensureFlyout() {
+    if (flyoutEl) return flyoutEl;
+    flyoutEl = document.createElement('div');
+    flyoutEl.id = 'ribbon-group-flyout';
+    flyoutEl.hidden = true;
+    flyoutEl.setAttribute('role', 'dialog');
+    document.body.appendChild(flyoutEl);
+    /* 點浮層內動作按鈕自動關閉；滑桿/輸入框/下拉/標籤/分割箭頭保持開啟 */
+    flyoutEl.addEventListener('click', function (e) {
+      var t = e.target;
+      if (!t.closest) return;
+      if (t.closest('input, select, textarea, label, .split-arrow')) return;
+      if (t.closest('.rb-lg, .rb-sm')) setTimeout(closeFlyout, 0);
+    });
+    return flyoutEl;
+  }
+  function closeFlyout() {
+    if (!openFlyout) return;
+    var g = openFlyout.group, trig = openFlyout.trigger;
+    openFlyout.nodes.forEach(function (n) {
+      g.insertBefore(n.el, n.next && n.next.parentNode === g ? n.next : null);
+    });
+    trig.setAttribute('aria-expanded', 'false');
+    trig.classList.remove('active');
+    ensureFlyout().hidden = true;
+    openFlyout = null;
+  }
+  function openGroupFlyout(group, trigger) {
+    if (openFlyout && openFlyout.group === group) { closeFlyout(); return; }
+    closeFlyout();
+    var nodes = Array.prototype.slice.call(group.children).filter(function (el) {
+      return !el.classList.contains('glabel') &&
+        !el.classList.contains('rb-group-trigger');
+    });
+    if (!nodes.length) return;
+    var fl = ensureFlyout();
+    fl.innerHTML = '';
+    var moved = nodes.map(function (el) {
+      return { el: el, next: el.nextSibling };
+    });
+    moved.forEach(function (n) { fl.appendChild(n.el); });
+    fl.hidden = false;
+    fl.setAttribute('aria-label', trigger.title || '');
+    trigger.setAttribute('aria-expanded', 'true');
+    trigger.classList.add('active');
+    var tr = trigger.getBoundingClientRect();
+    var fr = fl.getBoundingClientRect();
+    var left = Math.max(6, Math.min(tr.left, window.innerWidth - fr.width - 6));
+    var top = Math.min(tr.bottom + 4, window.innerHeight - fr.height - 6);
+    fl.style.left = left + 'px';
+    fl.style.top = Math.max(6, top) + 'px';
+    openFlyout = { group: group, nodes: moved, trigger: trigger };
+  }
+  function ensureGroupTrigger(group) {
+    var trig = group.querySelector(':scope > .rb-group-trigger');
+    var glabel = group.querySelector(':scope > .glabel');
+    var labelText = glabel ? glabel.textContent.trim() : '';
+    if (!labelText) {
+      var firstLab = group.querySelector('.group-body .rb-label');
+      labelText = firstLab ? firstLab.textContent.trim() : '';
+    }
+    if (!trig) {
+      trig = document.createElement('button');
+      trig.type = 'button';
+      trig.className = 'rb-lg rb-group-trigger';
+      trig.setAttribute('aria-haspopup', 'true');
+      trig.setAttribute('aria-expanded', 'false');
+      var iconHref = group.dataset.collapseIcon
+        ? ('#' + group.dataset.collapseIcon) : null;
+      if (!iconHref) {
+        var useEl = group.querySelector('.group-body svg.ic use');
+        iconHref = useEl ? (useEl.getAttribute('href') || '#i-manage') : '#i-manage';
+      }
+      trig.innerHTML = '<svg class="ic" aria-hidden="true"><use href="' +
+        iconHref + '"/></svg>' +
+        '<span class="rb-label"></span>' +
+        '<span class="rb-group-caret" aria-hidden="true">▾</span>';
+      trig.addEventListener('click', function (e) {
+        e.stopPropagation();
+        openGroupFlyout(group, trig);
+      });
+      group.insertBefore(trig, group.firstChild);
+    }
+    var lab = trig.querySelector('.rb-label');
+    if (lab && lab.textContent !== labelText) lab.textContent = labelText;
+    trig.title = labelText;
+    return trig;
+  }
+  function sortedCollapseGroups(panel) {
+    var groups = Array.prototype.slice.call(
+      panel.querySelectorAll(':scope > .group'));
+    return groups.map(function (g, idx) {
+      var pri = g.dataset.collapsePriority
+        ? parseInt(g.dataset.collapsePriority, 10) : 1000;
+      /* 含逐顆自訂放大按鈕的群組最後收合，保護使用者設定 */
+      var hasCustom = !!g.querySelector('.rb-custom-size');
+      return { g: g, idx: idx, pri: pri, hasCustom: hasCustom };
+    }).sort(function (a, b) {
+      if (a.hasCustom !== b.hasCustom) return a.hasCustom ? 1 : -1;
+      if (a.pri !== b.pri) return a.pri - b.pri;
+      return b.idx - a.idx; /* 同級由右到左 */
+    }).map(function (x) { return x.g; });
+  }
+  function fitRibbon(force) {
+    if (openFlyout) {
+      var openPanel = openFlyout.group.closest
+        ? openFlyout.group.closest('.panel') : null;
+      if (openPanel && openPanel.classList.contains('active')) return;
+      closeFlyout(); /* 已切頁籤：歸位後照常重算 */
+    }
     var p = activePanel(); if (!p) return;
-    // 依實際溢出逐級收納（不只看視窗寬）：縮圖示/標籤/控制格直到放得下
-    for (var lvl = 0; lvl <= 3; lvl++) {
-      document.body.classList.remove('rb-fit-1','rb-fit-2','rb-fit-3');
-      if (lvl) document.body.classList.add('rb-fit-' + lvl);
+    var sig = [p.dataset.panel, p.clientWidth, current.ribbonIconScale,
+      current.ribbonTextScale, current.ribbonLabelMode,
+      document.documentElement ? document.documentElement.lang : '',
+      p.querySelectorAll(':scope > .group').length,
+      p.querySelectorAll('.rb-lg, .rb-sm').length,
+      p.querySelectorAll('.rb-custom-size').length].join('|');
+    if (!force && sig === lastFitSig) return;
+    lastFitSig = sig;
+    /* 階段 0：清除收合與舊藏字等級 */
+    document.body.classList.remove('rb-fit-1', 'rb-fit-2', 'rb-fit-3');
+    p.querySelectorAll(':scope > .group.rb-collapsed').forEach(function (g) {
+      g.classList.remove('rb-collapsed');
+    });
+    if (p.scrollWidth <= p.clientWidth + 4) return;
+    /* 階段 1：緊湊間距（只縮間距/滑桿，絕不藏字） */
+    document.body.classList.add('rb-fit-1');
+    if (p.scrollWidth <= p.clientWidth + 4) return;
+    /* 階段 2：逐組收合為下拉按鈕，放得下立即停止 */
+    var candidates = sortedCollapseGroups(p);
+    for (var i = 0; i < candidates.length; i++) {
+      ensureGroupTrigger(candidates[i]);
+      candidates[i].classList.add('rb-collapsed');
       if (p.scrollWidth <= p.clientWidth + 4) break;
     }
+    /* 階段 3：全收合仍溢出，靠 syncMore 顯示「更多」橫捲按鈕兜底 */
   }
   function syncMore() {
     scanButtons(); /* 節流掃描：補動態按鈕的逐顆設定 */
@@ -745,15 +889,32 @@
     setTimeout(syncMore, 350);
   });
   document.addEventListener('click', function (e) {
-    if (e.target.closest && e.target.closest('#tabs .tab')) setTimeout(syncMore, 60);
+    if (e.target.closest && e.target.closest('#tabs .tab')) {
+      closeFlyout();
+      setTimeout(syncMore, 60);
+    }
+  });
+  /* 點浮層外部關閉（左鍵；色票盤開啟時不關樣式浮層） */
+  document.addEventListener('pointerdown', function (e) {
+    if (!openFlyout || e.button !== 0) return;
+    var t = e.target;
+    if (t.closest && (t.closest('#ribbon-group-flyout') ||
+        t.closest('.rb-group-trigger') ||
+        t.closest('.color-picker-pop'))) return;
+    closeFlyout();
   });
   document.querySelectorAll('.panel').forEach(function (p) {
     p.addEventListener('scroll', syncMore);
   });
-  window.addEventListener('resize', syncMore);
+  window.addEventListener('resize', function () {
+    closeFlyout();
+    lastFitSig = '';
+    syncMore();
+  });
   setInterval(syncMore, 800);
+  overflowReady = true;
   syncMore();
-  window.RibbonOverflow = { sync: syncMore, fit: fitRibbon };
+  window.RibbonOverflow = { sync: syncMore, fit: fitRibbon, closeFlyout: closeFlyout };
 
   window.RibbonDisplay = {
     apply: apply,

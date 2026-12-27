@@ -157,6 +157,9 @@ async function makePdf(pages, label) {
   const txt = await office.officeFileToHtml('說明.txt', Buffer.from('第一段\n\n第二段 <b>', 'utf8'));
   check('officeFileToHtml 分派 txt 並跳脫', txt.html.includes('第一段') &&
     txt.html.includes('&lt;b&gt;'));
+  const dollar = await office.officeFileToHtml("報價$&確認$'單.txt", Buffer.from('內容', 'utf8'));
+  check('檔名含 $& / $\' 標題不被 replace 展開',
+    dollar.html.includes("<title>報價$&amp;確認$&#39;單</title>"), dollar.html.slice(0, 200));
   let unsupportedMsg = '';
   try { await office.officeFileToHtml('舊檔.doc', Buffer.from('x')); }
   catch (e) { unsupportedMsg = e.message; }
