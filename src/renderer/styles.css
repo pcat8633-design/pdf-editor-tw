@@ -1480,3 +1480,14 @@ body.ribbon-label-icon-only .zoom-fit{min-width:calc(var(--rb-icon-lg)*.9 + 14px
   .aux-dl-card{gap:10px;padding:11px 12px}
   .aux-dl-side{display:none}
 }
+
+/* AI 面板模型狀態 GPU/CPU 三段選擇：窄面板內字級縮小不擠出 */
+#ai-device-seg button{font-size:12px;min-height:40px;padding:4px 2px;min-width:0;white-space:normal;line-height:1.25;overflow:hidden}
+/* 模型載入完成半透明提示（wang 2026-12-27）：3 秒自動消失、不擋操作 */
+#model-loaded-toast{position:fixed;left:50%;bottom:56px;transform:translate(-50%,8px);
+  z-index:400;max-width:min(560px,90vw);padding:10px 18px;border-radius:999px;
+  background:rgba(20,24,32,.72);color:#fff;font-size:14px;line-height:1.45;
+  text-align:center;pointer-events:none;opacity:0;transition:opacity .3s ease,transform .3s ease;
+  box-shadow:0 8px 28px rgba(0,0,0,.28);backdrop-filter:blur(6px);word-break:break-all}
+#model-loaded-toast.model-loaded-toast-show{opacity:1;transform:translate(-50%,0)}
+#model-loaded-toast.model-loaded-toast-hide{opacity:0;transform:translate(-50%,8px)}

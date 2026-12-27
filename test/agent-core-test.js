@@ -227,8 +227,8 @@ const layoutTable=A.planTranslateLayout(
    {x:55,y:689,w:101,h:1,kind:'line'},{x:55,y:739,w:101,h:1,kind:'line'}],
   {w:612,h:792});
 check('#193 表格欄寬約束不跨格線', layoutTable.inTable &&
-  layoutTable.x>=58 && layoutTable.x+layoutTable.w<=152 &&
-  layoutTable.y>=692 && layoutTable.y+layoutTable.h<=737);
+  layoutTable.x>=56 && layoutTable.x+layoutTable.w<=154 &&
+  layoutTable.y>=690 && layoutTable.y+layoutTable.h<=738);
 check('#193 表格內自動縮字適框', layoutTable.size<12 && !layoutTable.overflow);
 const layoutLine=A.planTranslateLayout(
   {x:60,y:700,w:220,h:15,fontSize:12},
@@ -250,5 +250,86 @@ const layoutHeading=A.planTranslateLayout(
   'Начало работы',[],{w:612,h:792});
 check('#193 標題安全擴寬不亂縮', !layoutHeading.overflow &&
   layoutHeading.size>=20 && layoutHeading.w>120);
+
+/* 翻譯炸開根本修正：整頁聯合排版、母區塊障礙、優先縮字不擴框 */
+(function(){
+  const items=[];
+  for(let r=0;r<8;r++) for(let c=0;c<2;c++)
+    items.push({page:0,x:60+c*260,y:700-r*36,w:220,h:26,fontSize:12,
+      pageW:612,pageH:792,
+      translated:'Подробная информация о расписании поездов и безопасности полёта, описание функции препятствия и работы системы',
+      obstacles:[{x:50,y:430,w:512,h:300,kind:'text'}]});
+  const plans=A.planTranslateLayouts(items);
+  const okPlans=plans.filter(p=>p&&!p.overflow);
+  let overlap=false;
+  for(let i=0;i<okPlans.length;i++) for(let j=i+1;j<okPlans.length;j++){
+    const a=okPlans[i],b=okPlans[j];
+    const ix=Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x);
+    const iy=Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y);
+    if(ix>2&&iy>2) overlap=true;
+  }
+  check('炸開修正：密集整頁譯文框互不重疊', !overlap && okPlans.length>=12);
+  check('炸開修正：譯文框不擴進鄰欄原文',
+    okPlans.every(p=>p.x<320 ? p.x+p.w<=322 : p.x>=318));
+  const parent=A.planTranslateLayout({x:60,y:700,w:180,h:15,fontSize:12},
+    'Подробная информация о расписании поездов',
+    [{x:40,y:600,w:500,h:160,kind:'text'},
+     {x:260,y:690,w:200,h:40,kind:'text'}],{w:612,h:792});
+  check('炸開修正：母區塊不讓鄰字避讓失效',
+    parent.overflow || parent.x+parent.w<=254);
+  const shrink=A.planTranslateLayout({x:60,y:700,w:300,h:30,fontSize:12},
+    'Подробная информация о расписании поездов и безопасности полёта '.repeat(2),
+    [],{w:612,h:792});
+  check('炸開修正：優先縮字留在原框附近不炸開',
+    !shrink.overflow && shrink.w<=330 && shrink.h<=52);
+})();
+/* 誤判放不下（wang 截圖 Skydio 投影片）：原文印在整頁背景圖上，
+   背景圖不是障礙；大標題/條列自動調字級放得下，不取消勾選 */
+(function(){
+  const bg=[{x:0,y:0,w:960,h:540,kind:'image'}];
+  const title=A.planTranslateLayout({x:300,y:180,w:360,h:55,fontSize:44},
+    'Представление Skydio X2',bg,{w:960,h:540});
+  check('誤判修正：背景圖上大標題自動調字級一行放下',
+    !title.overflow && title.lines.length===1 && title.size>=28 && title.size<44);
+  const mk=(y,t)=>({page:0,x:180,y,w:320,h:40,fontSize:32,pageW:960,pageH:540,
+    translated:t,obstacles:bg});
+  const bullets=A.planTranslateLayouts([
+    mk(420,'Контроллер Skydio X2'),mk(350,'Беспилотник Skydio X2'),
+    mk(280,'Представление экрана управления'),mk(210,'Настройка режима работы')]);
+  check('誤判修正：背景圖上條列全放得下不誤判',
+    bullets.every(p=>p&&!p.overflow&&p.size>=20));
+  const relax=A.planTranslateLayout({x:60,y:700,w:220,h:15,fontSize:12},
+    ('Подробная информация о расписании поездов и безопасности полёта, '+
+     'описание функции препятствия и работы системы. ').repeat(3),[],{w:612,h:792});
+  check('誤判修正：判放不下前自動縮字用安全框再試',
+    !relax.overflow && relax.size<=7);
+})();
+/* 放寬限制（wang：翻譯塞不進去、連「好的」都被取消勾選）：
+   表格小列高安全框至少保留原格高、格線留白改小、需高不加
+   過嚴 padding、字級/行距下限放寬；短譯文不縮字、長譯文
+   自動縮字塞進格內，真的放不下才 overflow。 */
+(function(){
+  const cell=(x,y,w,h)=>[{x:x-3,y:600,w:1,h:180,kind:'line'},
+    {x:x+w+2,y:600,w:1,h:180,kind:'line'},
+    {x:x-3,y:y-2,w:w+6,h:1,kind:'line'},
+    {x:x-3,y:y+h+1,w:w+6,h:1,kind:'line'}];
+  const ok=A.planTranslateLayout({x:260,y:700,w:50,h:11,fontSize:9},
+    '好的',cell(260,700,50,11),{w:612,h:792});
+  check('放寬：表格小列高短譯文不誤判不縮字',
+    !ok.overflow && ok.size===9 && ok.inTable);
+  const item=A.planTranslateLayout({x:60,y:700,w:180,h:11,fontSize:9},
+    '9 導航相機鏡頭：無顆粒/刮痕',cell(60,700,180,11),{w:612,h:792});
+  check('放寬：檢查表編號格原字級放得下',
+    !item.overflow && item.size===9 && item.lines.length===1);
+  const ru=A.planTranslateLayout({x:60,y:700,w:180,h:11,fontSize:9},
+    '9. Навигационная камера: без частиц и царапин',
+    cell(60,700,180,11),{w:612,h:792});
+  check('放寬：長譯文自動縮字塞進格內不取消勾選',
+    !ru.overflow && ru.size<9 && ru.size>=6 &&
+    ru.x+ru.w<=241 && ru.y>=698 && ru.y+ru.h<=712);
+  const narrow=A.planTranslateLayout({x:60,y:700,w:90,h:11,fontSize:9},
+    'Проверка камеры и линзы',cell(60,700,90,11),{w:612,h:792});
+  check('放寬：窄欄譯文縮字一行放下', !narrow.overflow);
+})();
 console.log(pass + '/' + (pass + fail));
 process.exit(fail ? 1 : 0);

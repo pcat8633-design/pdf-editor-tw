@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld('api', {
   readFilePath: (p) => ipcRenderer.invoke('read-file-path', p),
   openImage: () => ipcRenderer.invoke('open-image'),
   savePdf: (bytes, defaultName) => ipcRenderer.invoke('save-pdf', bytes, defaultName),
-  saveFile: (bytes, defaultName) => ipcRenderer.invoke('save-file', bytes, defaultName),
+  saveFile: (bytes, defaultName, opts) => ipcRenderer.invoke('save-file', bytes, defaultName, opts || {}),
   saveOverwrite: (filePath, bytes, makeBackup) => ipcRenderer.invoke('save-overwrite', filePath, bytes, makeBackup),
   chooseFolder: (title) => ipcRenderer.invoke('choose-folder', title),
   saveToFolder: (folder, files) => ipcRenderer.invoke('save-to-folder', folder, files),

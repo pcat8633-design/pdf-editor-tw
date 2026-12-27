@@ -2721,13 +2721,80 @@ fn system_specs_uncached(dir: &str) -> Value {
     }
 }
 
+/// AI 系統環境參數（軟體一開就偵測，wang 指示不要等打開 AI 模型
+/// 介面才偵測）：顯卡（名稱/VRAM）/CPU/記憶體/llama 引擎與 GPU
+/// 加速後端。結果快取於記憶體 + 家目錄硬體快取檔，模型管理直接用，
+/// 不重跑 PowerShell、不彈命令視窗（no_window_command）。
+pub fn build_ai_environment(gpus: &Value, system: &Value,
+    llama_server: &Value, llama_runtime: &Value) -> Value {
+    let gpu_list = gpus.as_array().cloned().unwrap_or_default();
+    let has_gpu = !gpu_list.is_empty();
+    let gpu_backend = llama_runtime.get("bundledHasGpu")
+            .and_then(|v| v.as_bool()).unwrap_or(false)
+        || llama_runtime.pointer("/vulkan/installed")
+            .and_then(|v| v.as_bool()).unwrap_or(false);
+    json!({
+        "detected": true,
+        "detecting": false,
+        "hasGpu": has_gpu,
+        "gpuCount": gpu_list.len(),
+        "gpus": gpus,
+        "cpuOnly": !has_gpu,
+        "canRunGpu": has_gpu && gpu_backend,
+        "acceleration": if has_gpu && gpu_backend { "gpu" } else { "cpu" },
+        "gpuBackend": gpu_backend,
+        "llamaEngineFound": llama_server.get("found")
+            .and_then(|v| v.as_bool()).unwrap_or(false),
+        "llamaBundled": llama_runtime.get("bundled")
+            .and_then(|v| v.as_bool()).unwrap_or(false),
+        "system": system,
+        "cpuModel": system.get("cpuModel").cloned().unwrap_or(json!("")),
+        "cpuCores": system.get("cpuCores").cloned().unwrap_or(json!(0)),
+        "ramTotalBytes": system.get("ramTotalBytes").cloned().unwrap_or(Value::Null),
+    })
+}
+pub fn detect_ai_environment(opts: &Value) -> Value {
+    if let Some(v) = hw_mem_cache().lock().unwrap().get("aiEnvironment") {
+        return v.clone();
+    }
+    let env = build_ai_environment(
+        &detect_gpus(),
+        &system_specs(get_str(opts, "dir")),
+        &detect_llama_server(get_str(opts, "serverPath"),
+            get_str(opts, "dir"), bundled_dir_of(opts)),
+        &llama_runtime_info(get_str(opts, "dir"), bundled_dir_of(opts)),
+    );
+    save_hw_cache("aiEnvironment", &json!({
+        "hasGpu": env["hasGpu"], "gpuCount": env["gpuCount"],
+        "cpuOnly": env["cpuOnly"], "canRunGpu": env["canRunGpu"],
+        "acceleration": env["acceleration"],
+        "gpuBackend": env["gpuBackend"],
+        "llamaEngineFound": env["llamaEngineFound"],
+    }));
+    hw_mem_cache().lock().unwrap()
+        .insert("aiEnvironment".into(), env.clone());
+    env
+}
+/// 啟動時呼叫：背景執行緒偵測一次，不擋開檔與操作。
+pub fn start_ai_environment_detection(opts: Value) {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.set(()).is_err() { return; }
+    std::thread::spawn(move || {
+        let _ = detect_ai_environment(&opts);
+    });
+}
+
 pub fn full_status(opts: &Value) -> Value {
+    // 啟動時已背景偵測 AI 環境，這裡共用快取，不重跑偵測。
+    let ai_env = detect_ai_environment(opts);
     json!({
         "inference": inference_status(),
         "llamaServer": detect_llama_server(get_str(opts, "serverPath"), get_str(opts, "dir"), bundled_dir_of(opts)),
         "llamaRuntime": llama_runtime_info(get_str(opts, "dir"), bundled_dir_of(opts)),
         "ollama": probe_ollama(&ollama_base(opts)),
-        "gpus": detect_gpus(),
+        "gpus": ai_env["gpus"].clone(),
+        "aiEnvironment": ai_env,
+        "aiEnvironmentDetecting": false,
         "system": system_specs(get_str(opts, "dir")),
         "downloads": list_active_downloads(),
     })
@@ -2738,6 +2805,28 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
+
+    #[test]
+    fn ai_environment_gpu_and_cpu_only() {
+        let gpu_env = build_ai_environment(
+            &json!([{"name": "NVIDIA GeForce RTX 5070 Ti", "vramBytes": 17179869184u64}]),
+            &json!({"cpuModel": "CPU X", "cpuCores": 16, "ramTotalBytes": 34359738368u64}),
+            &json!({"found": true}),
+            &json!({"bundled": true, "bundledHasGpu": true}));
+        assert_eq!(gpu_env["hasGpu"], true);
+        assert_eq!(gpu_env["cpuOnly"], false);
+        assert_eq!(gpu_env["canRunGpu"], true);
+        assert_eq!(gpu_env["acceleration"], "gpu");
+        let cpu_env = build_ai_environment(
+            &json!([]),
+            &json!({"cpuModel": "CPU Y", "cpuCores": 4, "ramTotalBytes": 8589934592u64}),
+            &json!({"found": true}),
+            &json!({"bundled": true, "bundledHasGpu": true}));
+        assert_eq!(cpu_env["hasGpu"], false);
+        assert_eq!(cpu_env["cpuOnly"], true);
+        assert_eq!(cpu_env["canRunGpu"], false);
+        assert_eq!(cpu_env["acceleration"], "cpu");
+    }
 
     #[test]
     fn gpu_vram_16gb_not_truncated() {

@@ -32,7 +32,7 @@ app.whenReady().then(async () => {
   await win.loadFile(path.join(ROOT, 'src/renderer/index.html'));
   await sleep(1500);
   const js = s => win.webContents.executeJavaScript(s);
-  const { PDFDocument } = require('pdf-lib');
+  const { PDFDocument, rgb } = require('pdf-lib');
   const doc = await PDFDocument.create();
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64');
   const img = await doc.embedPng(png);
@@ -40,6 +40,8 @@ app.whenReady().then(async () => {
     const pg = doc.addPage([595, 842]);
     pg.drawText('Page ' + (i + 1), { x: 50, y: 800, size: 20 });
     pg.drawImage(img, { x: 100, y: 600, width: 240, height: 180 });
+    pg.drawRectangle({ x: 100, y: 300, width: 240, height: 80,
+      borderColor: rgb(0, 0, 1), borderWidth: 2 });
   }
   const bytes = await doc.save();
   await js(`window.__f = new Uint8Array(${JSON.stringify(Array.from(bytes))})`);
@@ -74,15 +76,68 @@ app.whenReady().then(async () => {
     .filter(a=>a.type==='imageedit').map(a=>({x:Math.round(a.x),hasData:!!a.dataUrl})))`);
   const editorOpen = () => js(`!!(window.ImageEditor && window.ImageEditor.isOpen())`);
 
+  let info;
+  // 統一命中（單頁）：文字→原地編輯、向量→內容窗格、註解→拖曳、圖片→選取拖曳
+  const clickPdf = async (sel, pdfX, pdfY, drag) => {
+    const r = await rectOf(sel);
+    const x = Math.round(r.l + (pdfX / 595) * r.w);
+    const y = Math.round(r.t + ((842 - pdfY) / 842) * r.h);
+    win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+    await sleep(900);
+    if (drag) {
+      for (let i = 1; i <= 5; i++) {
+        win.webContents.sendInputEvent({ type: 'mouseMove', x: x + i * 10, y: y + i * 5 });
+        await sleep(80);
+      }
+    }
+    win.webContents.sendInputEvent({ type: 'mouseUp', x: x + (drag ? 50 : 0), y: y + (drag ? 25 : 0), button: 'left', clickCount: 1 });
+    await sleep(700);
+  };
+  await js(`window.AppBridge.fitPage()`);
+  await sleep(600);
+  await js(`document.querySelector('[data-tool="editobjects"]').click()`);
+  await sleep(250);
+  await clickPdf('#overlay', 80, 808, false);
+  ok(await js(`!!document.querySelector('.te-editor')`),
+    '單頁 editobjects 點文字開啟原地編輯器');
+  await js(`document.querySelector('.te-editor')?.blur(); document.body.click()`);
+  await sleep(500);
+  await js(`document.querySelector('[data-tool="editobjects"]').click()`);
+  await sleep(250);
+  await clickPdf('#overlay', 220, 380, false);
+  ok(await js(`!!document.querySelector('#side-content.active #v8-shape-editor #v8-sh-apply')`),
+    '單頁 editobjects 點向量線條開啟內容窗格底層編輯器');
+  await js(`window.AppBridge.addAnnToPage({type:'rect',x:400,y:450,w:80,h:50,color:'#d32f2f',lineWidth:2},0)`);
+  await sleep(300);
+  await js(`document.querySelector('[data-tool="editobjects"]').click()`);
+  await sleep(250);
+  await clickPdf('#overlay', 440, 475, true);
+  const annMoved = await js(`(()=>{const a=window.AppBridge.pages[0].anns.find(a=>a.type==='rect');
+    return a ? Math.round(a.x) : -1})()`);
+  ok(annMoved > 400, '單頁 editobjects 點既有註解可拖曳移動 x=' + annMoved);
+  await clear();
+  await js(`document.querySelector('[data-tool="editobjects"]').click()`);
+  await sleep(250);
+  await clickImg('#overlay', true);
+  info = await annInfo(0);
+  ok(info.includes('"hasData":true') && !info.includes('"x":100'),
+    '單頁 editobjects 點圖片選取並拖曳移動：' + info);
+  await clear();
+
   // 連續模式
   await js(`document.getElementById('btn-scroll').click()`);
   await sleep(1200);
   await js(`document.querySelector('[data-tool="editobjects"]').click()`);
   await sleep(250);
   await clickImg('#scroll-view .scroll-page canvas.ann', true);
-  let info = await annInfo(0);
+  info = await annInfo(0);
   ok(info.includes('"hasData":true') && !info.includes('"x":100'),
     '連續模式編輯物件選取並拖曳移動：' + info);
+  await js(`document.querySelector('[data-tool="editobjects"]').click()`);
+  await sleep(250);
+  await clickPdf('#scroll-view .scroll-page canvas.ann', 220, 380, false);
+  ok(await js(`!!document.querySelector('#side-content.active #v8-shape-editor #v8-sh-apply')`),
+    '連續模式 editobjects 點向量線條開啟內容窗格底層編輯器');
   await js(`document.querySelector('[data-tool="editimage"]').click()`);
   await sleep(250);
   await clickImg('#scroll-view .scroll-page canvas.ann', false);
@@ -102,6 +157,11 @@ app.whenReady().then(async () => {
   info = await annInfo(1);
   ok(info.includes('"hasData":true') && !info.includes('"x":100'),
     '雙頁模式右頁編輯物件選取並拖曳移動：' + info);
+  await js(`document.querySelector('[data-tool="editobjects"]').click()`);
+  await sleep(250);
+  await clickPdf('#overlay2', 220, 380, false);
+  ok(await js(`!!document.querySelector('#side-content.active #v8-shape-editor #v8-sh-apply')`),
+    '雙頁模式右頁 editobjects 點向量開啟內容窗格底層編輯器');
   await js(`document.querySelector('[data-tool="editimage"]').click()`);
   await sleep(250);
   await clickImg('#overlay2', false);

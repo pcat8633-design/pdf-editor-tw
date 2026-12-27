@@ -208,5 +208,46 @@ check('script 樣式橢圓蓋不碎裂', fullMeasured.stats.shapes.ellipse>=1 &&
 check('script 樣式底座梯形', fullMeasured.block.entities.some(e=>e.layer==='BLOCK-BASE'&&e.kind==='polygon'));
 check('script 樣式細節部件全保留', ['BLOCK-PIPE','BLOCK-VALVE','BLOCK-EQUIP','BLOCK-CUP','BLOCK-LABEL'].every(L=>fullAi.block.entities.some(e=>e.layer===L)));
 
+// --- wang：圖片轉 CAD 不要刪除任何檔案 ---
+const icbFlow = app.slice(app.indexOf('imageToCadBlock: async'), app.indexOf('exportImages: async'));
+check('圖片轉 CAD 流程不刪檔', !/unlink|rmSync|removeFile|deleteFile/.test(icbFlow));
+check('DXF/script 存檔都永不覆寫且保護原圖路徑',
+  (icbFlow.match(/noOverwrite: true/g) || []).length === 2 &&
+  icbFlow.includes('protectPaths: protect') && icbFlow.includes('protect.concat(saved'));
+check('介面明說原圖只讀不刪不覆寫', icbFlow.includes('原圖只讀取，不會刪除或覆寫'));
+const mainJs = fs.readFileSync(path.join(root, 'src/main.js'), 'utf8');
+const preloadJs = fs.readFileSync(path.join(root, 'src/preload.js'), 'utf8');
+const bridgeJs = fs.readFileSync(path.join(root, 'src/renderer/bridge.js'), 'utf8');
+const commandsRs = fs.readFileSync(path.join(root, 'src-tauri/src/commands.rs'), 'utf8');
+const libRs = fs.readFileSync(path.join(root, 'src-tauri/src/lib.rs'), 'utf8');
+check('Electron 存檔同名自動改名且 wx 只建新檔',
+  mainJs.includes('uniqueNewPath') && mainJs.includes("{ flag: 'wx' }") &&
+  mainJs.includes('opts.protectPaths'));
+check('preload 轉交存檔保護選項', preloadJs.includes("ipcRenderer.invoke('save-file', bytes, defaultName, opts"));
+check('Tauri 存檔同名自動改名且保護原圖',
+  bridgeJs.includes('write_file_base64_no_overwrite') && bridgeJs.includes('numberedPath') &&
+  bridgeJs.includes('opts.protectPaths'));
+check('Rust 只建新檔不覆寫且已註冊',
+  commandsRs.includes('write_file_base64_no_overwrite') && commandsRs.includes('.create_new(true)') &&
+  libRs.includes('commands::write_file_base64_no_overwrite'));
+const noDeleteKey = '原圖只讀取，不會刪除或覆寫；存檔位置若已有同名檔案，會自動改用新檔名，不覆寫任何檔案。';
+check('英俄同步 不刪原圖說明', !!i18n.DICT.en[noDeleteKey] && !!i18n.DICT.ru[noDeleteKey]);
+
+// --- wang：PDF 內圖片右鍵轉 CAD ---
+const uxJs = fs.readFileSync(path.join(root, 'src/renderer/ux.js'), 'utf8');
+check('已選取圖片右鍵選單有轉成 CAD 圖塊',
+  uxJs.includes("label: '轉成 CAD 圖塊…'") && uxJs.includes('pdfImageToCadBlock(a.dataUrl'));
+check('頁面內嵌圖片右鍵偵測並給轉成 CAD 圖塊',
+  uxJs.includes('pageImages(pageIdx)') && uxJs.includes('extractImageDataUrl(imgHit.page, imgHit.name)') &&
+  uxJs.includes('wholePageDataUrl'));
+check('PDF 圖片轉換沿用同一流程且保護原 PDF',
+  icbFlow.includes('pdfImageToCadBlock: async') && icbFlow.includes('preset.dataUrl') &&
+  icbFlow.includes('protectPath: sources[0] ? sources[0].path : null'));
+check('擷取不到像素明說不產空檔',
+  uxJs.includes('此圖片無法擷取像素，無法轉成 CAD 圖塊') &&
+  icbFlow.includes('此圖片無法擷取像素，無法轉成 CAD 圖塊'));
+for (const k of ['轉成 CAD 圖塊…', '選取此圖片', '此圖片無法擷取像素，無法轉成 CAD 圖塊'])
+  check('英俄同步 ' + k, !!i18n.DICT.en[k] && !!i18n.DICT.ru[k]);
+
 console.log(`\nimage-cad-block: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

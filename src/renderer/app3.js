@@ -65,7 +65,7 @@ async function saveV3Store() {
 function applyLayout(presetKey, hiddenTabs) {
   const preset = Core3.layoutPreset(presetKey || 'standard');
   const hidden = new Set(hiddenTabs || []);
-  document.querySelectorAll('.tab:not(.ctx)').forEach(t => {
+  document.querySelectorAll('.tab:not(.ctx):not(.rb-custom-tab)').forEach(t => {
     const show = preset.ribbonTabs.includes(t.dataset.tab) && !hidden.has(t.dataset.tab);
     t.style.display = show ? '' : 'none';
   });
@@ -678,7 +678,7 @@ const v3actions = {
     const presetOpts = Object.keys(Core3.LAYOUT_PRESETS).map(k =>
       '<option value="' + k + '"' + (prefVal('layout') === k ? ' selected' : '') + '>' +
       Core3.LAYOUT_PRESETS[k].name + '</option>').join('');
-    const tabChecks = Array.from(document.querySelectorAll('.tab:not(.ctx)')).map(t =>
+    const tabChecks = Array.from(document.querySelectorAll('.tab:not(.ctx):not(.rb-custom-tab)')).map(t =>
       '<label><input type="checkbox" class="layout-tab" value="' + t.dataset.tab + '"' +
       ((v3store.hiddenTabs || []).includes(t.dataset.tab) ? '' : ' checked') + '> ' + t.textContent + '</label>').join(' ');
     const ok = await B.showModal('版面配置 / 自訂工具列',

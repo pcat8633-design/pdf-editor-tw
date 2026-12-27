@@ -7,7 +7,10 @@ let win = null;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1024, minHeight: 640,
-    title: 'PWD-Editor v12.10.29',
+    title: 'PWD-Editor v12.10.30',
+    // Windows 工作列/標題列圖示：明確指定，避免退回通用視窗圖示
+    icon: path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png'),
+    skipTaskbar: false,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -43,7 +46,16 @@ if (cliArgs.some(a => cliCommands.includes(a))) {
   if (target && fs.existsSync(target)) {
     pendingOpen = { path: target, page: pageIdx >= 0 ? parseInt(cliArgs[pageIdx + 1], 10) || 1 : 1 };
   }
-  app.whenReady().then(createWindow);
+  app.whenReady().then(() => {
+    createWindow();
+    /* 軟體一開就背景偵測 AI 系統環境（顯卡/CPU/記憶體/llama 引擎），
+       不擋開檔、不彈命令視窗；結果快取供 AI 設定/模型管理直接用。 */
+    try {
+      require('./model-manager.js').startAiEnvironmentDetection({
+        dir: modelDirOf({}), bundledDir: bundledLlamaDir()
+      });
+    } catch (e) { /* 偵測失敗不擋啟動，面板開啟時再查 */ }
+  });
 }
 app.on('window-all-closed', () => {
   /* v11：關閉程式時一併停止本機推論（llama-server 子程序/Ollama 卸載） */
@@ -93,19 +105,46 @@ ipcMain.handle('open-image', async () => {
   const mime = ext === 'jpg' ? 'image/jpeg' : 'image/' + ext;
   return { name: path.basename(p), path: p, dataUrl: 'data:' + mime + ';base64,' + fs.readFileSync(p).toString('base64') };
 });
-async function saveDialog(bytes, defaultName, ext) {
+/* noOverwrite（圖片轉 CAD 等）：永不刪除/覆寫任何既有檔案。
+   選到的路徑若是受保護路徑（原圖）或已存在，自動改「名稱 (1).ext」…
+   以 wx（create-new）寫入，競態下也不會蓋掉別人剛建的檔案。 */
+function normPathKey(p) {
+  return path.resolve(String(p || '')).replace(/\\/g, '/').toLowerCase();
+}
+function uniqueNewPath(filePath, protectPaths) {
+  const protect = new Set((protectPaths || []).filter(Boolean).map(normPathKey));
+  const dir = path.dirname(filePath);
+  const ext = path.extname(filePath);
+  const stem = path.basename(filePath, ext);
+  for (let n = 0; n < 10000; n++) {
+    const cand = path.join(dir, n === 0 ? stem + ext : stem + ' (' + n + ')' + ext);
+    if (!protect.has(normPathKey(cand)) && !fs.existsSync(cand)) return cand;
+  }
+  throw new Error('找不到未被使用的檔名，未覆寫任何檔案');
+}
+async function saveDialog(bytes, defaultName, ext, opts) {
   const r = await dialog.showSaveDialog(win, {
     title: '另存新檔', defaultPath: defaultName || '文件.pdf',
     filters: [{ name: ext.toUpperCase() + ' 檔案', extensions: [ext] }, { name: '所有檔案', extensions: ['*'] }]
   });
   if (r.canceled) return null;
+  if (opts && opts.noOverwrite) {
+    let target = uniqueNewPath(r.filePath, opts.protectPaths);
+    for (;;) {
+      try { fs.writeFileSync(target, Buffer.from(bytes), { flag: 'wx' }); return target; }
+      catch (e) {
+        if (e && e.code === 'EEXIST') { target = uniqueNewPath(target, opts.protectPaths); continue; }
+        throw e;
+      }
+    }
+  }
   fs.writeFileSync(r.filePath, Buffer.from(bytes));
   return r.filePath;
 }
 ipcMain.handle('save-pdf', async (_e, bytes, defaultName) => saveDialog(bytes, defaultName, 'pdf'));
-ipcMain.handle('save-file', async (_e, bytes, defaultName) => {
+ipcMain.handle('save-file', async (_e, bytes, defaultName, opts) => {
   const ext = (String(defaultName || '').split('.').pop() || 'bin').toLowerCase();
-  return saveDialog(bytes, defaultName, ext);
+  return saveDialog(bytes, defaultName, ext, opts || {});
 });
 /* v8 原地覆寫儲存：先備份 .bak，再寫暫存檔後 rename 原子取代。
    只允許覆寫既有 .pdf 路徑；失敗時原檔不動。 */

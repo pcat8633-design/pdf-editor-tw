@@ -1,6 +1,6 @@
 [package]
 name = "pdf-editor-tw"
-version = "12.10.29"
+version = "12.10.30"
 edition = "2021"
 description = "PWD-Editor（Tauri 版：Rust 後端 + 既有 HTML/CSS/JS 介面）"
 
@@ -20,7 +20,7 @@ crate-type = ["rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }

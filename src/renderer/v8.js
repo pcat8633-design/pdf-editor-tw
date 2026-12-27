@@ -591,11 +591,12 @@ async function pageContentString(pg) {
 }
 const KIND_LABEL = { line: '直線', rect: '矩形', polygon: '多邊形',
   polyline: '折線', curve: '曲線/橢圓', path: '路徑' };
-async function buildContentTreePane() {
+async function buildContentTreePane(pageIdx) {
   const box = $('#content-pane-body');
   if (!box) return;
   if (!B.pages.length) { box.innerHTML = '<p class="hint">開啟 PDF 後列出本頁物件樹。</p>'; return; }
-  const pg = B.pages[B.current];
+  const pgIdx = (pageIdx != null && B.pages[pageIdx]) ? pageIdx : B.current;
+  const pg = B.pages[pgIdx];
   let tree = { textOps: 0, images: [], clips: 0, shapes: [] };
   if (!pg.blank && !pg.imageDataUrl) {
     try {
@@ -615,7 +616,7 @@ async function buildContentTreePane() {
     '<div class="pane-row" data-content-ann="' + a.id + '" style="padding-left:22px">' +
     esc(a.type) + (a.text ? '：' + esc(String(a.text).slice(0, 30)) : '') + '</div>').join('');
   box.innerHTML =
-    '<h4>第 ' + (B.current + 1) + ' 頁物件樹</h4>' +
+    '<h4>第 ' + (pgIdx + 1) + ' 頁物件樹</h4>' +
     '<div class="pane-row">▸ 文字（' + tree.textOps + ' 個文字運算子）</div>' +
     '<div class="pane-row">▸ 圖片/XObject（' + tree.images.length + '）' +
       (tree.images.length ? '<br><small style="padding-left:14px">' +
@@ -676,7 +677,7 @@ function renderShapeEditor(pg, sh) {
     pg.vectorEdits = (pg.vectorEdits || []).filter(e => e.index !== sh.index);
     if (edit) pg.vectorEdits.push(Object.assign({ index: sh.index }, edit));
     B.markDirty();
-    buildContentTreePane();
+    buildContentTreePane(B.pages.indexOf(pg));
   };
   $('#v8-sh-apply').addEventListener('click', () => {
     const px = [...document.querySelectorAll('.v8-sh-px')];
@@ -937,4 +938,5 @@ injectV8Buttons();
 /* Ctrl+S/Ctrl+Shift+S 統一由 app.js 處理（#7，避免雙重觸發） */
 
 window.V8Layer = { actions: v8actions, applyPrefs, buildContentTreePane, openPrefs,
-  openActionWizard, runActionBatch, transformBytes };
+  openActionWizard, runActionBatch, transformBytes,
+  pageContentString, renderShapeEditor };
