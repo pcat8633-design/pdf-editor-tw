@@ -1007,7 +1007,7 @@
             return Math.abs(sp.y - it.y) <= Math.max(2, it.size * 0.45) &&
               sp.x <= seg.x + seg.w + 2 && sp.x + sp.w >= it.x - 2;
           });
-          join = gap <= Math.max(24, it.size * 2.6) || bridged ||
+          join = gap <= Math.max(12, it.size * 1.35) || bridged ||
             // 點線引導（目錄）：編號與標題/頁碼是同一行，即使間隔較大
             (gap <= 72 && (leaderRe.test(segText) || leaderRe.test(it.str)));
         }
@@ -1036,13 +1036,27 @@
       seg.bold = totalChars > 0 && boldChars > totalChars / 2;
       seg.italic = totalChars > 0 && italicChars > totalChars / 2;
     });
+    /* 表格列偵測（wang 截圖 #76）：同一行有左右欄位鄰居、或段內有欄位級
+       大間隔的段落是表格儲存格/列，不得上下合併成整表區塊，否則編輯框
+       以單一字級白底重排，欄位與列高全跑掉。逐格/逐列編輯保留原位置。 */
+    segments.forEach(function (seg) {
+      var maxGap = 0;
+      for (var i = 1; i < seg.parts.length; i++) {
+        var prev = seg.parts[i - 1];
+        maxGap = Math.max(maxGap, seg.parts[i].x - (prev.x + prev.w));
+      }
+      seg.tabular = seg.parts.length >= 2 && maxGap >= seg.size * 0.85;
+      seg.hasColumnNeighbor = segments.some(function (o) {
+        return o !== seg && Math.abs(o.y - seg.y) <= Math.max(2, seg.size * 0.45);
+      });
+    });
     segments.sort(function (a, b) { return b.y - a.y || a.x - b.x; });
     var blocks = [];
     segments.forEach(function (seg) {
       var best = null;
-      if (!seg.leader) blocks.forEach(function (b) {
+      if (!seg.leader && !seg.tabular && !seg.hasColumnNeighbor) blocks.forEach(function (b) {
         var last = b.lines[b.lines.length - 1];
-        if (last.leader) return; // 目錄/點線行逐行獨立，不與上下行合併
+        if (last.leader || last.tabular || last.hasColumnNeighbor) return; // 目錄/表格逐行獨立
         var gap = last.y - seg.y;
         var sizeRatio = Math.max(b.fontSize, seg.size) / Math.min(b.fontSize, seg.size);
         var overlap = Math.min(b.x + b.w, seg.x + seg.w) - Math.max(b.x, seg.x);

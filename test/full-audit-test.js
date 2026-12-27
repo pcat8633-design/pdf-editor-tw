@@ -8,7 +8,7 @@ const check = (n, ok, d) => { ok ? pass++ : fail++; console.log((ok ? 'PASS ' : 
 
 const html = fs.readFileSync(path.join(ROOT, 'src/renderer/index.html'), 'utf8');
 const rendererFiles = fs.readdirSync(path.join(ROOT, 'src/renderer'))
-  .filter(f => f.endsWith('.js') && f !== 'acad-ts.min.js');
+  .filter(f => f.endsWith('.js'));
 const src = rendererFiles.map(f => fs.readFileSync(path.join(ROOT, 'src/renderer', f), 'utf8')).join('\n');
 
 /* --- 按鈕入口 --- */
@@ -45,7 +45,7 @@ function stripComments(src) {
 }
 function strictUnwiredPrefs(ROOT, prefKeys) {
   const files = fs.readdirSync(path.join(ROOT, 'src/renderer'))
-    .filter(f => f.endsWith('.js') && f !== 'acad-ts.min.js').map(f => 'src/renderer/' + f)
+    .filter(f => f.endsWith('.js')).map(f => 'src/renderer/' + f)
     .concat(fs.readdirSync(path.join(ROOT, 'src'))
       .filter(f => f.endsWith('.js') && f !== 'v8-core.js').map(f => 'src/' + f));
   const texts = files.map(f => stripComments(fs.readFileSync(path.join(ROOT, f), 'utf8')));

@@ -30,6 +30,8 @@ pub struct LlmConfig {
     /// #138 結構化任務的思考強度（空=不送，維持模型預設）
     pub reasoning_effort: String,
     pub max_tokens: u32,
+    /// #238 表格還原固定 JSON 規格限制（只送 llama.cpp）
+    pub json_schema: Option<Value>,
 }
 
 fn get_str(v: &Value, plain: &str, pref: &str, default: &str) -> String {
@@ -69,6 +71,8 @@ pub fn normalize_config(v: &Value) -> LlmConfig {
         },
         max_tokens: v.get("llmMaxTokens").or_else(|| v.get("maxTokens"))
             .and_then(|x| x.as_u64()).unwrap_or(0).min(32768) as u32,
+        json_schema: v.get("llmJsonSchema").or_else(|| v.get("jsonSchema"))
+            .filter(|x| x.is_object()).cloned(),
     }
 }
 
@@ -304,6 +308,12 @@ pub fn build_chat_body(cfg: &LlmConfig, messages: &Value) -> Value {
     // 原本能用的雲端模型不能因本機防卡死參數被弄壞（與 llm-core.js 同規格）。
     if cfg.max_tokens > 0 && cfg.engine == "llama" {
         body["max_tokens"] = json!(cfg.max_tokens);
+    }
+    if cfg.engine == "llama" {
+        if let Some(schema) = &cfg.json_schema {
+            body["response_format"] = json!({"type": "json_schema",
+                "json_schema": {"name": "table_spec", "schema": schema}});
+        }
     }
     if cfg.engine == "llama" && !cfg.reasoning_effort.is_empty() {
         body["reasoning_effort"] = json!(cfg.reasoning_effort);
@@ -737,6 +747,19 @@ mod tests {
         assert!(body.get("max_tokens").is_none(), "{}", body);
         assert!(body.get("reasoning_effort").is_none(), "{}", body);
         assert!(body.get("chat_template_kwargs").is_none(), "{}", body);
+        // #238 表格還原：JSON schema 格式限制只送 llama.cpp
+        let schema = json!({"type": "object", "required": ["blocks"]});
+        let llama = normalize_config(&json!({
+            "llmEngine": "llama", "llmLlamaModel": "m", "llmJsonSchema": schema
+        }));
+        let body = build_chat_body(&llama, &json!([]));
+        assert_eq!(body["response_format"]["type"], "json_schema");
+        assert_eq!(body["response_format"]["json_schema"]["schema"]["required"][0], "blocks");
+        let api2 = normalize_config(&json!({
+            "llmEngine": "api", "llmApiModel": "m", "llmApiKey": "k",
+            "llmJsonSchema": schema
+        }));
+        assert!(build_chat_body(&api2, &json!([])).get("response_format").is_none());
     }
 
     #[test]

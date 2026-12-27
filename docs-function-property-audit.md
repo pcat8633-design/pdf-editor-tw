@@ -67,7 +67,6 @@
 | `batch` 批次處理〔分享〕 | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
 | `batchFill` 批次填入〔表單〕 | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
 | `blank` 插入空白頁〔組織〕 | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
-| `cadToPdf` CAD 轉 PDF〔轉換〕 | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
 | `calculator` 計算機〔重新檢視〕 | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
 | `calibrate` 校準比例〔註解〕 | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
 | `calloutStyles` 標註樣式〔首頁〕 | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
@@ -128,7 +127,6 @@
 | `openTab` 新分頁〔首頁〕 | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
 | `optimizeInfo` 最佳化資訊〔轉換〕 | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
 | `pasteStyle` 套用樣式〔格式〕 | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
-| `pdfToCad` PDF 轉 CAD〔轉換〕 | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
 | `portfolio` 作品集（附件包）〔轉換〕（共 2 處入口） | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
 | `prefs` 偏好設定〔快速存取〕（共 3 處入口） | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |
 | `prev` 上一頁〔快速存取〕（共 2 處入口） | 通過 | handler 存在（test/full-audit-test.js 本輪 20/20）；效果層級見 §1 說明 |

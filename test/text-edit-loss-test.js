@@ -81,6 +81,24 @@ const norm = s => String(s).replace(/\s+/g, ' ').trim();
   check('表格左右欄仍分開',
     para.filter(b => b.text === '左欄' || b.text === '右欄').length === 2);
 
+  console.log('== 表格逐格編輯不跑版（#76 wang 截圖） ==');
+  // 比照截圖：表頭標籤/值/標籤/值、檢查表編號+說明+Findings 欄
+  const tbl = [];
+  const rows = [['1','No damage to heat sink fins'],['2','Motor Pods - no cosmetic damage'],
+    ['3','Propellers - no major chips'],['8','LED lenses not extensively damaged']];
+  rows.forEach((r, i) => { const y = 600 - i * 14;
+    tbl.push(item(r[0], 70, y, 9, 6), item(r[1], 85, y, 9, 240), item(i === 3 ? 'Needs Replacement' : 'OK', 340, y, 9, 80));
+  });
+  tbl.push(item('CS Ticket #', 60, 680, 13, 90, BOLD), item('CS-34058', 165, 680, 13, 70),
+    item('Estimate Type', 420, 680, 13, 95, BOLD), item('X2 Vehicle', 530, 680, 13, 70));
+  const tblBlocks = Core3.groupTextBlocks(tbl);
+  check('表格無整表巨型區塊', tblBlocks.every(b => b.lines.length === 1));
+  check('Findings 欄獨立成塊', tblBlocks.some(b => b.text === 'OK' && b.x === 340));
+  check('說明欄保留原位置字級', tblBlocks.some(b =>
+    b.text.includes('No damage') && b.x === 70 && Math.abs(b.fontSize - 9) < 0.2));
+  check('表頭值不被截斷合併', tblBlocks.some(b => b.text.includes('CS-34058')) &&
+    !tblBlocks.some(b => b.text.includes('CS-34058') && b.text.includes('X2 Vehicle')));
+
   console.log('== 編輯一行後存檔逐字比對 ==');
   // 用真實 PDF 重演：目錄式版面，編輯 5.2.1 那行的一個字，其餘字元須全保留
   const doc = await PDFLib.PDFDocument.create();

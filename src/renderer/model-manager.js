@@ -258,15 +258,66 @@ let startingModel = null; /* 啟動中的模型名（狀態卡/清單徽章用�
 let lastStatus = null;    /* 最近一次 modelStatus 結果（狀態卡重繪用） */
 let lastDownload = null;  /* 最近一次下載進度欄位（狀態卡/進度區用） */
 let detectedGpus = [];
+let gpusDetected = false; /* 偵測完成前不可誤報「未偵測到 GPU」（#46 截圖矛盾） */
+let deviceMsgShown = false;
 function deviceLabel() {
   const mode = prefs().aiDeviceMode || 'auto';
   if (mode === 'cpu') return 'CPU';
+  if (!gpusDetected)
+    return prefs().aiGpuName
+      ? 'GPU：' + prefs().aiGpuName + '（偵測顯示卡中…）'
+      : 'GPU（偵測顯示卡中…）';
   if (!detectedGpus.length) return 'CPU（未偵測到 GPU）';
   const idx = Math.min(prefs().aiGpuIndex || 0, detectedGpus.length - 1);
   return 'GPU：' + detectedGpus[idx].name;
 }
+function syncDeviceUi() {
+  if (!panel) return;
+  const mode = prefs().aiDeviceMode || 'auto';
+  const sel = $('#mm-device-mode', panel);
+  if (sel) sel.value = mode;
+  panel.querySelectorAll('[data-device-mode]').forEach(b => {
+    const on = b.dataset.deviceMode === mode;
+    b.classList.toggle('mm-seg-on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  const dc = $('#mm-device-current', panel);
+  if (dc) dc.textContent = '目前選擇：' + deviceLabel();
+  if (deviceMsgShown) {
+    const el = $('#mm-msg', panel);
+    if (el) el.textContent =
+      '執行裝置已設定（隨選即時儲存，下次啟動模型生效）：' + deviceLabel();
+  }
+}
+/* 裝置選擇 read-modify-write：只寫裝置鍵到最新儲存的 prefs，
+   避免整包舊 prefs 覆蓋其他設定、或被其他整包儲存蓋掉選擇。 */
+async function saveDevicePrefs() {
+  const p = prefs();
+  let latest = {};
+  try {
+    const s = await window.api.storeGet();
+    latest = (s && s.prefs) || {};
+  } catch (e) { /* 讀不到就以目前 prefs 為底 */ }
+  const merged = Object.assign({}, latest, p, {
+    aiDeviceMode: p.aiDeviceMode || 'auto',
+    aiGpuIndex: p.aiGpuIndex || 0,
+    aiGpuName: p.aiGpuName || '',
+    aiGpuLayers: p.aiGpuLayers === undefined ? 999 : p.aiGpuLayers
+  });
+  B.store.prefs = merged;
+  await window.api.storeSet({ prefs: merged });
+}
 function renderGpus(status) {
   detectedGpus = (status && status.gpus) || [];
+  gpusDetected = true;
+  /* 記住的是哪一顆卡（名稱），序號因驅動/插槽變動時自動對回同一顆 */
+  if (prefs().aiGpuName && detectedGpus.length) {
+    const byName = detectedGpus.findIndex(g => g.name === prefs().aiGpuName);
+    if (byName >= 0 && byName !== (prefs().aiGpuIndex || 0)) {
+      prefs().aiGpuIndex = byName;
+      saveDevicePrefs().catch(() => {});
+    }
+  }
   const sel = panel && $('#mm-gpu-select', panel);
   const hint = panel && $('#mm-gpu-hint', panel);
   if (!sel) return;
@@ -285,19 +336,11 @@ function renderGpus(status) {
         ? 'GPU 版已內建，不用另外下載。'
         : '內建引擎缺 GPU 後端（檔案可能遺失），啟動時會提示修復。')
     : '未偵測到顯示卡，將用 CPU 處理器執行（較慢）。若有顯卡，請確認驅動已安裝後按「重新整理狀態」。';
-  const dc = panel && $('#mm-device-current', panel);
-  if (dc) dc.textContent = '目前選擇：' + deviceLabel();
+  syncDeviceUi();
   const vb = panel && $('#mm-runtime-vulkan', panel);
   if (vb) vb.textContent = hasGpuRuntime
     ? '內建引擎：CPU＋GPU 已就緒'
     : '內建引擎：GPU 後端缺失（見詳細資訊）';
-  /* 裝置三段選擇與隱藏 select 同步 */
-  const mode = prefs().aiDeviceMode || 'auto';
-  panel && panel.querySelectorAll('[data-device-mode]').forEach(b => {
-    const on = b.dataset.deviceMode === mode;
-    b.classList.toggle('mm-seg-on', on);
-    b.setAttribute('aria-pressed', on ? 'true' : 'false');
-  });
 }
 
 function injectPaneStatus() {
@@ -519,17 +562,19 @@ function buildPanel() {
     }));
   const saveDevice = async () => {
     prefs().aiDeviceMode = $('#mm-device-mode', back).value;
-    prefs().aiGpuIndex = parseInt($('#mm-gpu-select', back).value, 10) || 0;
+    /* 偵測未完成時下拉是空的，不可把已記住的顯示卡序號/名稱洗成 0 */
+    if (gpusDetected && detectedGpus.length) {
+      const idx = Math.min(
+        parseInt($('#mm-gpu-select', back).value, 10) || 0,
+        detectedGpus.length - 1);
+      prefs().aiGpuIndex = idx;
+      prefs().aiGpuName = detectedGpus[idx].name;
+    }
     const layers = parseInt($('#mm-gpu-layers', back).value, 10);
     prefs().aiGpuLayers = (layers >= 0 && layers <= 999) ? layers : 999;
-    await savePrefs();
-    const dc = $('#mm-device-current', back);
-    if (dc) dc.textContent = '目前選擇：' + deviceLabel();
-    back.querySelectorAll('[data-device-mode]').forEach(b => {
-      const on = b.dataset.deviceMode === prefs().aiDeviceMode;
-      b.classList.toggle('mm-seg-on', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
+    await saveDevicePrefs();
+    deviceMsgShown = true;
+    syncDeviceUi();
     msg('執行裝置已設定（隨選即時儲存，下次啟動模型生效）：' + deviceLabel());
   };
   ['#mm-device-mode', '#mm-gpu-select', '#mm-gpu-layers'].forEach(sel =>
@@ -614,6 +659,7 @@ async function openPanel() {
   $('#mm-device-mode', panel).value = p.aiDeviceMode || 'auto';
   $('#mm-gpu-layers', panel).value =
     (p.aiGpuLayers === undefined ? 999 : p.aiGpuLayers);
+  syncDeviceUi(); /* 重開面板立即還原上次選擇，不等偵測完成 */
   await refreshAll();
 }
 
