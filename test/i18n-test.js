@@ -99,7 +99,7 @@ for (const z of screenshotStrings) {
 }
 // 動態組合字串（計數/數字樣式）不得殘留中文
 for (const z of ['（已設定 3 顆）',
-  '共 37 類、91 項設定；標「無設定」的類別為誠實標記（離線定位或尚未實作），不是假按鈕。',
+  '共 38 類、91 項設定；標「無設定」的類別為誠實標記（離線定位或尚未實作），不是假按鈕。',
   '目前文件：（未開啟）']) {
   ok(!/[\u4e00-\u9fff]/.test(I.t('en', z)), 'en composite: ' + z);
   ok(!/[\u4e00-\u9fff]/.test(I.t('ru', z)), 'ru composite: ' + z);

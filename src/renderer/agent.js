@@ -671,7 +671,9 @@ async function collectSegments(scope, targetLang) {
       // 清單逐項拆段：每項對應原位置/欄寬/字級/行距，不擠成一段
       const parts = Core.splitTranslateBlock ? Core.splitTranslateBlock(b) : null;
       const units = parts || [{ x: b.x, y: b.y, w: b.w, h: b.h,
-        lines: (b.lines || []).map(l => ({ x: l.x, y: l.y, w: l.w, size: l.size })),
+        angle: b.angle || 0, coverPolys: b.coverPolys || null,
+        lines: (b.lines || []).map(l => ({ x: l.x, y: l.y, w: l.w, size: l.size,
+          angle: l.angle || 0, quad: l.quad || null })),
         fontSize: b.fontSize || 12, lineHeight: b.lineHeight || 1.3,
         bold: !!b.bold, italic: !!b.italic,
         text: String(b.text || '').replace(/\s*\n\s*/g, ' ').trim() }];
@@ -683,6 +685,7 @@ async function collectSegments(scope, targetLang) {
         pageUnits.push({ _blockIdx: bi,
         id: 'p' + (pi + 1) + 'b' + bi + (parts ? 's' + ui : ''),
           page: pi, x: u.x, y: u.y, w: u.w, h: u.h, lines: u.lines || null,
+          angle: u.angle || 0, coverPolys: u.coverPolys || null,
           origRect: { x: u.x, y: u.y, w: u.w, h: u.h },
           pageW: dims.w, pageH: dims.h,
           fontSize: u.fontSize || 12, lineHeight: u.lineHeight || 1.3,
@@ -1027,17 +1030,17 @@ async function runTranslateReplace() {
     }
     const sampleBg = (p) => {
       const canvas = bgByPage[p.page];
-      if (!canvas) return 'transparent';
+      if (!canvas) return '#ffffff'; // 取不到底色也要遮原文，不可透明放任重疊
       const ctx = canvas.getContext('2d');
       const H = canvas.height;
       const counts = new Map();
       const orc = p.origRect || p;
       const x0 = Math.max(0, Math.floor(orc.x)), x1 = Math.min(canvas.width - 1, Math.ceil(orc.x + orc.w));
       const y0 = Math.max(0, Math.floor(H - (orc.y + orc.h))), y1 = Math.min(H - 1, Math.ceil(H - orc.y));
-      if (x1 <= x0 || y1 <= y0) return 'transparent';
+      if (x1 <= x0 || y1 <= y0) return '#ffffff';
       let data;
       try { data = ctx.getImageData(x0, y0, x1 - x0 + 1, y1 - y0 + 1).data; }
-      catch (e) { return 'transparent'; }
+      catch (e) { return '#ffffff'; }
       const W = x1 - x0 + 1;
       for (let yy = 0; yy <= y1 - y0; yy += 2) for (let xx = 0; xx < W; xx += 2) {
         const i = (yy * W + xx) * 4;
@@ -1048,7 +1051,7 @@ async function runTranslateReplace() {
       }
       let best = null, bestN = 0;
       counts.forEach((n, key) => { if (n > bestN) { bestN = n; best = key; } });
-      if (!best) return 'transparent';
+      if (!best) return '#ffffff';
       const [r, g, b] = best.split(',').map(Number);
       if (r > 248 && g > 248 && b > 248) return '#ffffff'; // 白底逐行緊貼遮舊字，存檔真刪除後不畫
       return '#' + [r, g, b].map(v => Math.min(255, v).toString(16).padStart(2, '0')).join('');
@@ -1059,7 +1062,8 @@ async function runTranslateReplace() {
         lineHeight: p.lineHeight || 1.3 };
       const orc = p.origRect || p;
       B.addAnnNoHistory({ type: 'textblock',
-        x: plan.x, y: plan.y, w: plan.w, h: plan.h, text: p.translated,
+        x: plan.x, y: plan.y, w: plan.w, h: plan.h,
+        text: (plan.lines && plan.lines.length) ? plan.lines.join('\n') : p.translated,
         size: plan.size,
         color: '#000000', align: 'left', lineHeight: plan.lineHeight,
         lineSpacing: plan.lineHeight,
@@ -1068,6 +1072,8 @@ async function runTranslateReplace() {
         bold: !!p.bold || (p.fontSize || 0) >= 15, italic: false,
         fontFamily: 'sans', cover: true,
         bg: sampleBg(p), preserveBackground: p.source !== 'image',
+        coverPolys: (p.coverPolys && p.coverPolys.length) ? p.coverPolys : null,
+        origAngle: p.angle || 0,
         imageSource: p.source === 'image',
         /* 白底貼合文字：逐行緊貼遮蓋，不用整塊框（遮分隔線/表格線/框線） */
         coverRects: p.source === 'image'

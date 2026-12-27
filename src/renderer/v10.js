@@ -84,7 +84,7 @@ function engineDescription(cfg) {
   return '本機 Ollama（' + (cfg.ollamaModel || '未填模型') + '）';
 }
 
-/* ---------- AI 結果面板（左窗格） ---------- */
+/* ---------- AI 結果面板（右側大面板，wang 核准預覽圖） ---------- */
 const rail = $('#side-tabs');
 const sideBody = $('#side-body');
 const aiRailBtn = document.createElement('button');
@@ -199,7 +199,12 @@ aiPane.innerHTML =
   '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-agent" aria-labelledby="ai-tabbtn-agent" hidden></section>' +
   '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-translate" aria-labelledby="ai-tabbtn-translate" hidden></section>' +
   '</div>';
-sideBody.appendChild(aiPane);
+(document.getElementById('ai-dock-body') || sideBody).appendChild(aiPane);
+const aiDockClose = document.getElementById('ai-dock-close');
+if (aiDockClose) aiDockClose.addEventListener('click', () => {
+  const dock = document.getElementById('ai-dock'); if (dock) dock.hidden = true;
+  aiPane.classList.remove('active'); aiRailBtn.classList.remove('active');
+});
 /* AI 結果 5 頁籤（模型狀態＋原 4 頁籤，排兩行）：切換只隱藏面板，內容/捲動/歷史都保留 */
 let aiTabCurrent = 'summary';
 const aiTabScroll = {};
@@ -264,9 +269,9 @@ function refreshPrivacyNote() {
 }
 function openAiPane() {
   if (B.disarmDrawingTool) B.disarmDrawingTool(); // #95 AI 功能解除繪圖工具
-  document.querySelector('#sidebar').classList.remove('pane-collapsed');
+  const dock = document.getElementById('ai-dock');
+  if (dock) dock.hidden = false;
   B.showSide('ai');
-  $('#pane-title').textContent = 'AI 結果';
   refreshPrivacyNote();
   if (llmConfig().engine === 'llama') refreshLlamaBox();
 }

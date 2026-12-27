@@ -165,9 +165,9 @@ ok(C.parseAiStructure('{"blocks":[{"kind":"table","rows":[["",""]]}]}', 'doc') =
 const _fs = require('fs'), _path = require('path');
 const _html = _fs.readFileSync(_path.join(__dirname, '..', 'src/renderer/index.html'), 'utf8');
 const _app = _fs.readFileSync(_path.join(__dirname, '..', 'src/renderer/app.js'), 'utf8');
-ok(!_html.includes('cadToPdf') && !_html.includes('pdfToCad') && !_html.includes('dxf-core'), 'no CAD ribbon entry');
-ok(!_app.includes('cadToPdf') && !_app.includes('pdfToCad') && !_app.includes('DxfCore'), 'no CAD actions');
-ok(!_fs.existsSync(_path.join(__dirname, '..', 'src/dxf-core.js')), 'dxf core removed');
+ok(_html.includes('cadToPdf') && _html.includes('pdfToCad') && _html.includes('cad-core'), 'CAD ribbon entry (new tiered-engine approach)');
+ok(_app.includes('cadToPdf') && _app.includes('pdfToCad') && _app.includes('CadCore'), 'CAD actions');
+ok(_fs.existsSync(_path.join(__dirname, '..', 'src/cad-core.js')), 'cad core exists');
 ok(C.classifyArchEntities === undefined && C.archAiToEntities === undefined, 'CAD ai-convert removed');
 // Word 合併格/框線寫入 docx、Excel 橫線框線寫入 styles
 (async () => {

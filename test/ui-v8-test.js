@@ -150,7 +150,7 @@ app.whenReady().then(async () => {
     check('偏好對話框開啟', await waitFor(
       `!document.querySelector('#modal-back').hidden && !!document.querySelector('.v8-prefs-cats')`));
     const catCount = await ev(`document.querySelectorAll('[data-cat]').length`);
-    check('偏好 37 類別樹（含 AI）', catCount === 37, String(catCount));
+    check('偏好 38 類別樹（含 AI）', catCount === 38, String(catCount));
     /* #51：1280x720 對話框放大、AI 欄位完整顯示 */
     win.setSize(1280, 720); await sleep(500);
     await clickSel('[data-cat="ai"]');

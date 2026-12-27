@@ -89,6 +89,107 @@ app.whenReady().then(async () => {
       }
     }
   }
+  /* 高 DPI／窄視窗／大圖示檢核清單情境 A–D（wang 2026-12-27）：
+     走 RibbonDisplay.apply 真實偏好路徑（inline 變數同步），非只切 class。 */
+  const applyDisplay = (size, mode) => js(`(() => {
+    if (window.RibbonDisplay) window.RibbonDisplay.apply(
+      { ribbonIconSize: '${size}', ribbonLabelMode: '${mode}' });
+    if (window.RibbonOverflow) window.RibbonOverflow.sync();
+  })()`);
+  // 情境 A：僅文字 + 960px，作用中面板零空白按鈕；逐顆自訂標籤豁免、
+  // 但僅圖示模式自訂標籤仍隱藏（不違背使用者選擇）。
+  win.setSize(960, 900); await sleep(250);
+  await applyDisplay('medium', 'textOnly'); await sleep(120);
+  const scenA = await js(`(() => {
+    const p = document.querySelector('.panel.active') || document.querySelector('.panel');
+    p.classList.add('active');
+    const bad = [];
+    p.querySelectorAll('.rb-lg,.rb-sm').forEach(b => {
+      if (b.offsetParent === null) return;
+      const l = b.querySelector('.rb-label');
+      if (!l || !l.textContent.trim()) return;
+      const r = l.getBoundingClientRect();
+      if (getComputedStyle(l).display === 'none' || r.width <= 0)
+        bad.push(b.textContent.trim().slice(0, 12));
+    });
+    return bad;
+  })()`);
+  ok(scenA.length === 0, '情境A 960px 僅文字零空白按鈕' +
+    (scenA.length ? '：' + scenA.slice(0, 4).join('、') : ''));
+  await applyDisplay('medium', 'iconText'); await sleep(120);
+  const scenA2 = await js(`(() => {
+    const p = document.querySelector('.panel.active') || document.querySelector('.panel');
+    p.classList.add('active');
+    const sm = [...p.querySelectorAll('.rb-sm')].find(b =>
+      b.offsetParent !== null && b.querySelector('.rb-label') &&
+      b.querySelector('.rb-label').textContent.trim());
+    if (!sm) return 'no-sm';
+    sm.classList.add('rb-custom-size');
+    const shown = getComputedStyle(sm.querySelector('.rb-label')).display;
+    document.body.classList.add('ribbon-label-icon-only');
+    const iconOnly = getComputedStyle(sm.querySelector('.rb-label')).display;
+    document.body.classList.remove('ribbon-label-icon-only');
+    sm.classList.remove('rb-custom-size');
+    return shown + '/' + iconOnly;
+  })()`);
+  ok(scenA2 !== 'none/none' && scenA2.endsWith('/none'),
+    '情境A 逐顆自訂標籤窄視窗豁免、僅圖示仍隱藏（' + scenA2 + '）');
+  // 情境 B：大／特大圖示，小按鈕高度 >= 圖示 + 4px 且不重疊。
+  win.setSize(1600, 900); await sleep(250);
+  for (const size of ['large', 'xlarge']) {
+    await applyDisplay(size, 'iconText'); await sleep(120);
+    const scenB = await js(`(() => {
+      const p = document.querySelector('.panel.active') || document.querySelector('.panel');
+    p.classList.add('active');
+      const bad = [];
+      const sms = [...p.querySelectorAll('.rb-sm')]
+        .filter(b => b.offsetParent !== null && b.querySelector('.ic'));
+      sms.forEach(b => {
+        const ic = b.querySelector('.ic').getBoundingClientRect();
+        const r = b.getBoundingClientRect();
+        if (ic.height && r.height < ic.height + 4)
+          bad.push(b.textContent.trim().slice(0, 8) + ' ' +
+            Math.round(r.height) + '<' + Math.round(ic.height) + '+4');
+      });
+      for (let i = 0; i < sms.length; i++) for (let j = i + 1; j < sms.length; j++) {
+        const a = sms[i].getBoundingClientRect(), c = sms[j].getBoundingClientRect();
+        const ix = Math.min(a.right, c.right) - Math.max(a.left, c.left);
+        const iy = Math.min(a.bottom, c.bottom) - Math.max(a.top, c.top);
+        if (ix > 2 && iy > 2) bad.push('重疊 ' +
+          sms[i].textContent.trim().slice(0, 6) + '/' + sms[j].textContent.trim().slice(0, 6));
+      }
+      return bad;
+    })()`);
+    ok(scenB.length === 0, '情境B ' + size + ' 小按鈕高度自適應無重疊' +
+      (scenB.length ? '：' + scenB.slice(0, 4).join('；') : ''));
+  }
+  // 情境 C：窄視窗「更多」按鈕 bottom 不超出功能區（不遮文件分頁列）。
+  win.setSize(900, 900); await sleep(250);
+  await applyDisplay('medium', 'iconText'); await sleep(120);
+  const scenC = await js(`(() => {
+    const more = document.querySelector('#ribbon-more');
+    const ribbon = document.querySelector('#ribbon');
+    if (!more || !ribbon) return 'missing';
+    const wasHidden = more.hidden;
+    more.hidden = false;
+    const mr = more.getBoundingClientRect(), rr = ribbon.getBoundingClientRect();
+    more.hidden = wasHidden;
+    return Math.round(mr.bottom) + '/' + Math.round(rr.bottom);
+  })()`);
+  ok(scenC !== 'missing' &&
+    Number(scenC.split('/')[0]) <= Number(scenC.split('/')[1]) + 1,
+    '情境C 更多按鈕不超出功能區底部（' + scenC + '）');
+  // 情境 D：900px 狀態訊息寬度 >= 120px 且未被裁出視窗。
+  const scenD = await js(`(() => {
+    const m = document.querySelector('#status-msg');
+    m.textContent = '狀態訊息測試：翻譯完成，共處理 161 段，排版放不下 0 段';
+    const r = m.getBoundingClientRect();
+    return Math.round(r.width) + '/' + Math.round(r.right) + '/' + window.innerWidth;
+  })()`);
+  ok(Number(scenD.split('/')[0]) >= 120 &&
+    Number(scenD.split('/')[1]) <= Number(scenD.split('/')[2]) + 1,
+    '情境D 900px 狀態訊息寬度>=120px 未裁切（' + scenD + '）');
+  await applyDisplay('medium', 'iconText');
   ok(errors.length === 0, 'console error 0' + (errors.length ? '：' + errors[0] : ''));
   console.log(`\nui-ribbon-label: ${pass} passed, ${fail} failed`);
   app.exit(fail ? 1 : 0);

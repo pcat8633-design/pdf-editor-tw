@@ -85,8 +85,8 @@ const html = fs.readFileSync(path.join(root, 'src/renderer/index.html'), 'utf8')
 const app = fs.readFileSync(path.join(root, 'src/renderer/app.js'), 'utf8');
 const prepare = fs.readFileSync(path.join(root, 'scripts/prepare-tauri-frontend.js'), 'utf8');
 const convert = html.slice(html.indexOf('data-panel="convert"'), html.indexOf('data-panel="share"'));
-check('轉換頁籤有圖片轉圖塊入口', convert.includes('data-act="imageToCadBlock"') && convert.includes('圖片轉圖塊') && convert.includes('描形狀成圖塊'));
-check('入口在轉換頁籤圖塊群組（舊 PDF 轉 CAD 已取消）', convert.includes('圖塊') && !convert.includes('data-act="pdfToCad"'));
+check('轉換頁籤有圖片轉圖塊入口', convert.includes('data-act="imageToCadBlock"') && convert.includes('圖片轉 DXF/DWG') && convert.includes('描形狀成圖塊'));
+check('入口在轉換頁籤 CAD 群組（新做法加回雙向）', convert.includes('>CAD</div>') && convert.includes('data-act="pdfToCad"') && convert.includes('data-act="cadToPdf"'));
 check('renderer 載入 image-cad-core', html.includes('../image-cad-core.js'));
 check('Tauri 打包清單含 image-cad-core', prepare.includes("'image-cad-core.js'"));
 check('action 實作描圖存檔', app.includes('imageToCadBlock: async') && app.includes('ImageCadCore.imageToBlockDxf'));
@@ -212,7 +212,7 @@ check('script 樣式細節部件全保留', ['BLOCK-PIPE','BLOCK-VALVE','BLOCK-E
 const icbFlow = app.slice(app.indexOf('imageToCadBlock: async'), app.indexOf('exportImages: async'));
 check('圖片轉 CAD 流程不刪檔', !/unlink|rmSync|removeFile|deleteFile/.test(icbFlow));
 check('DXF/script 存檔都永不覆寫且保護原圖路徑',
-  (icbFlow.match(/noOverwrite: true/g) || []).length === 2 &&
+  (icbFlow.match(/noOverwrite: true/g) || []).length >= 2 &&
   icbFlow.includes('protectPaths: protect') && icbFlow.includes('protect.concat(saved'));
 check('介面明說原圖只讀不刪不覆寫', icbFlow.includes('原圖只讀取，不會刪除或覆寫'));
 const mainJs = fs.readFileSync(path.join(root, 'src/main.js'), 'utf8');

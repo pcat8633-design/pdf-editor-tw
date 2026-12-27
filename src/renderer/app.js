@@ -1514,10 +1514,15 @@ function drawAnn(ctx, a) {
           borderColor: a.borderColor, borderWidth: a.lineWidth });
       break;
     case 'textblock': {
-      if (a.bg !== 'transparent' && (a.cover !== false || a.bg)) {
-        ctx.fillStyle = a.bg || '#ffffff';
+      if ((a.bg !== 'transparent' || a.translatedByAgent) && (a.cover !== false || a.bg)) {
+        ctx.fillStyle = (a.bg && a.bg !== 'transparent') ? a.bg : '#ffffff';
         if (a.preserveBackground && a.eraseRect) {
-          (a.coverRects && a.coverRects.length ? a.coverRects : [a.eraseRect])
+          if (a.coverPolys && a.coverPolys.length && Math.abs(a.origAngle || 0) > 3)
+            a.coverPolys.forEach(poly => { ctx.beginPath();
+              poly.forEach((q, qi) => { const [vx, vy] = pdfToView(q[0], q[1]);
+                qi ? ctx.lineTo(vx, vy) : ctx.moveTo(vx, vy); });
+              ctx.closePath(); ctx.fill(); });
+          else (a.coverRects && a.coverRects.length ? a.coverRects : [a.eraseRect])
             .forEach(r => { const [ex, ey] = pdfToView(r.x, r.y + r.h);
               ctx.fillRect(ex, ey, r.w * scale, r.h * scale); });
         } else {
@@ -5955,6 +5960,111 @@ async function pasteClipboardAt(pageIdx, px, py) {
   return ann;
 }
 let saveOptimizedRunning = false; /* #139 防重複點擊疊加產生 */
+/* 圖片轉 DXF 即時向量預覽：原圖縮圖＋程式描繪輪廓疊圖（細節量連動） */
+async function drawImageCadPreview(f) {
+  const cv = document.querySelector('#icb-preview');
+  if (!cv) return;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+  try {
+    const url = f.dataUrl || URL.createObjectURL(new Blob([f.bytes]));
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = reject;
+      im.src = url;
+    });
+    if (!f.dataUrl) URL.revokeObjectURL(url);
+    const sc = Math.min(cv.width / img.naturalWidth, cv.height / img.naturalHeight);
+    const w = Math.max(1, Math.round(img.naturalWidth * sc));
+    const h = Math.max(1, Math.round(img.naturalHeight * sc));
+    const off = document.createElement('canvas');
+    off.width = w; off.height = h;
+    const og = off.getContext('2d', { willReadFrequently: true });
+    og.drawImage(img, 0, 0, w, h);
+    g.globalAlpha = 0.35;
+    g.drawImage(off, 0, 0);
+    g.globalAlpha = 1;
+    const detailEl = document.querySelector('#icb-detail');
+    const detail = detailEl ? parseInt(detailEl.value, 10) || 95 : 95;
+    const r = window.ImageCadCore.imageToBlockDxf(
+      { width: w, height: h, data: og.getImageData(0, 0, w, h).data },
+      { detail, targetWidthMm: w, name: 'PREVIEW', mode: 'trace' });
+    const sx = w / (r.stats.widthMm || w), sy = h / (r.stats.heightMm || h);
+    g.strokeStyle = '#1565c0'; g.lineWidth = 1;
+    for (const e of r.block.entities) {
+      if (e.type === 'circle') {
+        g.beginPath(); g.arc(e.cx * sx, h - e.cy * sy, e.r * sx, 0, Math.PI * 2); g.stroke();
+      } else if (e.points && e.points.length > 1) {
+        g.beginPath();
+        e.points.forEach((pt, i) => {
+          const px = pt[0] * sx, py = h - pt[1] * sy;
+          if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+        });
+        if (e.closed) g.closePath();
+        g.stroke();
+      }
+    }
+    if (detailEl) detailEl.onchange = () => drawImageCadPreview(f);
+  } catch (e) {
+    g.fillStyle = '#666'; g.fillText('預覽載入失敗，仍可轉換', 10, 20);
+  }
+}
+/* 內建 DXF 渲染出 PDF：線條/圓/弧/橢圓/文字（嵌入 NotoSansTC），
+   圖面等比縮放置中於 A3 橫式。誠實限制：不處理圖塊 INSERT 展開、
+   填充圖案與線型，複雜圖面請用 AutoCAD 出圖。 */
+async function renderDxfToPdf(dxfText) {
+  const parsed = window.CadCore.parseDxf(dxfText);
+  if (!parsed.entities.length) throw new Error('DXF 內沒有可渲染的圖元（ENTITIES 為空）。');
+  const mm = window.CadCore.insUnitsToMm(parsed.insUnits);
+  const doc = await PDFLib.PDFDocument.create();
+  doc.registerFontkit(window.fontkit);
+  if (!fontBytes) fontBytes = await window.api.readFont();
+  const font = await doc.embedFont(fontBytes, { subset: true });
+  const page = doc.addPage([1190.55, 841.89]); // A3 landscape pt
+  const bb = parsed.bbox || { minX: 0, minY: 0, maxX: 100, maxY: 100 };
+  const wMm = Math.max(1, (bb.maxX - bb.minX) * mm);
+  const hMm = Math.max(1, (bb.maxY - bb.minY) * mm);
+  const margin = 36;
+  const scale = Math.min((page.getWidth() - margin * 2) / (wMm * 72 / 25.4),
+    (page.getHeight() - margin * 2) / (hMm * 72 / 25.4));
+  const X = x => margin + (x - bb.minX) * mm * 72 / 25.4 * scale;
+  const Y = y => margin + (y - bb.minY) * mm * 72 / 25.4 * scale;
+  const S = v => v * mm * 72 / 25.4 * scale;
+  const black = PDFLib.rgb(0, 0, 0);
+  const line = (a, b) => page.drawLine({ start: { x: X(a[0]), y: Y(a[1]) },
+    end: { x: X(b[0]), y: Y(b[1]) }, thickness: 0.7, color: black });
+  for (const e of parsed.entities) {
+    if (e.type === 'line') line(e.points[0], e.points[1]);
+    else if (e.type === 'polyline') {
+      for (let i = 0; i + 1 < e.points.length; i++) line(e.points[i], e.points[i + 1]);
+      if (e.closed && e.points.length > 2) line(e.points[e.points.length - 1], e.points[0]);
+    } else if (e.type === 'circle') {
+      page.drawCircle({ x: X(e.cx), y: Y(e.cy), size: Math.max(0.5, S(e.r)),
+        borderWidth: 0.7, borderColor: black });
+    } else if (e.type === 'arc') {
+      const steps = 48;
+      let prev = null;
+      for (let i = 0; i <= steps; i++) {
+        const deg = e.startDeg + (e.endDeg - e.startDeg) * i / steps;
+        const rad = deg * Math.PI / 180;
+        const p = [e.cx + e.r * Math.cos(rad), e.cy + e.r * Math.sin(rad)];
+        if (prev) line(prev, p);
+        prev = p;
+      }
+    } else if (e.type === 'ellipse') {
+      page.drawEllipse({ x: X(e.cx), y: Y(e.cy),
+        xScale: Math.max(0.5, S(e.rx)), yScale: Math.max(0.5, S(e.ry)),
+        borderWidth: 0.7, borderColor: black });
+    } else if (e.type === 'text' && e.text) {
+      try {
+        page.drawText(e.text, { x: X(e.x), y: Y(e.y), font,
+          size: Math.max(4, S(e.height || 2.5)), color: black });
+      } catch (err) { /* 字型缺字跳過該段，不中斷整張圖 */ }
+    }
+  }
+  return doc.save();
+}
 /* 圖片轉 CAD 圖塊：本地 AI＋AutoCAD script、不要簡化。
    只用本機引擎（llama/Ollama）的視覺模型逐部件填固定規格，
    程式驗證換算＋量測補齊；本地 AI 不可用時明說並退回程式量測
@@ -7418,6 +7528,101 @@ Object.assign(actions, {
   compare: compareFlow,
   /* preset：PDF 內圖片右鍵轉換直接帶入擷取的 dataUrl，不另選檔案；
      原 PDF 路徑列入保護，絕不刪除或覆寫任何檔案。 */
+  /* CAD 雙向轉換：DWG/DXF↔PDF。外部引擎分級（AutoCAD→ODA→內建 DXF），
+     狀態列與完成視窗誠實顯示實際引擎；不刪除/覆寫任何檔案。 */
+  cadToPdf: async () => {
+    const files = await window.api.openFiles({ title: '選擇 DWG/DXF 檔（轉 PDF）', multi: false,
+      filters: [{ name: 'CAD 圖檔', extensions: ['dwg', 'dxf'] }] });
+    if (!files.length) return;
+    const f = files[0];
+    const prefs = store.prefs || {};
+    try {
+      const st = window.api.cadStatus ? await window.api.cadStatus(prefs) : null;
+      status('CAD 轉 PDF：偵測引擎 ' + (st && st.engine === 'autocad' ? 'AutoCAD'
+        : st && st.engine === 'oda' ? 'ODA File Converter' : '內建 DXF 渲染') + '…');
+      const r = await window.api.cadDwgToPdf(f.name, f.bytes, prefs);
+      let pdfBytes;
+      if (r.base64) {
+        pdfBytes = Uint8Array.from(atob(r.base64), c => c.charCodeAt(0));
+      } else {
+        pdfBytes = await renderDxfToPdf(r.dxfText);
+      }
+      const baseName = f.name.replace(/\.[^.]+$/, '');
+      const saved = await window.api.saveFile(pdfBytes, baseName + '.pdf',
+        { noOverwrite: true, protectPaths: [f.path].filter(Boolean) });
+      if (!saved) { status('CAD 轉 PDF：已取消存檔'); return; }
+      status('CAD 轉 PDF 完成（' + r.engine + '）：' + saved);
+      await showModal('DWG/DXF 轉 PDF 完成',
+        '<p>PDF 已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
+        '<p class="hint">' + esc(r.note || '') + '原檔未被刪除或覆寫。</p>');
+    } catch (err) {
+      status('CAD 轉 PDF 失敗：' + err.message);
+      await showModal('DWG/DXF 轉 PDF 失敗', '<p>' + esc(err.message) + '</p>');
+    }
+  },
+  pdfToCad: async () => {
+    if (!needDoc()) return;
+    const pg = curPage();
+    const prefs = store.prefs || {};
+    try {
+      let shapes = [], texts = [];
+      if (!pg.blank && !pg.imageDataUrl && window.V8Layer && window.V8Core) {
+        const content = await window.V8Layer.pageContentString(pg);
+        const limit = (prefs.contentStreamLimitMB || 4) * 1024 * 1024;
+        shapes = window.V8Core.buildContentTree(content.slice(0, limit)).shapes || [];
+        const { items } = await pageText(pg);
+        texts = items.filter(it => it.str && it.str.trim()).map(it => ({
+          text: it.str, x: it.transform[4], y: it.transform[5],
+          height: Math.abs(it.transform[3]) || it.height || 10 }));
+      }
+      if (!shapes.length && !texts.length) {
+        const ok = await showModal('掃描檔警告',
+          '<p>本頁沒有向量路徑與文字層，掃描檔僅能輪廓描圖，非精確工程圖。</p>' +
+          '<p class="hint">按確定改走「圖片轉 DXF/DWG」描圖管線（需另選圖片檔），取消則不轉換。</p>');
+        if (ok) return actions.imageToCadBlock();
+        status('PDF 轉 CAD：已取消（掃描頁）');
+        return;
+      }
+      const ok = await showModal('PDF 轉 DWG/DXF',
+        '<div class="row"><label>輸出格式</label><select id="cad-out">' +
+        '<option value="dxf" selected>DXF</option><option value="dwg">DWG（需 ODA File Converter）</option></select></div>' +
+        '<div class="row"><label>座標單位</label><select id="cad-unit">' +
+        ['mm', 'cm', 'm'].map(u => '<option value="' + u + '"' +
+          ((prefs.cadScaleUnit || 'mm') === u ? ' selected' : '') + '>' + u + '</option>').join('') +
+        '</select></div>' +
+        '<p class="hint">本頁向量形狀 ' + shapes.length + ' 個、文字 ' + texts.length +
+        ' 段，照 PDF 座標轉換（曲線以控制點折線近似，近圓形狀擬合真圓）。' +
+        '原 PDF 不會刪除或覆寫；同名輸出自動改新檔名。</p>');
+      if (!ok) return;
+      const unit = $('#cad-unit').value || 'mm';
+      const wantDwg = $('#cad-out').value === 'dwg';
+      const r = window.CadCore.pdfVectorToDxf(shapes, texts, { unit });
+      const baseName = (sources[0] ? sources[0].name.replace(/\.[^.]+$/, '') : 'drawing') +
+        '-p' + (current + 1);
+      const protect = [sources[0] && sources[0].path].filter(Boolean);
+      let saved = null, note = '已用內建向量轉換輸出 DXF。';
+      if (wantDwg) {
+        const pack = await window.api.cadDxfToDwg(baseName, r.dxf, prefs);
+        note = pack.note || note;
+        if (pack.ext === 'dwg' && pack.base64) {
+          const dwgBytes = Uint8Array.from(atob(pack.base64), c => c.charCodeAt(0));
+          saved = await window.api.saveFile(dwgBytes, baseName + '.dwg',
+            { noOverwrite: true, protectPaths: protect });
+        }
+      }
+      if (!saved)
+        saved = await window.api.saveFile(new TextEncoder().encode(r.dxf), baseName + '.dxf',
+          { noOverwrite: true, protectPaths: protect });
+      if (!saved) { status('PDF 轉 CAD：已取消存檔'); return; }
+      status('PDF 轉 CAD 完成：' + saved);
+      await showModal('PDF 轉 DWG/DXF 完成',
+        '<p>檔案已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
+        '<p class="hint">' + esc(note) + '</p>');
+    } catch (err) {
+      status('PDF 轉 CAD 失敗：' + err.message);
+      await showModal('PDF 轉 DWG/DXF 失敗', '<p>' + esc(err.message) + '</p>');
+    }
+  },
   imageToCadBlock: async (preset) => {
     let f;
     if (preset && preset.dataUrl) {
@@ -7443,12 +7648,21 @@ Object.assign(actions, {
       '<div class="row"><label>輸出格式</label><select id="icb-output">' +
       '<option value="dxf">DXF 圖塊</option>' +
       '<option value="both" selected>DXF 圖塊＋AutoCAD script</option>' +
-      '<option value="scr">AutoCAD script</option></select></div>' +
+      '<option value="scr">AutoCAD script</option>' +
+      '<option value="dwg">DWG（需 ODA File Converter）</option></select></div>' +
+      '<div class="row"><label>物體類型</label><select id="icb-kind">' +
+      '<option value="general" selected>通用物體</option>' +
+      '<option value="equipment">水處理設備</option>' +
+      '<option value="vehicle">車輛（腳踏車/汽車）</option>' +
+      '<option value="lineart">純線稿</option></select></div>' +
+      '<div class="row"><label>即時向量預覽</label>' +
+      '<canvas id="icb-preview" width="360" height="220" style="border:1px solid #999;background:#fff;max-width:100%"></canvas></div>' +
       '<div class="row"><label>圖塊寬度 mm</label><input id="icb-width" type="number" value="100" min="1" max="100000"></div>' +
       '<div class="row"><label>圖塊名稱</label><input id="icb-name" type="text" value="' + esc(baseName) + '"></div>' +
       '<p class="hint">不要簡化：本地 AI 逐一列出筒身/收集杯/管路/閥門/泵浦/底座/標籤與小配件，程式量測補齊，以矩形/直線/真圓/橢圓分圖層畫成 CAD 圖塊並產生 AutoCAD script，不描照片陰影。' +
       '背景單純、對比清楚的圖案效果最好；照片陰影會影響輪廓。轉換完成後會跳出存檔視窗。</p>' +
-      '<p class="hint">原圖只讀取，不會刪除或覆寫；存檔位置若已有同名檔案，會自動改用新檔名，不覆寫任何檔案。</p>');
+      '<p class="hint">原圖只讀取，不會刪除或覆寫；存檔位置若已有同名檔案，會自動改用新檔名，不覆寫任何檔案。</p>',
+      '確定', () => drawImageCadPreview(f));
     if (!ok) return;
     const detail = parseInt($('#icb-detail').value, 10) || 95;
     const icbMode = $('#icb-mode').value || 'basic';
@@ -7484,15 +7698,29 @@ Object.assign(actions, {
         aiSpec = ai.spec; aiNote = ai.note;
         status(aiNote);
       }
-      const r = window.ImageCadCore.imageToBlockDxf(
+      const r0 = window.ImageCadCore.imageToBlockDxf(
         { width: cw, height: ch, data: pixels.data },
         { detail, targetWidthMm: widthMm, name: blockName, mode: icbMode, aiSpec });
+      /* 標準圖層 OUTLINE/STRUCTURE/CIRCLES_MECH/PIPING_DETAIL/ANNOTATION */
+      const stdBlock = window.CadCore.remapToStandardLayers(r0.block);
+      const r = Object.assign({}, r0, { block: stdBlock,
+        dxf: window.ImageCadCore.blockToDxf(stdBlock),
+        script: window.ImageCadCore.blockToScript(stdBlock) });
       status('轉換完成，請在存檔視窗選擇存放位置與檔名…');
       /* wang 指示：不要刪除任何檔案。原圖只讀取；存檔永不覆寫
          原圖或任何既有檔案，同名自動改新檔名（noOverwrite）。 */
       let saved = null, savedScript = null;
       const protect = [f.path].filter(Boolean);
-      if (icbOutput !== 'scr')
+      if (icbOutput === 'dwg') {
+        const pack = await window.api.cadDxfToDwg(baseName, r.dxf, store.prefs || {});
+        if (pack.note) aiNote = (aiNote ? aiNote + '；' : '') + pack.note;
+        if (pack.ext === 'dwg' && pack.base64) {
+          const dwgBytes = Uint8Array.from(atob(pack.base64), c => c.charCodeAt(0));
+          saved = await window.api.saveFile(dwgBytes, baseName + '-圖塊.dwg',
+            { noOverwrite: true, protectPaths: protect });
+        }
+      }
+      if (!saved && icbOutput !== 'scr')
         saved = await window.api.saveFile(new TextEncoder().encode(r.dxf), baseName + '-圖塊.dxf',
           { noOverwrite: true, protectPaths: protect });
       if (saved !== null || icbOutput === 'scr') {
@@ -7921,7 +8149,7 @@ Object.assign(actions, {
     status('偏好設定已儲存');
   },
   about: async () => {
-    await showModal('關於 PWD-Editor v12.10.30',
+    await showModal('關於 PWD-Editor v12.10.31',
       '<p>PWD-Editor（PingtungWanDan PDF Editor），原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +
       'OCR 使用開源 Tesseract（繁中+英文），準確率可能低於商業引擎。AI 助理依需求不做。</p>');
@@ -7932,7 +8160,13 @@ Object.assign(actions, {
 function showSide(name) {
   if (['ai', 'search', 'outline'].includes(name)) disarmDrawingTool();
   $$('#side-tabs button, #side-tabs2 button').forEach(b => b.classList.toggle('active', b.dataset.side === name));
-  $$('.side-pane').forEach(p => p.classList.toggle('active', p.id === 'side-' + name));
+  /* AI 結果面板在右側獨立停靠（預覽圖）：開啟時左側縮圖等窗格保持顯示 */
+  if (name === 'ai') {
+    const dock = $('#ai-dock'); if (dock) dock.hidden = false;
+    $$('.side-pane').forEach(p => { if (p.id === 'side-ai') p.classList.add('active'); });
+  } else {
+    $$('.side-pane').forEach(p => { if (p.id !== 'side-ai') p.classList.toggle('active', p.id === 'side-' + name); });
+  }
   if (name === 'annots') buildAnnotList();
   if (name === 'attach' || name === 'layers') buildAttachPanel();
 }

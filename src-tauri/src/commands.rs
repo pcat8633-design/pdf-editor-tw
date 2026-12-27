@@ -13,7 +13,7 @@ fn no_window_command(prog: &str) -> std::process::Command {
 }
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use pdf_editor_core_lib::{llm, models, ocr, office, ops, protect, scanner, util, web};
+use pdf_editor_core_lib::{cad, llm, models, ocr, office, ops, protect, scanner, util, web};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -321,6 +321,56 @@ pub async fn office_to_pdf(name: String, base64: String) -> Result<Value, String
     })
     .await
     .map_err(|e| format!("Office 轉換工作失敗：{}", e))?
+}
+
+/// CAD 引擎偵測：AutoCAD accoreconsole / ODA File Converter / 內建 DXF。
+/// 自訂路徑來自偏好設定「CAD 轉換」（空字串=自動掃描）。
+#[tauri::command]
+pub async fn cad_status(
+    autocad_path: Option<String>,
+    oda_path: Option<String>,
+) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        cad::cad_status(autocad_path.as_deref(), oda_path.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({"hasAutoCad": false, "hasOda": false, "engine": "builtin"}))
+}
+
+/// DWG/DXF 轉 PDF：AutoCAD 出圖優先，ODA 橋接 DXF，DXF 內建渲染
+/// （回 dxfText 由前端嵌入字型出 PDF）；無引擎的 DWG 誠實中文指引。
+#[tauri::command]
+pub async fn dwg_to_pdf(
+    name: String,
+    base64: String,
+    autocad_path: Option<String>,
+    oda_path: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = util::base64_decode(&base64)
+            .map_err(|e| format!("檔案內容解碼失敗：{}", e))?;
+        let engines = cad::detect_cad_engines(autocad_path.as_deref(), oda_path.as_deref());
+        cad::dwg_to_pdf(&name, &bytes, &engines)
+    })
+    .await
+    .map_err(|e| format!("CAD 轉換工作失敗：{}", e))?
+}
+
+/// DXF 封裝 DWG（PDF/圖片轉 CAD 共用）：有 ODA 才轉，無則誠實改存 DXF。
+#[tauri::command]
+pub async fn dxf_to_dwg(
+    name: String,
+    dxf_text: String,
+    version: Option<String>,
+    autocad_path: Option<String>,
+    oda_path: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engines = cad::detect_cad_engines(autocad_path.as_deref(), oda_path.as_deref());
+        cad::dxf_to_dwg(&name, &dxf_text, version.as_deref().unwrap_or("ACAD2018"), &engines)
+    })
+    .await
+    .map_err(|e| format!("CAD 封裝工作失敗：{}", e))?
 }
 
 /// 網頁 / HTML 轉 PDF：系統瀏覽器 headless 列印優先，無則內建解析 blocks。

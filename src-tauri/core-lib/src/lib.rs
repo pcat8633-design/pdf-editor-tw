@@ -9,9 +9,12 @@
 //!   優先，內建 zip+xml / HTML 解析備援）。
 //! - `protect`：簽章驗證與 RFC 3161 時間戳記。
 //! - `ocr` / `scanner`：系統 Tesseract CLI 與 Windows WIA 掃描器。
+//! - `cad`：DWG/DXF ↔ PDF 外部引擎分級（AutoCAD/ODA/內建 DXF），
+//!   嚴禁 GPLv3 LibreDWG。
 //! - `models`：本機模型管理器（HuggingFace 搜尋/下載續傳、
 //!   llama-server / Ollama 啟動），與 JS 版 src/model-manager.js 同規格。
 
+pub mod cad;
 pub mod der;
 pub mod llm;
 pub mod models;
