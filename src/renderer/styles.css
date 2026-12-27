@@ -1767,3 +1767,80 @@ body.dark #props{background:var(--panel)}
 #ie-main{position:relative}
 #ie-panel{position:absolute;top:0;right:0;bottom:0;z-index:5;
   box-shadow:-10px 0 28px rgba(10,40,80,.28)}
+
+/* wang 2026-12-27 v12.10.32 體檢：窄視窗分頁文字與右側尋找/搜尋重疊。
+   新 UI 區塊的 .tab-tools{background:transparent} 蓋掉實色背景，
+   且與 #ribbon-collapse 同貼 right:0，分頁捲動時文字透出疊字。 */
+.tab-tools {
+  position: sticky;
+  right: 28px; /* 讓出最右側 #ribbon-collapse 空間 */
+  z-index: 4;
+  background: var(--ribbon);
+  box-shadow: -8px 0 8px -4px var(--ribbon);
+  padding-left: 8px;
+}
+#ribbon-collapse {
+  position: sticky;
+  right: 0;
+  z-index: 5;
+  background: var(--ribbon);
+}
+/* wang 2026-12-27 v12.10.32 體檢：左側欄 60px 固定寬，
+   英/俄標籤（Bookmark/Thumbnail）繼承 nowrap 超出邊界被裁切。 */
+#side-tabs button,
+#doc-options button {
+  white-space: normal;
+  width: 100%;
+  padding: 6px 2px;
+}
+#side-tabs button span,
+#doc-options button span {
+  max-width: 100%;
+  font-size: 10px;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+/* 自訂功能區即時自訂模式（浮動視窗＋功能列直接拖拉） */
+.rb-user-hidden{display:none!important}
+.rb-custom-sep{display:inline-block;width:1px;align-self:stretch;margin:4px 4px;background:var(--border,#cfd8dc)}
+body.ribbon-customizing #ribbon .panel .group{outline:1px dashed rgba(37,99,235,.55);outline-offset:-1px}
+body.ribbon-customizing #ribbon .panel .rb-lg,
+body.ribbon-customizing #ribbon .panel .rb-sm{cursor:grab;outline:1px dashed rgba(37,99,235,.35);outline-offset:-1px}
+body.rb-dragging,body.rb-dragging *{cursor:grabbing!important}
+#rb-cust-dlg{position:fixed;right:16px;bottom:16px;z-index:9500;width:min(430px,94vw);height:min(580px,calc(100vh - 190px));min-height:320px;background:var(--panel,#fff);color:var(--fg,var(--text,#222));border:1px solid var(--border,#ccc);border-radius:10px;box-shadow:0 14px 40px rgba(0,0,0,.32);display:flex;flex-direction:column;overflow:hidden;font-size:13px}
+body.dark #rb-cust-dlg{background:var(--panel)}
+.rbc-head{padding:10px 14px;border-bottom:1px solid var(--border,#ddd);display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:15px;cursor:move;user-select:none;touch-action:none}
+.rbc-pal-tabs{display:flex;gap:2px;padding:6px 10px 0;border-bottom:1px solid var(--border,#ddd)}
+.rbc-pal-tab{padding:5px 14px;border:1px solid var(--border,#ccc);border-bottom:none;border-radius:6px 6px 0 0;background:transparent;color:inherit;cursor:pointer}
+.rbc-pal-tab.active{background:var(--accent,#2563eb);color:#fff;border-color:var(--accent,#2563eb)}
+.rbc-page{flex:1;display:flex;flex-direction:column;gap:8px;padding:10px;min-height:0}
+.rbc-page[hidden]{display:none}
+.rbc-page input[type="text"],.rbc-page select{padding:5px 8px;border:1px solid var(--border,#bbb);border-radius:4px;background:var(--panel,#fff);color:inherit}
+.rbc-cmd-list{flex:1;overflow:auto;border:1px solid var(--border,#ddd);border-radius:4px;padding:4px;min-height:0}
+.rbc-cmd{display:flex;align-items:center;gap:6px;padding:5px 7px;border-radius:4px;cursor:grab;user-select:none;touch-action:none}
+.rbc-cmd:hover{background:rgba(37,99,235,.1)}
+.rbc-cmd svg{width:16px;height:16px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.8}
+.rbc-cmd small{margin-left:auto;opacity:.6;font-size:11px}
+.rbc-hint{font-size:11px;opacity:.75;line-height:1.5}
+.rbc-manage-scroll{flex:1;overflow:auto;display:flex;flex-direction:column;gap:10px;min-height:0}
+.rbc-new-tab{display:flex;gap:6px}
+.rbc-new-tab input{flex:1;min-width:0}
+.rbc-tab-card{border:1px solid var(--border,#ccc);border-radius:6px;padding:8px;display:flex;flex-direction:column;gap:6px}
+.rbc-tab-row{display:flex;gap:6px;align-items:center}
+.rbc-name-input{flex:1;min-width:0;padding:4px 7px;border:1px solid var(--border,#bbb);border-radius:4px;background:var(--panel,#fff);color:inherit}
+.rbc-grp-rows{display:flex;flex-direction:column;gap:5px;padding-left:14px}
+.rbc-sec-title{font-weight:600;font-size:12px}
+.rbc-builtin-box{display:flex;flex-wrap:wrap;gap:8px;padding:6px 8px;border:1px solid var(--border,#ddd);border-radius:4px;font-size:12px}
+.rbc-foot{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.rbc-btn{padding:5px 10px;border:1px solid var(--border,#bbb);border-radius:4px;background:transparent;color:inherit;cursor:pointer}
+.rbc-btn.primary{background:var(--accent,#2563eb);color:#fff;border-color:var(--accent,#2563eb)}
+.rbc-mini{padding:2px 7px;font-size:11px;border:1px solid var(--border,#bbb);border-radius:3px;background:transparent;color:inherit;cursor:pointer;white-space:nowrap}
+.rb-drag-ghost{position:fixed;z-index:9600;pointer-events:none;padding:4px 10px;border-radius:4px;background:rgba(37,99,235,.88);color:#fff;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.3);white-space:nowrap}
+.rb-drag-ghost.rb-drag-remove{background:rgba(220,38,38,.92)}
+.rb-drop-indicator{position:fixed;z-index:9550;width:3px;background:#2563eb;pointer-events:none;border-radius:2px;box-shadow:0 0 6px rgba(37,99,235,.8)}
+.rb-drop-indicator[hidden]{display:none}
+#rb-cust-menu{position:fixed;z-index:9600;background:var(--panel,#fff);color:var(--fg,var(--text,#222));border:1px solid var(--border,#ccc);border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,.28);padding:4px;display:flex;flex-direction:column;min-width:170px}
+body.dark #rb-cust-menu{background:var(--panel)}
+#rb-cust-menu button{text-align:left;padding:6px 10px;border:none;background:transparent;color:inherit;cursor:pointer;border-radius:4px;font-size:13px}
+#rb-cust-menu button:hover{background:rgba(37,99,235,.12)}

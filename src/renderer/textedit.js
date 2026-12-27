@@ -9,9 +9,81 @@ const $ = (s) => document.querySelector(s);
 let blocks = [];
 let blocksPage = -1;
 let blocksPageObj = null;
+const gridByPage = new WeakMap(); // pg -> {vLines,hLines} 表格格線快取
 let hoverBox = null;
 let editor = null; // {el, toolbar, ann|null, block, pageIdx}
 
+/* 擷取頁面表格格線（wang 2026-12-27）：解析向量形狀 segments，
+   m/l 直線段與 re 矩形四邊，依方向分類垂直/水平線。解析失敗退回
+   空陣列，不得影響既有編輯流程。 */
+async function extractGridLines(pg) {
+  try {
+    if (!window.V8Layer || !window.V8Core) return { vLines: [], hLines: [] };
+    const content = await window.V8Layer.pageContentString(pg);
+    const limit = (((B.store && B.store.prefs) || {}).contentStreamLimitMB || 4) * 1024 * 1024;
+    const tree = window.V8Core.buildContentTree(content.slice(0, limit));
+    const vLines = [], hLines = [], seen = new Set();
+    const addSeg = (x0, y0, x1, y1) => {
+      if (![x0, y0, x1, y1].every(Number.isFinite)) return;
+      if (Math.abs(x1 - x0) <= 1.5 && Math.abs(y1 - y0) >= 6) {
+        const l = { x: (x0 + x1) / 2, y0: Math.min(y0, y1), y1: Math.max(y0, y1) };
+        const k = 'v' + [l.x, l.y0, l.y1].map(v => Math.round(v * 2)).join(',');
+        if (!seen.has(k)) { seen.add(k); vLines.push(l); }
+      } else if (Math.abs(y1 - y0) <= 1.5 && Math.abs(x1 - x0) >= 6) {
+        const l = { y: (y0 + y1) / 2, x0: Math.min(x0, x1), x1: Math.max(x0, x1) };
+        const k = 'h' + [l.y, l.x0, l.x1].map(v => Math.round(v * 2)).join(',');
+        if (!seen.has(k)) { seen.add(k); hLines.push(l); }
+      }
+    };
+    (tree.shapes || []).forEach(shape => {
+      if (shape.hasClip) return; // 裁切邊界不是看得見的格線
+      let cur = null, start = null;
+      (shape.segments || []).forEach(seg => {
+        if (seg.op === 'm' && seg.pts[0]) { cur = seg.pts[0]; start = cur; }
+        else if (seg.op === 'l' && seg.pts[0]) {
+          if (cur) addSeg(cur[0], cur[1], seg.pts[0][0], seg.pts[0][1]);
+          cur = seg.pts[0];
+        } else if (seg.op === 'h') {
+          if (cur && start) addSeg(cur[0], cur[1], start[0], start[1]);
+          cur = start;
+        } else if (seg.op === 're' && seg.pts.length === 4) {
+          for (let i = 0; i < 4; i++) {
+            const a = seg.pts[i], b = seg.pts[(i + 1) % 4];
+            addSeg(a[0], a[1], b[0], b[1]);
+          }
+          cur = null; start = null;
+        } else { cur = null; } // 曲線等不當格線，斷開連續段
+      });
+    });
+    // 圖面線段極多時保留最長者，避免分組比對爆量
+    const cap = (arr, len) => arr.length <= 2000 ? arr
+      : arr.sort((a, b) => len(b) - len(a)).slice(0, 2000);
+    return { vLines: cap(vLines, l => l.y1 - l.y0),
+      hLines: cap(hLines, l => l.x1 - l.x0) };
+  } catch (e) { return { vLines: [], hLines: [] }; }
+}
+/* 遮蓋/擦除範圍外擴不得壓到鄰近格線：以格線為界收斂外擴，
+   但不縮進文字區塊本身（舊字仍要遮得住）。 */
+function clampRectToGrid(rect, blockRect, grid) {
+  if (!grid || (!grid.vLines.length && !grid.hLines.length)) return rect;
+  let { x, y, w, h } = rect;
+  let x1 = x + w, y1 = y + h;
+  grid.vLines.forEach(vl => {
+    if (Math.min(vl.y1, blockRect.y + blockRect.h) <= Math.max(vl.y0, blockRect.y)) return;
+    if (vl.x >= x && vl.x <= blockRect.x)
+      x = Math.min(blockRect.x, Math.max(x, vl.x + 0.5));
+    if (vl.x >= blockRect.x + blockRect.w && vl.x <= x1)
+      x1 = Math.max(blockRect.x + blockRect.w, Math.min(x1, vl.x - 0.5));
+  });
+  grid.hLines.forEach(hl => {
+    if (Math.min(hl.x1, blockRect.x + blockRect.w) <= Math.max(hl.x0, blockRect.x)) return;
+    if (hl.y >= y && hl.y <= blockRect.y)
+      y = Math.min(blockRect.y, Math.max(y, hl.y + 0.5));
+    if (hl.y >= blockRect.y + blockRect.h && hl.y <= y1)
+      y1 = Math.max(blockRect.y + blockRect.h, Math.min(y1, hl.y - 0.5));
+  });
+  return { x, y, w: x1 - x, h: y1 - y };
+}
 async function ensureBlocks(pageIdx) {
   const idx = pageIdx == null ? B.current : pageIdx;
   const pg = B.pages[idx];
@@ -21,7 +93,9 @@ async function ensureBlocks(pageIdx) {
   // 以頁面物件本身判快取：換文件後頁碼相同也不能沿用舊文件的區塊
   if (blocksPageObj === pg && blocks.length) return blocks;
   const { items } = await B.pageText(pg);
-  blocks = Core3.groupTextBlocks(items);
+  const { vLines, hLines } = await extractGridLines(pg);
+  gridByPage.set(pg, { vLines, hLines });
+  blocks = Core3.groupTextBlocks(items, { vLines, hLines });
   blocksPage = idx;
   blocksPageObj = pg;
   return blocks;
@@ -212,14 +286,29 @@ function openEditor(block, opts) {
      存檔仍照 style.bg（透明就是透明）。遮蓋固定在原位置，
      編輯框被拖移後原處仍遮住（預覽舊字被擦掉）。 */
   const hideUnderlying = coverEdit || !!(block.ann && normText(block.text || ''));
+  const grid = (pg && gridByPage.get(pg)) || { vLines: [], hLines: [] };
+  const hasGrid = grid.vLines.length > 0 || grid.hLines.length > 0;
   let coverEl = null;
   if (hideUnderlying) {
     coverEl = document.createElement('div');
     coverEl.className = 'te-edit-cover';
-    coverEl.style.left = (r.left - 2) + 'px';
-    coverEl.style.top = (r.top - 2) + 'px';
-    coverEl.style.width = (Math.max(80, r.width) + 4) + 'px';
-    coverEl.style.height = (r.height + 4) + 'px';
+    if (hasGrid) {
+      // 表格儲存格：遮蓋緊貼該格並以格線為界，不蓋鄰格藍底與黑線
+      const bh = Math.max(block.h, style.size * 1.4);
+      const cr = clampRectToGrid(
+        { x: block.x - 2, y: block.y - 2, w: block.w + 4, h: bh + 4 },
+        { x: block.x, y: block.y, w: block.w, h: bh }, grid);
+      const cv = viewRect(cr.x, cr.y, cr.w, cr.h, opts.toView);
+      coverEl.style.left = cv.left + 'px';
+      coverEl.style.top = cv.top + 'px';
+      coverEl.style.width = cv.width + 'px';
+      coverEl.style.height = cv.height + 'px';
+    } else {
+      coverEl.style.left = (r.left - 2) + 'px';
+      coverEl.style.top = (r.top - 2) + 'px';
+      coverEl.style.width = (Math.max(80, r.width) + 4) + 'px';
+      coverEl.style.height = (r.height + 4) + 'px';
+    }
     coverEl.style.background = /^#[0-9a-f]{6}$/i.test(style.bg || '') ? style.bg : '#ffffff';
     holderEl.appendChild(coverEl);
   }
@@ -280,7 +369,9 @@ function openEditor(block, opts) {
     style, cover: coverOrig, currentRect: r,
     origEraseRect: !coverOrig ? null
       : (block.eraseRect || (block.ann && block.ann.eraseRect) ||
-         { x: block.x - 2, y: block.y - 2, w: block.w + 4, h: block.h + 4 }),
+         clampRectToGrid(
+           { x: block.x - 2, y: block.y - 2, w: block.w + 4, h: block.h + 4 },
+           { x: block.x, y: block.y, w: block.w, h: block.h }, grid)),
     preserveBackground: coverOrig && !(block.ann && block.ann.bg && !block.ann.preserveBackground),
     coverRects: (block.ann && block.ann.coverRects) ||
       ((block.lines && block.lines.length) ? block.lines.map(l => ({
@@ -548,7 +639,10 @@ async function openInlineCover(o) {
     lineHeight: (existAnn && (existAnn.lineSpacing || existAnn.lineHeight)) || 1.3,
     bold, italic,
     eraseRect: (existAnn && existAnn.eraseRect) ||
-      { x: rect.x - 2, y: rect.y - 2, w: rect.w + 4, h: rect.h + 4 } };
+      clampRectToGrid(
+        { x: rect.x - 2, y: rect.y - 2, w: rect.w + 4, h: rect.h + 4 },
+        { x: rect.x, y: rect.y, w: rect.w, h: rect.h },
+        (pg && gridByPage.get(pg)) || { vLines: [], hLines: [] }) };
   openEditor(block, { cover: true, pageIdx: o.pageIdx, holder: o.holder,
     scaleVal: o.scaleVal, toView: o.toView, toPdf: o.toPdf, onCommit: o.onCommit });
   B.status('覆蓋改字：直接在原地改字，Esc 或點外面完成，舊字會被蓋掉');

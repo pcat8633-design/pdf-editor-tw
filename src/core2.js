@@ -358,9 +358,12 @@ zip.file('xl/worksheets/sheet' + (si + 1) + '.xml', '<?xml version="1.0" encodin
 '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' +
 '<sheetViews><sheetView workbookViewId="0" showGridLines="0">' + freeze + '</sheetView></sheetViews>' +
 '<sheetFormatPr defaultRowHeight="18"/>' +
-'<cols>' + colWidths + '</cols><sheetData>' + rowsXml + '</sheetData>' + mergesXml +
-'<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>' +
+/* OOXML 順序（#306）：pageMargins 必須在 pageSetup 之前，順序
+   相反 Excel 會報檔案損壞；空表不輸出空 <cols></cols>。 */
+(colWidths ? '<cols>' + colWidths + '</cols>' : '') +
+'<sheetData>' + rowsXml + '</sheetData>' + mergesXml +
 '<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>' +
+'<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>' +
 '</worksheet>');
 });
 return zip.generateAsync({ type: 'uint8array'});

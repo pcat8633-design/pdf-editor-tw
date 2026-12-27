@@ -88,12 +88,24 @@
     if (rich.borderColor && bgW) {
       page.drawRectangle({ x: x - 3, y: yTop - lines.length * lh - 3, width: bgW + 6, height: lines.length * lh + 6, borderColor: hexToRgb(PDFLib, rich.borderColor), borderWidth: rich.borderWidth || 1, opacity: 0, borderOpacity: 1 });
     }
+    /* 斜向標籤譯文沿原文角度（與畫面一致）：以區塊中心為軸旋轉每行起點 */
+    var rotDeg = (rich.rotation && Math.abs(rich.rotation) > 3 && maxWidth)
+      ? rich.rotation : 0;
+    var rotPt = function (px, py) {
+      if (!rotDeg) return [px, py];
+      var cx = x + maxWidth / 2, cy = yTop - lines.length * lh / 2;
+      var r = rotDeg * Math.PI / 180, dx = px - cx, dy = py - cy;
+      return [cx + dx * Math.cos(r) - dy * Math.sin(r),
+        cy + dx * Math.sin(r) + dy * Math.cos(r)];
+    };
     lines.forEach(function (line, i) {
       if (!line) return;
       var lx = x;
       if (maxWidth && rich.align === 'center') lx = x + Math.max(0, (maxWidth - font.widthOfTextAtSize(line, size)) / 2);
       if (maxWidth && rich.align === 'right') lx = x + Math.max(0, maxWidth - font.widthOfTextAtSize(line, size));
-      var o = { x: lx, y: yTop - size - i * lh, size: size, font: font, color: hexToRgb(PDFLib, colorHex), opacity: rich.opacity == null ? 1 : rich.opacity };
+      var rp = rotPt(lx, yTop - size - i * lh);
+      var o = { x: rp[0], y: rp[1], size: size, font: font, color: hexToRgb(PDFLib, colorHex), opacity: rich.opacity == null ? 1 : rich.opacity };
+      if (rotDeg && PDFLib.degrees) o.rotate = PDFLib.degrees(rotDeg);
       /* #151：斜體以 12° 剪切矩陣模擬，套在中文上字形明顯歪斜
          （畫面 canvas 對中文不合成斜體、存檔重開才歪）。中文不剪切，
          保持字形正常；拉丁文字維持斜體剪切。 */
@@ -103,7 +115,9 @@
       page.drawText(line, o);
       if (rich.underline) {
         var uw = font.widthOfTextAtSize(line, size);
-        page.drawLine({ start: { x: lx, y: o.y - size * 0.12 }, end: { x: lx + uw, y: o.y - size * 0.12 },
+        var u1 = rotPt(lx, yTop - size - i * lh - size * 0.12);
+        var u2 = rotPt(lx + uw, yTop - size - i * lh - size * 0.12);
+        page.drawLine({ start: { x: u1[0], y: u1[1] }, end: { x: u2[0], y: u2[1] },
           thickness: Math.max(0.6, size * 0.06), color: hexToRgb(PDFLib, colorHex) });
       }
     });
@@ -283,7 +297,8 @@
         drawTextBlock(page, font, PDFLib, ann.text, ann.x, ann.y + ann.h - (ann.size || 14) * 0.25,
           ann.size || 14, ann.color || '#000000', ann.w,
           { bold: ann.bold, italic: ann.italic, underline: ann.underline,
-            align: ann.align, lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
+            align: ann.align, rotation: ann.origAngle || 0,
+            lineSpacing: ann.lineSpacing || ann.lineHeight, opacity: op });
         break;
       }
       case 'highlight':

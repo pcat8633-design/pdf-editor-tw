@@ -968,7 +968,27 @@
   /* ---------- 文字區塊分組（原地編輯） ----------
      items: pdfjs text items {str, transform:[a,b,c,d,x,y], width, height}
      先依 y 分行、行內依大間隔切段（表格欄位），再依行距/對齊/字級合併成段落區塊 */
-  function groupTextBlocks(items) {
+  function groupTextBlocks(items, opts) {
+    /* 表格逐格切分（wang 2026-12-27）：opts.vLines/hLines 為頁面格線
+       （PDF 座標）。同列跨垂直格線或欄距過大強制拆格；跨水平格線或
+       水平範圍不重疊不上下合併；同格多行（無格線隔開）仍合併。
+       opts 選填，舊呼叫完全向下相容。 */
+    opts = opts || {};
+    var vLines = (opts.vLines || []).filter(function (l) {
+      return l && isFinite(l.x) && isFinite(l.y0) && isFinite(l.y1);
+    }).map(function (l) {
+      return { x: l.x, y0: Math.min(l.y0, l.y1), y1: Math.max(l.y0, l.y1) };
+    });
+    var hLines = (opts.hLines || []).filter(function (l) {
+      return l && isFinite(l.y) && isFinite(l.x0) && isFinite(l.x1);
+    }).map(function (l) {
+      return { y: l.y, x0: Math.min(l.x0, l.x1), x1: Math.max(l.x0, l.x1) };
+    });
+    /* 有格線（橫或豎）才放寬鄰欄防護，且放寬只給起點對齊（<=6pt）、
+       不跨豎線的同格續行（#306：只有豎線、右欄有字時續行也要合併，
+       否則送翻譯漏翻尾行）；無格線維持 #76 防護，有鄰欄逐行獨立，
+       無橫線檢查表不整欄黏成一塊。 */
+    var hasGrid = vLines.length > 0 || hLines.length > 0;
     /* 目錄頁掉字根因（wang 實機）：子節編號與標題間隔大於切段門檻、章頁碼被
        定位空白隔開，先被切成不同段，再跨行合併成整頁巨型區塊；編輯時覆蓋框
        涵蓋不屬於該區塊的標題/點線/頁碼，一併擦掉且以單一字級重畫。
@@ -1032,6 +1052,22 @@
           join = gap <= Math.max(12, it.size * 1.35) || bridged ||
             // 點線引導（目錄）：編號與標題/頁碼是同一行，即使間隔較大
             (gap <= 72 && (leaderRe.test(segText) || leaderRe.test(it.str)));
+          /* 表格逐格：跨垂直格線一律拆（即使標籤與值靠得很近、或有
+             定位空白/點線連接）；欄距過大也拆，但目錄點線/定位空白
+             連接是同一行排版，不因欄距拆（否則目錄編號與頁碼分家）。 */
+          if (Math.abs(it.angle) <= 3) {
+            var prev = seg.parts[seg.parts.length - 1];
+            var fontSize = Math.max(it.size, prev.size);
+            var crossV = vLines.some(function (vl) {
+              return vl.x >= prev.x + prev.w - 2 && vl.x <= it.x + 2 &&
+                vl.y0 <= it.y + fontSize && vl.y1 >= it.y - fontSize * 0.3;
+            });
+            var wideGap = it.x - (prev.x + prev.w) >
+              Math.max(fontSize * 1.8, 18);
+            if (crossV) join = false;
+            else if (wideGap && !bridged &&
+                !leaderRe.test(segText) && !leaderRe.test(it.str)) join = false;
+          }
         }
         if (!join) {
           seg = { x: it.bx, y: it.by + it.size * 0.25, w: it.bw,
@@ -1093,15 +1129,40 @@
     var blocks = [];
     segments.forEach(function (seg) {
       var best = null;
-      if (!seg.leader && !seg.tabular && !seg.hasColumnNeighbor && Math.abs(seg.angle || 0) <= 3) blocks.forEach(function (b) {
+      /* 有格線時改以格線判定：同格多行即使有鄰欄也要合併（日期+時間），
+         跨水平/垂直格線才擋；有鄰欄時另要求起點對齊 <=6pt，避免把
+         鄰欄的錯位行黏進來（#306 過度合併）。無格線維持舊防護
+         （有鄰欄的表格逐行獨立）；無鄰欄的一般段落不要求對齊
+         （置中/縮排續行照常合併）。 */
+      if (!seg.leader && !seg.tabular &&
+          Math.abs(seg.angle || 0) <= 3) blocks.forEach(function (b) {
         var last = b.lines[b.lines.length - 1];
-        if (last.leader || last.tabular || last.hasColumnNeighbor) return; // 目錄/表格逐行獨立
+        if (last.leader || last.tabular) return; // 目錄/表格逐行獨立
+        var neighbor = seg.hasColumnNeighbor || last.hasColumnNeighbor;
+        if (neighbor && !hasGrid) return;
+        if (neighbor && Math.abs(seg.x - last.x) > 6) return;
         var gap = last.y - seg.y;
         var sizeRatio = Math.max(b.fontSize, seg.size) / Math.min(b.fontSize, seg.size);
         var overlap = Math.min(b.x + b.w, seg.x + seg.w) - Math.max(b.x, seg.x);
-        var leftClose = Math.abs(b.x - seg.x) < 36;
-        if (gap > seg.size * 0.4 && gap < Math.max(b.fontSize, seg.size) * 1.7 &&
-            sizeRatio < 1.15 && !!last.bold === !!seg.bold && (overlap > 0 || leftClose)) {
+        var lineOverlap = Math.min(last.x + last.w, seg.x + seg.w) -
+          Math.max(last.x, seg.x);
+        // 跨水平格線（格線在兩行之間且水平區間與兩行都重疊）不可合併
+        var crossH = hLines.some(function (hl) {
+          return hl.y < last.y && hl.y > seg.y &&
+            Math.min(hl.x1, last.x + last.w) > Math.max(hl.x0, last.x) &&
+            Math.min(hl.x1, seg.x + seg.w) > Math.max(hl.x0, seg.x);
+        });
+        /* 跨垂直格線不可合併（#306）：豎線跨兩行高度、且落在兩行
+           合併範圍內部（分開兩行起點或穿過任一行文字）表示兩行
+           分屬豎線兩側儲存格；貼在文字外側的格框邊不擋。 */
+        var crossV = vLines.some(function (vl) {
+          return vl.y0 <= seg.y + seg.size && vl.y1 >= last.y - last.size * 0.3 &&
+            vl.x > Math.min(last.x, seg.x) + 2 &&
+            vl.x < Math.max(last.x + last.w, seg.x + seg.w) - 2;
+        });
+        if (!crossH && !crossV && lineOverlap > 0 &&
+            gap > seg.size * 0.4 && gap < Math.max(b.fontSize, seg.size) * 1.7 &&
+            sizeRatio < 1.15 && !!last.bold === !!seg.bold && overlap > 0) {
           if (!best || gap < best._gap) { best = b; best._gap = gap; }
         }
       });

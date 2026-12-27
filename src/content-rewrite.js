@@ -138,7 +138,7 @@
      operands: Tj/'/" 的字串，或 TJ 陣列內的字串與調整數值。
      公式（PDF 規格）：tx = ((w0 - TJ/1000) * Tfs + Tc + Tw) * Tz/100，
      Tw 只加在空白字元上。 */
-  function textAdvance(operands, st) {
+  function textAdvance(operands, st, opName) {
     var pos = 0, inkStart = null, inkEnd = 0, hasInk = false;
     function addCodes(codes) {
       codes.forEach(function (code) {
@@ -155,7 +155,10 @@
     operands.forEach(function (o) {
       if (o.type === 'string') addCodes(codesOf(literalBytes(o)));
       else if (o.type === 'hex') addCodes(codesOf(hexBytes(o)));
-      else if (o.type === 'number') pos += (-o.value / 1000 * st.fontSize) * st.hScale / 100;
+      /* 只有 TJ 陣列內的數字是字距偏移（#306）；" 運算子的
+         aw/ac 數字參數不是位移，誤算會讓墨跡範圍/前進量全錯。 */
+      else if (o.type === 'number' && opName === 'TJ')
+        pos += (-o.value / 1000 * st.fontSize) * st.hScale / 100;
     });
     return { advance: pos, inkStart: inkStart === null ? 0 : inkStart,
       inkEnd: hasInk ? inkEnd : pos, hasInk: hasInk };
@@ -238,7 +241,8 @@
            y 軸向量 = c/d 經 CTM 線性部，前進量與字高以 text space
            單位乘上對應軸向量（Tm 縮放與 Tf 字級兩種寫法都成立）。 */
         var adv = textAdvance(operands, { fontSize: fontSize,
-          charSpace: charSpace, wordSpace: wordSpace, hScale: hScale });
+          charSpace: charSpace, wordSpace: wordSpace, hScale: hScale },
+          t.value);
         var origin = apply(ctm, textMat[4], textMat[5]);
         var xVec = [ctm[0] * textMat[0] + ctm[2] * textMat[1],
                     ctm[1] * textMat[0] + ctm[3] * textMat[1]];
