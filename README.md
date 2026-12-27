@@ -24,6 +24,7 @@
 
 | 版本 | 說明 |
 | --- | --- |
+| **[v12.10.29（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.29)** | 整合停住批次：GPU 選擇記錄、表格逐格編輯、翻譯取代表格逐格、表格還原固定規格＋比對修正、取消舊 PDF/CAD 雙向轉換、移除 AI 簡報、新增圖片轉 CAD 圖塊（本地 AI＋AutoCAD script、不要簡化、script 圖樣式基本形狀，輸出 DXF＋script）。詳見 [RELEASE-v12.10.29.md](RELEASE-v12.10.29.md) |
 | **[v12.10.28（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.28)** | 整合修正：PDF 轉 CAD 失敗修復、存檔路徑明示、施工圖方向轉正與分層比例 1:1 加強；Word/Excel 照版面表格樣式、視覺模型表格重建、Office 轉換群組大按鈕；AI 簡報大綱捲動、語言選擇、來源頁圖片；壓平不強制存檔可復原。詳見 [RELEASE-v12.10.28.md](RELEASE-v12.10.28.md) |
 | **[v12.10.27](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.27)** | AI 轉 Word/Excel、建築圖與流程圖轉 CAD、設備圖示成圖塊；AI 製作簡報（提示詞＋36 種分類範本）；AI Agent 模糊關鍵字；壓平定版另存；翻譯排版防遮擋；啟動/停止按鈕依狀態灰掉。詳見 [RELEASE-v12.10.27.md](RELEASE-v12.10.27.md) |
 | **[v12.10.26](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.26)** | 補下載輔助檔分組卡片新排版、左側選單設定拖曳修復＋往上／往下按鈕。詳見 [RELEASE-v12.10.26.md](RELEASE-v12.10.26.md) |
@@ -80,7 +81,7 @@
 | **註解** | 螢光／底線／刪除線、便箋、打字機、形狀、手繪、校對工具、圖章（29 種分類預覽）、標註（文字框＋引線，42 種樣式含漫畫對話框，直線／折線可選） |
 | **表單** | 文字／勾選／下拉／清單／單選／按鈕／簽名／條碼／圖片欄位；格式、驗證、計算動作；自動辨識；CSV 批次填入；FDF／XFDF／CSV 資料交換 |
 | **頁面組織** | 合併、分割、擷取、旋轉、裁切、浮水印、頁首頁尾／頁碼、書籤批次工具 |
-| **轉換** | OCR（繁中＋英文，開源 Tesseract）、匯出 DOCX／XLSX／PPTX／HTML／文字／圖片、文件比對、條碼／QR、CAD 雙向轉換（DXF／DWG ↔ PDF） |
+| **轉換** | OCR（繁中＋英文，開源 Tesseract）、匯出 DOCX／XLSX／PPTX／HTML／文字／圖片、文件比對、條碼／QR |
 | **保護** | AES-256／AES-128 加密與權限、遮蔽（真移除，未套用存檔會警告攔截）、數位簽章、時間戳記、文件清理 |
 | **AI** | 總結／翻譯／對話（OpenAI 相容 API、Ollama、內建 llama.cpp CPU＋GPU）；HuggingFace GGUF 模型搜尋／下載／續傳，依電腦規格推薦；視覺／加速輔助檔由使用者自行挑選、系統標註建議下載，電腦資訊只偵測一次；AI 智能書籤（大綱／+1／+2／+3 子層深度，先預覽再套用）；AI 上網搜尋附來源；AI Agent 操作 PDF 與翻譯取代原文 |
 | **列印與其他** | 程式內列印（選印表機／雙面／頁面範圍／縮放／小冊子／即時預覽）、偏好設定中心（介面語言繁中／英文／俄文、圖示與文字大小滑桿、預設檢視模式即時套用）、動作編輯器與批次套用、工作階段復原、多文件搜尋、自訂快捷鍵 |

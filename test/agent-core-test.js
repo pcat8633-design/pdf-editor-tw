@@ -93,6 +93,39 @@ const paraBlk={x:60,y:641,w:400,h:71,fontSize:12,lineHeight:1.5,lines:[
  {x:60,y:682,w:395,size:12,text:'continues on the next line with more explanation and'},
  {x:60,y:664,w:180,size:12,text:'ends here.'}]};
 check('一般段落不拆', A.splitTranslateBlock(paraBlk)===null);
+/* 表格逐格拆段（wang 截圖 #193：檢查表整表併成一段） */
+const tblLines=[];
+[['Arms',90],['Findings',470],['Notes',540]].forEach(([t,x])=>
+  tblLines.push({x,y:700,w:50,size:9,text:t,bold:true}));
+let tblY=700;
+for(let i=1;i<=5;i++){ tblY-=16; const y=tblY;
+  tblLines.push({x:65,y,w:12,size:9,text:String(i)});
+  tblLines.push({x:90,y,w:360,size:9,text:'Inspection item description number '+i});
+  tblLines.push({x:470,y,w:20,size:9,text:'OK'});
+  if(i===2){ tblY-=13; tblLines.push({x:90,y:tblY,w:60,size:9,text:'wrapped tail'}); }
+}
+const tblBlk={x:60,y:600,w:540,h:110,fontSize:9,lineHeight:1.25,lines:tblLines};
+const tblParts=A.splitTranslateBlock(tblBlk);
+check('表格逐格拆（表頭+編號/說明/結果）', tblParts && tblParts.length===3+5*3);
+check('表格格欄位保留（說明欄寬不跨結果欄）', tblParts &&
+  tblParts.filter(u=>u.x===90).every(u=>u.x+u.w<=470) &&
+  tblParts.some(u=>u.text==='OK'&&u.x===470));
+check('表格續行併回說明格', tblParts &&
+  tblParts.some(u=>u.text.includes('number 2 wrapped tail')));
+check('表格格不重疊整表', tblParts && tblParts.every(u=>u.h<60));
+/* 同列被併成一段（parts 含大間隔）也要逐格拆 */
+const mergedBlk={x:60,y:640,w:540,h:60,fontSize:9,lineHeight:1.25,lines:[1,2,3].map(i=>({
+  x:65,y:700-i*16,w:475,size:9,text:i+' Item text here OK',
+  parts:[{str:String(i),x:65,w:8},{str:'Item text here',x:90,w:90},
+    {str:'OK',x:470,w:20}]}))};
+const mergedParts=A.splitTranslateBlock(mergedBlk);
+check('同列併段仍逐格拆', mergedParts && mergedParts.length===9 &&
+  mergedParts.some(u=>u.text==='OK'&&u.x===470));
+/* 單列表頭多欄逐格 */
+const headParts=A.splitTranslateBlock({x:60,y:690,w:540,h:14,fontSize:9,lines:[
+  {x:90,y:700,w:40,size:9,text:'Arms'},{x:470,y:700,w:50,size:9,text:'Findings'},
+  {x:540,y:700,w:40,size:9,text:'Notes'}]});
+check('單列表頭逐格拆', headParts && headParts.length===3);
 check('顯式換行計入字級配框', A.fitFontSize(12,'第一行文字\n第二行文字\n第三行文字',400,18,1.5)<12);
 check('翻譯 prompt 保留清單編號', A.buildTranslateMessages([{id:'p1b0s0',text:'1. Check'}])[0]
   .content.includes('清單'));

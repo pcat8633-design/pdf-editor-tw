@@ -1,5 +1,5 @@
 /* PWD-Editor - AI 轉換核心（#238 第一期，瀏覽器與 Node 共用）
-   目標：PDF 轉 Word/Excel 的版面表格辨識、建築 PDF 圖轉 CAD 的語意分層。
+   目標：PDF 轉 Word/Excel 的版面表格辨識（CAD 轉換已依 wang 指示取消）。
    設計：幾何/版面啟發式為底（無模型也能用，不是空包彈），
    AI 視覺模型以 JSON 結構回覆增強，parseAiStructure 驗證後才採用，
    驗證失敗一律退回啟發式結果，絕不把模型幻覺直接寫進檔案。 */
@@ -363,662 +363,6 @@
     });
   }
 
-  /* ---------- 建築圖語意分層 ----------
-     施工圖實測（224 頁社會住宅，平面圖 1:200）要點：
-     - 圖元多為 polyline/碎線，牆厚在圖面僅 1.4~4.3pt，門弧是
-       折線化弧（無 arc 圖元），hatch 碎片佔圖元數九成。
-     - 因此先以尺寸鏈投票估比例，門檻全部換算 mm 再判讀；
-       共線碎段合併成 run 後找平行雙線（牆）/三線（窗）；
-       門弧以圓擬合辨識；尺寸線以「數字文字置中於線上且
-       長度與標註值吻合比例」辨識，箭頭/斜劃一併歸 DIM；
-       微小圖案碎片歸 HATCH，不再灌爆 OTHER。
-     圖層：WALL/DOOR/WINDOW/DIM/TEXT/HATCH/OTHER。 */
-  function lineGeom(e) {
-    var dx = e.x2 - e.x1, dy = e.y2 - e.y1;
-    return { len: Math.hypot(dx, dy), ang: Math.atan2(dy, dx),
-      mx: (e.x1 + e.x2) / 2, my: (e.y1 + e.y2) / 2 };
-  }
-  function angDiff(a, b) {
-    var d = Math.abs(a - b) % Math.PI;
-    return Math.min(d, Math.PI - d);
-  }
-  // 折線圓擬合（Kasa）：回傳 {cx,cy,r,dev,sweepDeg} 或 null
-  function fitCircle(pts) {
-    var n = pts.length, sx = 0, sy = 0, i, u, v;
-    for (i = 0; i < n; i++) { sx += pts[i][0]; sy += pts[i][1]; }
-    var mx = sx / n, my = sy / n;
-    var Suu = 0, Svv = 0, Suv = 0, Suuu = 0, Svvv = 0, Suvv = 0, Svuu = 0;
-    for (i = 0; i < n; i++) {
-      u = pts[i][0] - mx; v = pts[i][1] - my;
-      Suu += u * u; Svv += v * v; Suv += u * v;
-      Suuu += u * u * u; Svvv += v * v * v; Suvv += u * v * v; Svuu += v * u * u;
-    }
-    var det = 2 * (Suu * Svv - Suv * Suv);
-    if (Math.abs(det) < 1e-9) return null;
-    var cx = mx + (Svv * (Suuu + Suvv) - Suv * (Svvv + Svuu)) / det;
-    var cy = my + (Suu * (Svvv + Svuu) - Suv * (Suuu + Suvv)) / det;
-    var r = 0, dev = 0, sweep = 0, prev = null;
-    for (i = 0; i < n; i++) r += Math.hypot(pts[i][0] - cx, pts[i][1] - cy);
-    r /= n;
-    for (i = 0; i < n; i++) {
-      dev = Math.max(dev, Math.abs(Math.hypot(pts[i][0] - cx, pts[i][1] - cy) - r));
-      var a = Math.atan2(pts[i][1] - cy, pts[i][0] - cx);
-      if (prev !== null) {
-        var d = a - prev;
-        while (d > Math.PI) d -= 2 * Math.PI;
-        while (d < -Math.PI) d += 2 * Math.PI;
-        sweep += d;
-      }
-      prev = a;
-    }
-    return { cx: cx, cy: cy, r: r, dev: dev, sweepDeg: Math.abs(sweep) * 180 / Math.PI };
-  }
-  function entitySegments(e) {
-    var pts = null;
-    if (e.type === 'line') pts = [[e.x1, e.y1], [e.x2, e.y2]];
-    else if (e.type === 'polyline' && e.points) pts = e.points;
-    if (!pts) return [];
-    var segs = [], n = e.closed && pts.length > 2 ? pts.length : pts.length - 1;
-    for (var k = 0; k < n; k++) {
-      var a = pts[k], b = pts[(k + 1) % pts.length];
-      segs.push({ x1: a[0], y1: a[1], x2: b[0], y2: b[1] });
-    }
-    return segs;
-  }
-  function entityBBox(e) {
-    var xs = [], ys = [];
-    if (e.type === 'line') { xs = [e.x1, e.x2]; ys = [e.y1, e.y2]; }
-    else if (e.type === 'polyline' && e.points) e.points.forEach(function (p) { xs.push(p[0]); ys.push(p[1]); });
-    else if (e.type === 'circle' || e.type === 'arc') { xs = [e.cx - e.r, e.cx + e.r]; ys = [e.cy - e.r, e.cy + e.r]; }
-    else if (e.x != null) { xs = [e.x]; ys = [e.y]; }
-    if (!xs.length) return null;
-    return { x1: Math.min.apply(null, xs), y1: Math.min.apply(null, ys),
-             x2: Math.max.apply(null, xs), y2: Math.max.apply(null, ys) };
-  }
-  var DIM_TEXT_RE = /^[±+\-]?\d{1,5}(\.\d+)?\s*(mm|cm)?$/i;
-  function isDimText(t) {
-    t = String(t || '').trim();
-    return DIM_TEXT_RE.test(t) || /^\d+\s*[xX×]\s*\d+$/.test(t) ||
-      /^[RØø]\s*\d+(\.\d+)?$/.test(t);
-  }
-
-  /* ---------- 比例校正：尺寸鏈投票吸附標準比例 ----------
-     尺寸文字置中於尺寸線、線長與標註值（mm 或 cm，柱距常標
-     900=9m）換算出 mm/pt；對標準比例 1:50~1:500 投票。
-     圖面標註（1:100）在一頁多圖時常屬詳圖，只作無尺寸鏈時
-     的退路，不再壓過尺寸鏈實測。 */
-  var STD_SCALES = [20, 25, 30, 40, 50, 60, 75, 80, 100, 125, 150, 200, 250, 300, 400, 500];
-  function estimateScale(entities) {
-    var label = null, labels = {};
-    (entities || []).forEach(function (e) {
-      if (e.type !== 'text') return;
-      var m = String(e.text || '').match(/(?:^|[^0-9])1\s*[:\/]\s*(20|25|30|40|50|60|75|80|100|125|150|200|250|300|400|500)(?![0-9])/);
-      if (m) { labels[m[1]] = (labels[m[1]] || 0) + 1; label = parseFloat(m[1]); }
-    });
-    // 候選尺寸線段（長 >=8），空間格索引避免全配對
-    var segs = [];
-    (entities || []).forEach(function (e) {
-      entitySegments(e).forEach(function (s) {
-        var g = lineGeom(s);
-        if (g.len >= 8) segs.push({ s: s, len: g.len, mx: g.mx, my: g.my });
-      });
-    });
-    var cell = 60, grid = {};
-    segs.forEach(function (sg, i) {
-      var key = Math.floor(sg.mx / cell) + ',' + Math.floor(sg.my / cell);
-      (grid[key] = grid[key] || []).push(i);
-    });
-    var votes = {}, ratios = [], dimTexts = 0;
-    (entities || []).forEach(function (e) {
-      if (e.type !== 'text') return;
-      var t = String(e.text || '').trim();
-      if (!/^\d{2,5}(\.\d+)?$/.test(t)) return;
-      var v = parseFloat(t);
-      if (v < 100) return;
-      dimTexts++;
-      var rot = e.rotation || 0, h = e.height || 6;
-      var cx = e.x + t.length * h * 0.3 * Math.cos(rot);
-      var cy = e.y + t.length * h * 0.3 * Math.sin(rot);
-      var perDenom = {}, bestRatio = null, bestDist = 1e18;
-      for (var gx = -2; gx <= 2; gx++) for (var gy = -2; gy <= 2; gy++) {
-        var list = grid[(Math.floor(cx / cell) + gx) + ',' + (Math.floor(cy / cell) + gy)] || [];
-        list.forEach(function (i) {
-          var sg = segs[i], s = sg.s;
-          var dx = s.x2 - s.x1, dy = s.y2 - s.y1;
-          var tt = ((cx - s.x1) * dx + (cy - s.y1) * dy) / (sg.len * sg.len);
-          if (tt < 0.22 || tt > 0.78) return;
-          var dist = Math.hypot(cx - (s.x1 + tt * dx), cy - (s.y1 + tt * dy));
-          if (dist > 14) return;
-          if (dist < bestDist) { bestDist = dist; bestRatio = v / sg.len; }
-          [1, 10].forEach(function (mult) {
-            var denom = v * mult / sg.len * 72 / 25.4;
-            STD_SCALES.forEach(function (sd) {
-              if (Math.abs(denom - sd) / sd < 0.055 && (perDenom[sd] || 0) < 3) {
-                perDenom[sd] = (perDenom[sd] || 0) + 1;
-                votes[sd] = (votes[sd] || 0) + 1;
-              }
-            });
-          });
-        });
-      }
-      if (bestRatio && bestRatio >= 5 && bestRatio <= 250) ratios.push(bestRatio);
-    });
-    var ranked = Object.keys(votes).map(function (k) { return [+k, votes[k]]; })
-      .sort(function (a, b) { return b[1] - a[1]; });
-    if (ranked.length && ranked[0][1] >= 6) {
-      var denom = ranked[0][0], support = ranked[0][1];
-      // mm/cm 十倍歧義：平面圖不可能是 1:20（整棟僅數公尺），
-      // 票數接近時取十倍分母（1:200）
-      if (denom < 50 && votes[denom * 10] >= support * 0.7) {
-        denom = denom * 10; support = votes[denom];
-      }
-      var rival = 0;
-      ranked.forEach(function (r) {
-        if (r[0] !== denom && r[0] * 10 !== denom && r[0] !== denom * 10)
-          rival = Math.max(rival, r[1]);
-      });
-      return { mmPerUnit: denom * 25.4 / 72, samples: dimTexts, support: support,
-        source: 'dim', label: '1:' + denom,
-        reliable: support >= 6 && support >= rival * 1.35 };
-    }
-    if (label && !ranked.length)
-      return { mmPerUnit: label * 25.4 / 72, samples: 0, support: 0,
-        source: 'label', label: '1:' + label, reliable: true };
-    if (!ratios.length && !label) return null;
-    if (label && ratios.length < 3)
-      return { mmPerUnit: label * 25.4 / 72, samples: ratios.length, support: 0,
-        source: 'label', label: '1:' + label, reliable: false };
-    ratios.sort(function (a, b) { return a - b; });
-    var med = ratios[Math.floor(ratios.length / 2)];
-    var spread = ratios.length > 1 ? (ratios[ratios.length - 1] - ratios[0]) / med : 1;
-    return { mmPerUnit: med, samples: ratios.length, support: 0, source: 'dim',
-      reliable: ratios.length >= 3 && spread < 0.5 };
-  }
-
-  // entities: dxf-core 圖元格式。回傳新陣列（不改原物件），layer 改為
-  // WALL/DOOR/WINDOW/DIM/TEXT/HATCH/OTHER，並附 counts 與 scale。
-  function classifyArchEntities(entities, opts) {
-    opts = opts || {};
-    var out = (entities || []).map(function (e) {
-      var c = {}; for (var k in e) c[k] = e[k]; c.layer = 'OTHER'; return c;
-    });
-    var scale = opts.scale || estimateScale(out);
-    var mm = (scale && scale.mmPerUnit > 0 && (scale.reliable || scale.support >= 6))
-      ? scale.mmPerUnit : null;
-    // mm 門檻 -> 圖面單位；無可靠比例時退回舊 pt 門檻（合成圖/詳圖）
-    function T(mmVal, legacyPt) { return mm ? mmVal / mm : legacyPt; }
-    var wallGapMin = opts.wallGapMin || T(55, 2.5);
-    var wallGapMax = opts.wallGapMax || T(520, 45);
-    var winGapMax = T(190, 16);          // 窗三線相鄰間距上限
-    var minRunSeg = Math.min(15, Math.max(3.5, T(300, 15)));
-    var doorRMin = T(420, 8), doorRMax = T(1850, 400);
-    var doorTypMin = T(560, 8), doorTypMax = T(1250, 400);
-    var hatchMax = T(240, 3);
-    var votes = out.map(function () { return {}; });
-    function vote(i, layer, w) {
-      if (!(w > 0)) return;
-      votes[i][layer] = (votes[i][layer] || 0) + w;
-    }
-    // 全部線段（附圖元索引/線寬/顏色）
-    var segs = [];
-    out.forEach(function (e, i) {
-      entitySegments(e).forEach(function (s) {
-        var g = lineGeom(s);
-        if (g.len < 0.01) return;
-        segs.push({ ei: i, x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2,
-          len: g.len, ang: g.ang, mx: g.mx, my: g.my,
-          width: e.width || 0, color: e.color, filled: !!e.filled });
-      });
-    });
-    var widths = segs.map(function (s) { return s.width; }).filter(function (w) { return w > 0; })
-      .sort(function (a, b) { return a - b; });
-    var medWidth = widths.length ? widths[Math.floor(widths.length / 2)] : 0;
-
-    /* --- 尺寸文字先標記，尺寸線/箭頭靠它定位 --- */
-    var dimTexts = [];
-    out.forEach(function (e, i) {
-      if (e.type !== 'text') return;
-      if (isDimText(e.text)) {
-        e.layer = 'DIM';
-        var t = String(e.text).trim(), rot = e.rotation || 0, h = e.height || 6;
-        dimTexts.push({ i: i, v: parseFloat(t),
-          cx: e.x + t.length * h * 0.3 * Math.cos(rot),
-          cy: e.y + t.length * h * 0.3 * Math.sin(rot) });
-      } else e.layer = 'TEXT';
-    });
-
-    /* --- 門：arc 圖元 + 折線圓擬合（門弧）+ 門扇線 --- */
-    function findLeaf(cx, cy, r) {
-      var found = [];
-      segs.forEach(function (s) {
-        if (s.len < r * 0.55 || s.len > r * 1.45) return;
-        var d1 = Math.hypot(s.x1 - cx, s.y1 - cy);
-        var d2 = Math.hypot(s.x2 - cx, s.y2 - cy);
-        if (Math.min(d1, d2) < Math.max(2.5, r * 0.16)) found.push(s);
-      });
-      return found;
-    }
-    out.forEach(function (e, i) {
-      var arc = null;
-      if (e.type === 'arc' && e.r >= doorRMin && e.r <= doorRMax)
-        arc = { cx: e.cx, cy: e.cy, r: e.r, sweepDeg: 90 };
-      else if (e.type === 'polyline' && !e.closed && e.points && e.points.length >= 5) {
-        var b = entityBBox(e);
-        // 門弧常被切成兩半（各掃約 45 度），bbox 一邊會很窄
-        if (b && Math.max(b.x2 - b.x1, b.y2 - b.y1) >= doorRMin * 0.55 &&
-            (b.x2 - b.x1) <= doorRMax * 1.6 && (b.y2 - b.y1) <= doorRMax * 1.6) {
-          var f = fitCircle(e.points);
-          if (f && f.r >= doorRMin && f.r <= doorRMax &&
-              f.dev < Math.max(0.7, f.r * 0.07) &&
-              f.sweepDeg >= 32 && f.sweepDeg <= 135) arc = f;
-        }
-      }
-      if (!arc) return;
-      var leaves = findLeaf(arc.cx, arc.cy, arc.r);
-      var typical = arc.r >= doorTypMin && arc.r <= doorTypMax &&
-        arc.sweepDeg >= 65 && arc.sweepDeg <= 115;
-      if (!leaves.length && !typical) return;
-      vote(i, 'DOOR', 1000 + arc.r * 10);
-      leaves.forEach(function (s) { vote(s.ei, 'DOOR', 500 + s.len * 10); });
-    });
-
-    /* --- 共線合併 run：碎段接成長線再找平行關係 --- */
-    var runSegs = segs.filter(function (s) { return s.len >= minRunSeg; });
-    var buckets = {};
-    runSegs.forEach(function (s) {
-      var ang = s.ang % Math.PI; if (ang < 0) ang += Math.PI;
-      var nx = -Math.sin(ang), ny = Math.cos(ang);
-      var off = s.mx * nx + s.my * ny;
-      var key = Math.round(ang / 0.02) + ':' + Math.round(off / 0.7);
-      (buckets[key] = buckets[key] || []).push({ s: s, ang: ang, off: off });
-    });
-    var runs = [];
-    Object.keys(buckets).forEach(function (key) {
-      var items = buckets[key];
-      var ang = items[0].ang, tx = Math.cos(ang), ty = Math.sin(ang);
-      items.forEach(function (it) {
-        var p1 = it.s.x1 * tx + it.s.y1 * ty, p2 = it.s.x2 * tx + it.s.y2 * ty;
-        it.t0 = Math.min(p1, p2); it.t1 = Math.max(p1, p2);
-      });
-      items.sort(function (a, b) { return a.t0 - b.t0; });
-      var cur = null;
-      items.forEach(function (it) {
-        if (cur && it.t0 <= cur.t1 + Math.max(2, T(180, 2))) {
-          cur.t1 = Math.max(cur.t1, it.t1);
-          cur.members.push(it.s);
-          cur.width = Math.max(cur.width, it.s.width);
-        } else {
-          cur = { ang: ang, off: it.off, t0: it.t0, t1: it.t1,
-            members: [it.s], width: it.s.width };
-          runs.push(cur);
-        }
-      });
-    });
-    runs.forEach(function (r) { r.span = r.t1 - r.t0; });
-    runs = runs.filter(function (r) { return r.span >= minRunSeg; });
-
-    /* --- 平行雙線=牆、三線=窗（同角度桶內比 offset） --- */
-    var byAng = {};
-    runs.forEach(function (r, i) {
-      var k = Math.round(r.ang / 0.02);
-      (byAng[k] = byAng[k] || []).push(i);
-    });
-    var partners = runs.map(function () { return []; });
-    Object.keys(byAng).forEach(function (k) {
-      var idx = [];
-      [-1, 0, 1].forEach(function (d) { idx = idx.concat(byAng[+k + d] || []); });
-      // 只處理本桶為起點，避免重複；鄰桶作夥伴候選
-      (byAng[k] || []).forEach(function (ai) {
-        var A = runs[ai];
-        idx.forEach(function (bi) {
-          if (bi <= ai) return;
-          var B = runs[bi];
-          if (angDiff(A.ang, B.ang) > 0.045) return;
-          var gap = Math.abs(A.off - B.off);
-          if (gap < wallGapMin || gap > wallGapMax) return;
-          var overlap = Math.min(A.t1, B.t1) - Math.max(A.t0, B.t0);
-          if (overlap < Math.max(T(420, 10), Math.min(A.span, B.span) * 0.32)) return;
-          partners[ai].push({ i: bi, gap: gap, overlap: overlap });
-          partners[bi].push({ i: ai, gap: gap, overlap: overlap });
-        });
-      });
-    });
-    // 窗群：以小間距相連且總寬不超過牆厚上限的 >=3 條平行線
-    var inWindow = {};
-    runs.forEach(function (r, i) {
-      var close = partners[i].filter(function (p) { return p.gap <= winGapMax; });
-      if (close.length < 2) return;
-      var offs = [r.off].concat(close.map(function (p) { return runs[p.i].off; }));
-      if (Math.max.apply(null, offs) - Math.min.apply(null, offs) <= T(430, 22)) {
-        inWindow[i] = true;
-        close.forEach(function (p) { inWindow[p.i] = true; });
-      }
-    });
-    runs.forEach(function (r, i) {
-      var layer = null, strength = 0;
-      if (inWindow[i]) { layer = 'WINDOW'; strength = 3; }
-      else if (partners[i].length) { layer = 'WALL'; strength = 2; }
-      // 粗線（線寬明顯大於中位數）多為牆/結構線
-      if (medWidth > 0 && r.width >= medWidth * 1.8 && r.width >= 0.35) {
-        if (!layer) { layer = 'WALL'; strength = 2.5; }
-        else strength += 1;
-      }
-      if (!layer) return;
-      r.members.forEach(function (s) { vote(s.ei, layer, s.len * strength); });
-    });
-    // 填實牆/柱：封閉填實、長寬比高或近方形小塊（柱），寬度合牆厚
-    out.forEach(function (e, i) {
-      if (e.type !== 'polyline' || !e.closed || !e.filled) return;
-      var b = entityBBox(e); if (!b) return;
-      var w = b.x2 - b.x1, h = b.y2 - b.y1;
-      var mn = Math.min(w, h), mx = Math.max(w, h);
-      var white = e.color && e.color[0] > 240 && e.color[1] > 240 && e.color[2] > 240;
-      if (white) return; // 白色填實多為遮罩
-      if (mn >= wallGapMin * 0.8 && mn <= wallGapMax * 1.6 && mx >= T(500, 12))
-        vote(i, 'WALL', 200 + mx * 4);
-    });
-
-    /* --- 尺寸線：數字文字置中、線長吻合標註值/比例 --- */
-    var dimRuns = [], dimVoted = {};
-    dimTexts.forEach(function (d) {
-      if (!(d.v >= 50)) return;
-      runs.forEach(function (r) {
-        if (r.span < T(350, 20)) return;
-        var tx = Math.cos(r.ang), ty = Math.sin(r.ang);
-        var nx = -ty, ny = tx;
-        var along = d.cx * tx + d.cy * ty;
-        var off = d.cx * nx + d.cy * ny;
-        if (Math.abs(off - r.off) > T(1000, 16)) return;
-        var tt = (along - r.t0) / r.span;
-        if (tt < 0.12 || tt > 0.88) return;
-        if (mm) {
-          // 尺寸鏈共線合併後 span 是單格長度的整數倍
-          var okLen = [d.v / mm, d.v * 10 / mm].some(function (expect) {
-            var k = Math.round(r.span / expect);
-            if (k < 1 || k > 10) return false;
-            // 小格距的整數倍幾乎任何長度都吻合，只認單格
-            if (k > 1 && expect < 900 / mm) return false;
-            return Math.abs(r.span - k * expect) / (k * expect) < (k > 1 ? 0.06 : 0.14);
-          });
-          if (!okLen) return;
-        }
-        if (!dimVoted[runs.indexOf(r)]) {
-          dimVoted[runs.indexOf(r)] = true;
-          dimRuns.push(r);
-        }
-        // 只投文字所在格附近的成員段，共線延伸的牆段不被尺寸吞掉
-        var reach = mm ? Math.max(d.v, d.v * 10 / 10) / mm * 1.2 : r.span;
-        r.members.forEach(function (s) {
-          var mAlong = s.mx * tx + s.my * ty;
-          if (Math.abs(mAlong - along) <= Math.max(reach, s.len))
-            vote(s.ei, 'DIM', s.len * 4 + 40);
-        });
-      });
-    });
-    // 箭頭/斜劃：填實小三角或短斜線，落在尺寸線端點或尺寸文字旁
-    function nearDim(x, y, rad) {
-      return dimTexts.some(function (d) {
-        return Math.hypot(d.cx - x, d.cy - y) < rad;
-      }) || dimRuns.some(function (r) {
-        var tx = Math.cos(r.ang), ty = Math.sin(r.ang);
-        var along = x * tx + y * ty, off = x * -ty + y * tx;
-        return Math.abs(off - r.off) < T(500, 8) &&
-          along > r.t0 - T(600, 10) && along < r.t1 + T(600, 10);
-      });
-    }
-    out.forEach(function (e, i) {
-      if (e.type !== 'polyline' || !e.closed || !e.filled) return;
-      var b = entityBBox(e); if (!b) return;
-      var w = b.x2 - b.x1, h = b.y2 - b.y1;
-      if (Math.max(w, h) > T(650, 10) || Math.max(w, h) < T(120, 1.5)) return;
-      var white = e.color && e.color[0] > 240 && e.color[1] > 240 && e.color[2] > 240;
-      if (white) return;
-      if (nearDim((b.x1 + b.x2) / 2, (b.y1 + b.y2) / 2, T(2200, 40)))
-        vote(i, 'DIM', 400);
-    });
-    segs.forEach(function (s) {
-      if (s.len < T(140, 3) || s.len > T(700, 14)) return;
-      var diag = angDiff(s.ang, 0) > 0.35 && angDiff(s.ang, Math.PI / 2) > 0.35;
-      if (diag && nearDim(s.mx, s.my, T(1600, 30))) vote(s.ei, 'DIM', s.len * 4 + 30);
-    });
-
-    /* --- hatch 碎片：微小圖元（圖案/點陣），不灌爆 OTHER --- */
-    out.forEach(function (e, i) {
-      if (e.type === 'text' || votes[i].DOOR || votes[i].DIM) return;
-      var b = entityBBox(e); if (!b) return;
-      var w = b.x2 - b.x1, h = b.y2 - b.y1;
-      if (Math.max(w, h) <= hatchMax) vote(i, 'HATCH', 50);
-    });
-
-    /* --- 依票重定層（門/尺寸優先於牆窗） --- */
-    var prio = { DOOR: 5, DIM: 4, WINDOW: 3, WALL: 2, HATCH: 1, OTHER: 0 };
-    out.forEach(function (e, i) {
-      if (e.type === 'text') return;
-      var best = 'OTHER', bestW = 0;
-      Object.keys(votes[i]).forEach(function (layer) {
-        var w = votes[i][layer];
-        if (w > bestW * 1.15 || (w >= bestW * 0.87 && prio[layer] > prio[best] && w > 0)) {
-          if (w > bestW || prio[layer] > prio[best]) { best = layer; bestW = Math.max(bestW, w); }
-        }
-      });
-      e.layer = best;
-    });
-    var counts = {};
-    out.forEach(function (e) { counts[e.layer] = (counts[e.layer] || 0) + 1; });
-    return { entities: out, counts: counts, scale: scale };
-  }
-
-  /* ---------- 1:1 還原：圖元座標乘 mmPerUnit 轉 mm 模型空間 ----------
-     線條/弧/文字高度/圖塊插入一併縮放；線寬是出圖寬度不縮放。 */
-  function scaleEntities(entities, factor) {
-    if (!factor || factor === 1) return entities;
-    return (entities || []).map(function (e) {
-      var c = {}; for (var k in e) c[k] = e[k];
-      if (e.type === 'line') { c.x1 *= factor; c.y1 *= factor; c.x2 *= factor; c.y2 *= factor; }
-      else if (e.type === 'polyline' && e.points)
-        c.points = e.points.map(function (p) { return [p[0] * factor, p[1] * factor]; });
-      else if (e.type === 'circle' || e.type === 'arc') {
-        c.cx *= factor; c.cy *= factor; c.r *= factor;
-      } else if (e.type === 'ellipse') {
-        c.cx *= factor; c.cy *= factor; c.rx *= factor; c.ry *= factor;
-      } else if (e.type === 'text' || e.type === 'point') {
-        c.x *= factor; c.y *= factor;
-        if (e.height) c.height = e.height * factor;
-      } else if (e.type === 'insert') {
-        c.x *= factor; c.y *= factor;
-        c.scale = (e.scale || 1) * factor;
-      }
-      return c;
-    });
-  }
-
-  /* ---------- 設備圖示 -> CAD 圖塊 ----------
-     流程圖/平面圖的設備圖示（閥門/泵浦/馬達/開關等）辨識後，
-     同類圖示歸成一個 DXF BLOCK 定義，圖面以 INSERT 重複插入
-     （位置/比例/旋轉），在 CAD 裡可整批改圖塊、計數。
-     符號幾何以原點為中心、寬高約 20 單位繪製（通用圖例畫法，
-     非複製任何圖庫）；插入比例 = 圖示實際寬 / 20。 */
-  var EQUIP_TYPES = {
-    valve:    { label: '閥門', block: 'EQ_VALVE' },
-    pump:     { label: '泵浦', block: 'EQ_PUMP' },
-    motor:    { label: '馬達', block: 'EQ_MOTOR' },
-    fan:      { label: '風機', block: 'EQ_FAN' },
-    switch:   { label: '開關', block: 'EQ_SWITCH' },
-    breaker:  { label: '斷路器', block: 'EQ_BREAKER' },
-    instrument: { label: '儀表', block: 'EQ_INSTRUMENT' },
-    tank:     { label: '槽體', block: 'EQ_TANK' },
-    light:    { label: '燈具', block: 'EQ_LIGHT' },
-    outlet:   { label: '插座', block: 'EQ_OUTLET' },
-    equipment: { label: '設備', block: 'EQ_EQUIPMENT' }
-  };
-  var EQUIP_PROMPT = '"symbols":[{"type":"valve|pump|motor|fan|switch|breaker|instrument|tank|light|outlet|equipment",' +
-    '"x":0,"y":0,"w":0,"h":0,"rotation":0,"confidence":0.9,"label":""}]';
-  function equipSymbolEntities(type) {
-    function L(x1, y1, x2, y2) { return { type: 'line', layer: 'EQUIP', x1: x1, y1: y1, x2: x2, y2: y2 }; }
-    function C(cx, cy, r) { return { type: 'circle', layer: 'EQUIP', cx: cx, cy: cy, r: r }; }
-    function T(text, x, y, h) { return { type: 'text', layer: 'EQUIP', x: x, y: y, height: h || 7, rotation: 0, text: text }; }
-    switch (type) {
-      case 'valve': // 雙三角（蝶結）+ 閥桿
-        return [L(-10, -6, -10, 6), L(-10, 6, 10, -6), L(10, -6, 10, 6), L(10, 6, -10, -6),
-                L(0, 0, 0, 10), L(-5, 10, 5, 10)];
-      case 'pump': // 圓 + 出口三角
-        return [C(0, 0, 9), L(-9, 0, 0, -9), L(0, -9, 0, 9), L(0, 9, -9, 0), L(9, 0, 14, 0)];
-      case 'motor': return [C(0, 0, 10), T('M', -3.5, -3.5, 8)];
-      case 'fan': // 圓 + 三葉
-        return [C(0, 0, 10), L(0, 0, 0, 9), L(0, 0, 8, -5), L(0, 0, -8, -5), C(0, 0, 2.5)];
-      case 'switch': // 觸點 + 斜刀
-        return [C(-8, 0, 2), C(8, 0, 2), L(-8, 0, 6, 8), L(-14, 0, -10, 0), L(10, 0, 14, 0)];
-      case 'breaker': // 方框 + X
-        return [L(-8, -8, 8, -8), L(8, -8, 8, 8), L(8, 8, -8, 8), L(-8, 8, -8, -8),
-                L(-8, -8, 8, 8), L(8, -8, -8, 8)];
-      case 'instrument': // 儀表圓 + 指針
-        return [C(0, 0, 10), L(0, 0, 6, 6), L(-10, 0, -14, 0), L(10, 0, 14, 0)];
-      case 'tank': // 槽體 + 液位線
-        return [L(-10, -10, 10, -10), L(10, -10, 10, 10), L(10, 10, -10, 10), L(-10, 10, -10, -10),
-                L(-10, 2, 10, 2)];
-      case 'light': // 燈具圓 + X
-        return [C(0, 0, 9), L(-6.5, -6.5, 6.5, 6.5), L(6.5, -6.5, -6.5, 6.5)];
-      case 'outlet': // 插座半圓 + 兩孔
-        return [{ type: 'arc', layer: 'EQUIP', cx: 0, cy: 0, r: 9, start: 0, end: Math.PI },
-                L(-9, 0, 9, 0), L(-3, 0, -3, 5), L(3, 0, 3, 5)];
-      default: // equipment 通用方框 + 對角
-        return [L(-10, -8, 10, -8), L(10, -8, 10, 8), L(10, 8, -10, 8), L(-10, 8, -10, -8),
-                L(-10, -8, 10, 8)];
-    }
-  }
-  // 驗證 AI symbols：型別在清單內、座標數字、信心度夾 0..1
-  function sanitizeSymbols(list) {
-    if (!Array.isArray(list)) return [];
-    return list.filter(function (s) {
-      return s && EQUIP_TYPES[s.type] &&
-        ['x', 'y', 'w', 'h'].every(function (k) { return typeof s[k] === 'number' && isFinite(s[k]); }) &&
-        s.w > 2 && s.h > 2;
-    }).map(function (s) {
-      var c = typeof s.confidence === 'number' && isFinite(s.confidence) ? s.confidence : 0.5;
-      return { type: s.type, x: s.x, y: s.y, w: s.w, h: s.h,
-        rotation: typeof s.rotation === 'number' && isFinite(s.rotation) ? s.rotation : 0,
-        confidence: Math.min(1, Math.max(0, c)),
-        label: String(s.label == null ? '' : s.label).slice(0, 40) };
-    });
-  }
-  /* AI symbols（圖片像素，左上原點）-> 圖塊定義 + INSERT 清單。
-     同類共用一個 BLOCK；信心度 <0.6 標 uncertain 供預覽校正。 */
-  function equipSymbolsToBlocks(symbols, opts) {
-    opts = opts || {};
-    var imgW = opts.imgW || 1, imgH = opts.imgH || 1;
-    var pageW = opts.pageW || imgW, pageH = opts.pageH || imgH, yOff = opts.yOffset || 0;
-    var sx = pageW / imgW, sy = pageH / imgH;
-    var blocksByName = {}, inserts = [];
-    sanitizeSymbols(symbols).forEach(function (s) {
-      if (s.x < -imgW * 0.5 || s.x > imgW * 1.5 || s.y < -imgH * 0.5 || s.y > imgH * 1.5 ||
-          s.w > imgW || s.h > imgH) return; // 幻覺座標丟棄
-      var info = EQUIP_TYPES[s.type];
-      if (!blocksByName[info.block])
-        blocksByName[info.block] = { name: info.block, type: s.type, label: info.label,
-          entities: equipSymbolEntities(s.type) };
-      inserts.push({ type: 'insert', layer: 'EQUIP', block: info.block, equipType: s.type,
-        x: (s.x + s.w / 2) * sx, y: pageH - (s.y + s.h / 2) * sy + yOff,
-        scale: Math.max(0.1, (s.w * sx) / 20),
-        rotation: -s.rotation * Math.PI / 180,
-        confidence: s.confidence, uncertain: s.confidence < 0.6,
-        label: s.label || info.label });
-    });
-    return { blocks: Object.keys(blocksByName).map(function (k) { return blocksByName[k]; }),
-             inserts: inserts };
-  }
-  /* 向量圖重複小圖示偵測：未分類（OTHER/向量層）的小型封閉圖元
-     （圓/封閉多段線，寬高 6..70）同形同尺寸出現 >=3 次者，
-     歸成圖塊（幾何取第一個正規化到原點），原圖元換成 INSERT。
-     只動重複圖示，不碰牆/門/流程框等已分類圖元。 */
-  function detectRepeatedSymbols(entities, opts) {
-    opts = opts || {};
-    var minCount = opts.minCount || 3;
-    function bbox(e) {
-      if (e.type === 'circle') return { x1: e.cx - e.r, y1: e.cy - e.r, x2: e.cx + e.r, y2: e.cy + e.r };
-      if (e.type === 'polyline' && e.closed && e.points.length >= 3) {
-        var xs = e.points.map(function (p) { return p[0]; }), ys = e.points.map(function (p) { return p[1]; });
-        return { x1: Math.min.apply(null, xs), y1: Math.min.apply(null, ys),
-                 x2: Math.max.apply(null, xs), y2: Math.max.apply(null, ys) };
-      }
-      return null;
-    }
-    var groups = {};
-    (entities || []).forEach(function (e, i) {
-      if (e.layer && !/^(OTHER|PDF)/.test(e.layer)) return;
-      var b = bbox(e); if (!b) return;
-      var w = b.x2 - b.x1, h = b.y2 - b.y1;
-      if (w < 6 || h < 6 || w > 70 || h > 70) return;
-      var sig = e.type + ':' + Math.round(w / 2) + 'x' + Math.round(h / 2) +
-        (e.type === 'polyline' ? ':' + e.points.length : '');
-      (groups[sig] = groups[sig] || []).push({ e: e, i: i, b: b, w: w, h: h });
-    });
-    var blocks = [], inserts = [], replaced = {};
-    Object.keys(groups).forEach(function (sig, gi) {
-      var g = groups[sig];
-      if (g.length < minCount) return;
-      var name = 'EQ_REPEAT_' + (gi + 1);
-      var first = g[0], cx = (first.b.x1 + first.b.x2) / 2, cy = (first.b.y1 + first.b.y2) / 2;
-      var geom;
-      if (first.e.type === 'circle')
-        geom = [{ type: 'circle', layer: 'EQUIP', cx: 0, cy: 0, r: first.e.r }];
-      else
-        geom = [{ type: 'polyline', layer: 'EQUIP', closed: true,
-          points: first.e.points.map(function (p) { return [p[0] - cx, p[1] - cy]; }),
-          bulges: (first.e.bulges || []).slice() }];
-      blocks.push({ name: name, type: 'equipment', label: '重複圖示', entities: geom });
-      g.forEach(function (it) {
-        replaced[it.i] = true;
-        inserts.push({ type: 'insert', layer: 'EQUIP', block: name, equipType: 'equipment',
-          x: (it.b.x1 + it.b.x2) / 2, y: (it.b.y1 + it.b.y2) / 2,
-          scale: first.w ? it.w / first.w : 1, rotation: 0,
-          confidence: 1, uncertain: false, label: '重複圖示' });
-      });
-    });
-    var rest = (entities || []).filter(function (e, i) { return !replaced[i]; });
-    return { entities: rest, blocks: blocks, inserts: inserts };
-  }
-  // 圖塊清單彙總（預覽校正用）：每種圖塊數量、不確定數
-  function summarizeBlocks(blocks, inserts) {
-    return (blocks || []).map(function (b) {
-      var mine = (inserts || []).filter(function (i) { return i.block === b.name; });
-      return { name: b.name, type: b.type, label: b.label, count: mine.length,
-        uncertain: mine.filter(function (i) { return i.uncertain; }).length };
-    }).filter(function (s) { return s.count > 0; });
-  }
-  // 展開 INSERT 成一般圖元（DWG 寫入不支援圖塊時的退路，不變空包彈）
-  function expandInserts(blocks, inserts) {
-    var byName = {};
-    (blocks || []).forEach(function (b) { byName[b.name] = b; });
-    var out = [];
-    (inserts || []).forEach(function (ins) {
-      var b = byName[ins.block]; if (!b) return;
-      var s = ins.scale || 1, cos = Math.cos(ins.rotation || 0), sin = Math.sin(ins.rotation || 0);
-      function xf(x, y) { return [ins.x + (x * cos - y * sin) * s, ins.y + (x * sin + y * cos) * s]; }
-      b.entities.forEach(function (e) {
-        if (e.type === 'line') {
-          var a = xf(e.x1, e.y1), c = xf(e.x2, e.y2);
-          out.push({ type: 'line', layer: ins.layer, x1: a[0], y1: a[1], x2: c[0], y2: c[1] });
-        } else if (e.type === 'circle') {
-          var c2 = xf(e.cx, e.cy);
-          out.push({ type: 'circle', layer: ins.layer, cx: c2[0], cy: c2[1], r: e.r * s });
-        } else if (e.type === 'arc') {
-          var c3 = xf(e.cx, e.cy);
-          out.push({ type: 'arc', layer: ins.layer, cx: c3[0], cy: c3[1], r: e.r * s,
-            start: e.start + (ins.rotation || 0), end: e.end + (ins.rotation || 0) });
-        } else if (e.type === 'polyline') {
-          out.push({ type: 'polyline', layer: ins.layer, closed: !!e.closed,
-            points: e.points.map(function (p) { return xf(p[0], p[1]); }),
-            bulges: (e.bulges || []).slice() });
-        } else if (e.type === 'text') {
-          var c4 = xf(e.x, e.y);
-          out.push({ type: 'text', layer: ins.layer, x: c4[0], y: c4[1],
-            height: (e.height || 7) * s, rotation: (e.rotation || 0) + (ins.rotation || 0), text: e.text });
-        }
-      });
-    });
-    return out;
-  }
-
   /* ---------- AI 視覺模型介面（#238 1:1 還原加強） ----------
      提示詞要求完整區塊+表格結構+樣式；parseAiStructure 做 JSON
      驗證修復（欄數一致、補齊缺格、合併夾限、金額型別），修復
@@ -1076,18 +420,6 @@
       '格內多行用 \\n 分行；手寫字盡力辨識，看不清的格填 ""，不要臆造頁面上沒有的內容。';
   }
   function aiPrompt(kind) {
-    if (kind === 'flow')
-      return '你是流程圖辨識助手。看這張流程圖，只回 JSON：' +
-        '{"nodes":[{"id":"n1","type":"process|decision|start|end","x":0,"y":0,"w":0,"h":0,"text":""}],' +
-        '"edges":[{"from":"n1","to":"n2","label":"是|否|"}],' + EQUIP_PROMPT + '}' +
-        '。x,y 是框左上角、w,h 是框寬高，座標用圖片像素；判斷用 decision（菱形）、處理用 process（方框）、開始結束用 start/end。無法確定填 null，不要加說明文字。';
-    if (kind === 'arch')
-      return '你是建築圖辨識助手。看這張建築平面圖，只回 JSON：' +
-        '{"walls":[{"x1":0,"y1":0,"x2":0,"y2":0,"thickness_mm":0}],' +
-        '"doors":[{"x":0,"y":0,"width_mm":0,"swing":"left|right"}],' +
-        '"windows":[{"x1":0,"y1":0,"x2":0,"y2":0,"width_mm":0}],' +
-        '"dimensions":[{"text":"","x":0,"y":0}],' + EQUIP_PROMPT + ',"scale_mm_per_px":0}' +
-        '。座標用圖片像素，無法確定填 null，不要加說明文字。';
     if (kind === 'sheet') return docPrompt('Excel');
     return docPrompt('Word');
   }
@@ -1183,25 +515,6 @@
     if (!text) return null;
     var obj = extractJson(text);
     if (!obj || typeof obj !== 'object') return null;
-    if (kind === 'flow') {
-      if (!Array.isArray(obj.nodes) && !Array.isArray(obj.edges)) return null;
-      if (!Array.isArray(obj.nodes)) obj.nodes = [];
-      if (!Array.isArray(obj.edges)) obj.edges = [];
-      obj.nodes = obj.nodes.filter(function (n) {
-        return n && ['process', 'decision', 'start', 'end'].indexOf(n.type) >= 0;
-      });
-      obj.symbols = sanitizeSymbols(obj.symbols);
-      return obj;
-    }
-    if (kind === 'arch') {
-      var okArr = function (v) { return Array.isArray(v); };
-      if (!okArr(obj.walls) && !okArr(obj.doors) && !okArr(obj.windows)) return null;
-      ['walls', 'doors', 'windows', 'dimensions'].forEach(function (k) {
-        if (!Array.isArray(obj[k])) obj[k] = [];
-      });
-      obj.symbols = sanitizeSymbols(obj.symbols);
-      return obj;
-    }
     if (!Array.isArray(obj.blocks) || !obj.blocks.length) return null;
     var repairs = [];
     obj.blocks = repairDocBlocks(obj.blocks, repairs);
@@ -1248,239 +561,257 @@
     return out.filter(function (b) { return b.type === 'table' ? b.rows.length : (b.items || b.text); });
   }
 
-  /* ---------- 第二期：掃描圖 AI 辨識 -> CAD 圖元 ----------
-     ai: parseAiStructure(text,'arch') 結果，座標為圖片像素（左上原點）。
-     opts: {imgW,imgH,pageW,pageH,yOffset} 換算到頁面 pt（左下原點）。
-     牆畫雙線、窗畫三線、門畫弧+門扇、尺寸畫 DIM 文字；座標不合法
-     （非數字/超出圖面 1.5 倍）一律丟棄，不把幻覺寫進 DXF。 */
-  function archAiToEntities(ai, opts) {
-    opts = opts || {};
-    var imgW = opts.imgW || 1, imgH = opts.imgH || 1;
-    var pageW = opts.pageW || imgW, pageH = opts.pageH || imgH;
-    var yOff = opts.yOffset || 0;
-    var sx = pageW / imgW, sy = pageH / imgH;
-    var mmPerPx = ai && ai.scale_mm_per_px > 0 ? ai.scale_mm_per_px : null;
-    function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
-    function pt(x, y) {
-      x = num(x); y = num(y);
-      if (x === null || y === null) return null;
-      if (x < -imgW * 0.5 || x > imgW * 1.5 || y < -imgH * 0.5 || y > imgH * 1.5) return null;
-      return { x: x * sx, y: pageH - y * sy + yOff };
-    }
-    function offsetLines(p1, p2, halfGap, layer, n) {
-      var dx = p2.x - p1.x, dy = p2.y - p1.y, len = Math.hypot(dx, dy);
-      if (len < 1) return [];
-      var nx = -dy / len, ny = dx / len, out = [];
-      var offs = n === 3 ? [-halfGap, 0, halfGap] : [-halfGap, halfGap];
-      offs.forEach(function (o) {
-        out.push({ type: 'line', layer: layer,
-          x1: p1.x + nx * o, y1: p1.y + ny * o,
-          x2: p2.x + nx * o, y2: p2.y + ny * o });
-      });
-      return out;
-    }
-    var entities = [], counts = {};
-    function add(list) { list.forEach(function (e) {
-      entities.push(e); counts[e.layer] = (counts[e.layer] || 0) + 1; }); }
-    ((ai && ai.walls) || []).forEach(function (w) {
-      var p1 = pt(w.x1, w.y1), p2 = pt(w.x2, w.y2);
-      if (!p1 || !p2) return;
-      var thickPx = (w.thickness_mm > 0 && mmPerPx) ? w.thickness_mm / mmPerPx : 10;
-      add(offsetLines(p1, p2, Math.max(1.5, thickPx * sx / 2), 'WALL', 2));
-    });
-    ((ai && ai.windows) || []).forEach(function (w) {
-      var p1 = pt(w.x1, w.y1), p2 = pt(w.x2, w.y2);
-      if (!p1 || !p2) return;
-      add(offsetLines(p1, p2, 4, 'WINDOW', 3));
-    });
-    ((ai && ai.doors) || []).forEach(function (d) {
-      var c = pt(d.x, d.y);
-      if (!c) return;
-      var widthPx = (d.width_mm > 0 && mmPerPx) ? d.width_mm / mmPerPx : 60;
-      var r = Math.max(8, widthPx * sx);
-      var dir = d.swing === 'left' ? -1 : 1;
-      add([{ type: 'arc', layer: 'DOOR', cx: c.x, cy: c.y, r: r,
-             start: dir > 0 ? 0 : Math.PI / 2, end: dir > 0 ? Math.PI / 2 : Math.PI },
-           { type: 'line', layer: 'DOOR', x1: c.x, y1: c.y, x2: c.x + dir * r, y2: c.y }]);
-    });
-    ((ai && ai.dimensions) || []).forEach(function (d) {
-      var p = pt(d.x, d.y);
-      var t = String(d.text == null ? '' : d.text).trim();
-      if (!p || !t) return;
-      add([{ type: 'text', layer: 'DIM', x: p.x, y: p.y, height: 10, rotation: 0, text: t }]);
-    });
-    return { entities: entities, counts: counts };
+
+  /* ---------- 文字型優先：AI 只補樣式（#238 wang 實測） ----------
+     文字型 PDF 程式照座標抽的文字/欄位比 AI 看圖猜的準；AI 整批
+     取代反而更糟。故有文字層時保留程式結果的文字、欄位、合併、
+     欄寬列高，AI 樣式只套到文字對得上的格子/區塊；AI 改字、
+     漏字、幻覺的格子一律不採用（rejected 計數）。圖片型無文字
+     層才由匯出端整批採用 AI 結構。 */
+  function normMatchText(t) {
+    return String(t == null ? '' : t).toLowerCase()
+      .replace(/[\s　]+/g, '')
+      .replace(/[，。、；：！？·・|｜\-—_~～'"“”‘’()（）\[\]【】{}<>《》/\\]/g, '');
   }
-
-
-  /* ---------- 流程圖語意分層（向量圖） ----------
-     方框（兩橫兩直閉合）=FLOW_BOX、菱形（四斜線閉合）=FLOW_DECISION、
-     箭頭連線（含箭頭頭短線）=FLOW_ARROW、框內文字=FLOW_TEXT。 */
-  function classifyFlowEntities(entities) {
-    var out = (entities || []).map(function (e) {
-      var c = {}; for (var k in e) c[k] = e[k]; c.layer = 'OTHER'; return c;
-    });
-    var lines = out.filter(function (e) { return e.type === 'line'; });
-    function near(a, b, t) { return Math.abs(a - b) <= (t || 3); }
-    var horiz = lines.filter(function (e) { return near(e.y1, e.y2) && Math.abs(e.x2 - e.x1) > 20; });
-    var vert = lines.filter(function (e) { return near(e.x1, e.x2) && Math.abs(e.y2 - e.y1) > 15; });
-    var boxes = [];
-    horiz.forEach(function (t) {
-      horiz.forEach(function (b) {
-        if (b === t || Math.abs(b.y1 - t.y1) < 15) return;
-        var x1 = Math.min(t.x1, t.x2), x2 = Math.max(t.x1, t.x2);
-        if (!near(Math.min(b.x1, b.x2), x1) || !near(Math.max(b.x1, b.x2), x2)) return;
-        var y1 = Math.min(t.y1, b.y1), y2 = Math.max(t.y1, b.y1);
-        var hasL = vert.some(function (v) { return near(v.x1, x1) && near(Math.min(v.y1, v.y2), y1) && near(Math.max(v.y1, v.y2), y2); });
-        var hasR = vert.some(function (v) { return near(v.x1, x2) && near(Math.min(v.y1, v.y2), y1) && near(Math.max(v.y1, v.y2), y2); });
-        if (hasL && hasR && !boxes.some(function (x) { return near(x.x1, x1) && near(x.y1, y1); })) {
-          boxes.push({ x1: x1, y1: y1, x2: x2, y2: y2 });
-          [t, b].forEach(function (e) { e.layer = 'FLOW_BOX'; });
-          vert.forEach(function (v) {
-            if ((near(v.x1, x1) || near(v.x1, x2)) && near(Math.min(v.y1, v.y2), y1) && near(Math.max(v.y1, v.y2), y2))
-              v.layer = 'FLOW_BOX';
-          });
-        }
-      });
-    });
-    // 菱形：四條斜線，端點落在上/右/下/左四個頂點
-    var diag = lines.filter(function (e) {
-      return e.layer === 'OTHER' && Math.abs(e.x2 - e.x1) > 10 && Math.abs(e.y2 - e.y1) > 10;
-    });
-    var diamonds = [];
-    diag.forEach(function (e) {
-      var pts = [[e.x1, e.y1], [e.x2, e.y2]];
-      pts.forEach(function (pt) {
-        // pt 視為上或下頂點：找另一條斜線共用此點、且對稱
-        var sharing = diag.filter(function (d) {
-          return d !== e && ((near(d.x1, pt[0]) && near(d.y1, pt[1])) || (near(d.x2, pt[0]) && near(d.y2, pt[1])));
-        });
-        if (!sharing.length) return;
-        var others = [e].concat(sharing).map(function (d) {
-          return (near(d.x1, pt[0]) && near(d.y1, pt[1])) ? [d.x2, d.y2] : [d.x1, d.y1];
-        });
-        if (others.length < 2) return;
-        var cx = pt[0], midY = others[0][1];
-        if (!near(others[1][1], midY, 4)) return;
-        var halfW = Math.abs(others[0][0] - cx);
-        if (halfW < 15 || !near(Math.abs(others[1][0] - cx), halfW, 4)) return;
-        var halfH = Math.abs(midY - pt[1]);
-        if (halfH < 12) return;
-        var cy = midY;
-        if (diamonds.some(function (d) { return near(d.cx, cx, 4) && near(d.cy, cy, 4); })) return;
-        // 需有下半兩條斜線接左右頂點到下頂點
-        var lower = diag.filter(function (d) {
-          var a = [d.x1, d.y1], b = [d.x2, d.y2];
-          var touchSide = others.some(function (o) {
-            return (near(a[0], o[0]) && near(a[1], o[1])) || (near(b[0], o[0]) && near(b[1], o[1]));
-          });
-          var touchBottom = (near(a[0], cx) && near(a[1], cy + (pt[1] < cy ? halfH : -halfH))) ||
-                            (near(b[0], cx) && near(b[1], cy + (pt[1] < cy ? halfH : -halfH)));
-          return touchSide && touchBottom;
-        });
-        if (lower.length < 2) return;
-        diamonds.push({ cx: cx, cy: cy, hw: halfW, hh: halfH });
-        [e].concat(sharing, lower).forEach(function (d) { d.layer = 'FLOW_DECISION'; });
-      });
-    });
-    // 箭頭：短斜線兩條在某線端點附近（箭頭頭），主線與頭都 FLOW_ARROW；
-    // 其餘未分類線若端點靠近框/菱形，也視為連線
-    lines.forEach(function (e) {
-      if (e.layer !== 'OTHER') return;
-      var g = lineGeom(e);
-      var nearShape = boxes.some(function (b) {
-        return [[e.x1, e.y1], [e.x2, e.y2]].some(function (pt) {
-          return pt[0] >= b.x1 - 6 && pt[0] <= b.x2 + 6 && pt[1] >= b.y1 - 6 && pt[1] <= b.y2 + 6;
-        });
-      }) || diamonds.some(function (d) {
-        return [[e.x1, e.y1], [e.x2, e.y2]].some(function (pt) {
-          return Math.abs(pt[0] - d.cx) <= d.hw + 6 && Math.abs(pt[1] - d.cy) <= d.hh + 6;
-        });
-      });
-      if (nearShape || g.len < 25) e.layer = 'FLOW_ARROW';
-    });
-    out.forEach(function (e) {
-      if (e.type !== 'text') return;
-      var inside = boxes.some(function (b) { return e.x >= b.x1 && e.x <= b.x2 && e.y >= b.y1 - 14 && e.y <= b.y2 + 4; }) ||
-        diamonds.some(function (d) { return Math.abs(e.x - d.cx) <= d.hw && Math.abs(e.y - d.cy) <= d.hh; });
-      e.layer = inside ? 'FLOW_TEXT' : 'TEXT';
-    });
-    var counts = {};
-    out.forEach(function (e) { counts[e.layer] = (counts[e.layer] || 0) + 1; });
-    return { entities: out, counts: counts, boxes: boxes.length, diamonds: diamonds.length };
+  function styleOnly(st) {
+    var out = sanitizeStyle(st || {});
+    if (st && st.border && BORDER_MODES.indexOf(st.border) < 0 &&
+        ['bottom', 'bottom-light'].indexOf(st.border) >= 0) out.border = st.border;
+    return out;
   }
-
-  /* ---------- 掃描流程圖 AI 辨識 -> CAD 圖元 ---------- */
-  function flowAiToEntities(ai, opts) {
-    opts = opts || {};
-    var imgW = opts.imgW || 1, imgH = opts.imgH || 1;
-    var pageW = opts.pageW || imgW, pageH = opts.pageH || imgH, yOff = opts.yOffset || 0;
-    var sx = pageW / imgW, sy = pageH / imgH;
-    function num(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
-    function pt(x, y) {
-      x = num(x); y = num(y);
-      if (x === null || y === null) return null;
-      if (x < -imgW * 0.5 || x > imgW * 1.5 || y < -imgH * 0.5 || y > imgH * 1.5) return null;
-      return { x: x * sx, y: pageH - y * sy + yOff };
-    }
-    var entities = [], counts = {}, centers = {};
-    function add(list) { list.forEach(function (e) {
-      entities.push(e); counts[e.layer] = (counts[e.layer] || 0) + 1; }); }
-    function seg(a, b, layer) { return { type: 'line', layer: layer, x1: a.x, y1: a.y, x2: b.x, y2: b.y }; }
-    ((ai && ai.nodes) || []).forEach(function (n, idx) {
-      var tl = pt(n.x, n.y);
-      var w = num(n.w), h = num(n.h);
-      if (!tl || !(w > 5) || !(h > 5) || w > imgW * 1.5 || h > imgH * 1.5) return;
-      var br = { x: tl.x + w * sx, y: tl.y - h * sy };
-      var cx = (tl.x + br.x) / 2, cy = (tl.y + br.y) / 2;
-      centers[n.id || ('n' + idx)] = { cx: cx, cy: cy, x1: tl.x, y1: br.y, x2: br.x, y2: tl.y };
-      if (n.type === 'decision') {
-        var top = { x: cx, y: tl.y }, right = { x: br.x, y: cy },
-            bot = { x: cx, y: br.y }, left = { x: tl.x, y: cy };
-        add([seg(top, right, 'FLOW_DECISION'), seg(right, bot, 'FLOW_DECISION'),
-             seg(bot, left, 'FLOW_DECISION'), seg(left, top, 'FLOW_DECISION')]);
-      } else {
-        var layer = 'FLOW_BOX';
-        add([seg(tl, { x: br.x, y: tl.y }, layer), seg({ x: br.x, y: tl.y }, br, layer),
-             seg(br, { x: tl.x, y: br.y }, layer), seg({ x: tl.x, y: br.y }, tl, layer)]);
+  function applyStyleOnly(cell, aiStyle) {
+    var st = styleOnly(aiStyle), applied = 0;
+    ['bold', 'italic', 'strike', 'wrap', 'size', 'color', 'fill',
+     'align', 'valign', 'border'].forEach(function (k) {
+      if (st[k] != null && st[k] !== '' && cell.style[k] !== st[k]) {
+        cell.style[k] = st[k]; applied++;
       }
-      var t = String(n.text == null ? '' : n.text).trim();
-      if (t) add([{ type: 'text', layer: 'FLOW_TEXT', x: cx - t.length * 4, y: cy - 5,
-                    height: 10, rotation: 0, text: t }]);
     });
-    ((ai && ai.edges) || []).forEach(function (e) {
-      var a = centers[e.from], b = centers[e.to];
-      if (!a || !b) return;
-      var vertical = Math.abs(b.cy - a.cy) >= Math.abs(b.cx - a.cx);
-      var p1 = vertical ? { x: a.cx, y: b.cy < a.cy ? a.y1 : a.y2 }
-                        : { x: b.cx < a.cx ? a.x1 : a.x2, y: a.cy };
-      var p2 = vertical ? { x: b.cx, y: b.cy < a.cy ? b.y2 : b.y1 }
-                        : { x: b.cx < a.cx ? b.x2 : b.x1, y: b.cy };
-      var dx = p2.x - p1.x, dy = p2.y - p1.y, len = Math.hypot(dx, dy);
-      if (len < 2) return;
-      var ux = dx / len, uy = dy / len, hs = Math.min(12, len * 0.35);
-      var h1 = { x: p2.x - ux * hs - uy * hs * 0.45, y: p2.y - uy * hs + ux * hs * 0.45 };
-      var h2 = { x: p2.x - ux * hs + uy * hs * 0.45, y: p2.y - uy * hs - ux * hs * 0.45 };
-      add([seg(p1, p2, 'FLOW_ARROW'), seg(p2, h1, 'FLOW_ARROW'), seg(p2, h2, 'FLOW_ARROW')]);
-      var lab = String(e.label == null ? '' : e.label).trim();
-      if (lab) add([{ type: 'text', layer: 'FLOW_TEXT', x: (p1.x + p2.x) / 2 + 4,
-                      y: (p1.y + p2.y) / 2, height: 10, rotation: 0, text: lab }]);
+    return applied;
+  }
+  function mergeAiStylesIntoSheet(sheet, structure) {
+    if (!sheet || !structure) return { sheet: sheet, applied: 0, rejected: 0 };
+    var out = JSON.parse(JSON.stringify(sheet));
+    var aiSheet = structureToSheet(structure);
+    var byText = {};
+    out.rows.forEach(function (row, ri) {
+      row.forEach(function (cell, ci) {
+        var key = normMatchText(cell && cell.text);
+        if (key) (byText[key] = byText[key] || []).push({ ri: ri, ci: ci, cell: cell });
+      });
     });
-    return { entities: entities, counts: counts };
+    var applied = 0, rejected = 0;
+    aiSheet.rows.forEach(function (row, ri) {
+      row.forEach(function (aiCell, ci) {
+        var key = normMatchText(aiCell && aiCell.text);
+        if (!key) return;
+        var cands = byText[key];
+        if (!cands || !cands.length) { rejected++; return; }
+        var best = cands[0], bestD = 1e18;
+        cands.forEach(function (c) {
+          var d = Math.abs(c.ri - ri) * 4 + Math.abs(c.ci - ci);
+          if (d < bestD) { bestD = d; best = c; }
+        });
+        if (applyStyleOnly(best.cell, aiCell.style)) applied++;
+      });
+    });
+    return { sheet: out, applied: applied, rejected: rejected };
+  }
+  function mergeAiStylesIntoBlocks(blocks, structure) {
+    if (!blocks || !structure) return { blocks: blocks, applied: 0, rejected: 0 };
+    var out = JSON.parse(JSON.stringify(blocks));
+    var aiBlocks = structureToBlocks(structure);
+    var textTargets = [], cellTargets = [];
+    out.forEach(function (b) {
+      if (b.type === 'table') {
+        (b.rows || []).forEach(function (row, ri) {
+          row.forEach(function (text, ci) {
+            var key = normMatchText(text && text.text != null ? text.text : text);
+            if (!key) return;
+            b.rowStyles = b.rowStyles || [];
+            b.rowStyles[ri] = b.rowStyles[ri] || [];
+            if (!b.rowStyles[ri][ci]) b.rowStyles[ri][ci] = {};
+            cellTargets.push({ key: key, ri: ri, ci: ci,
+              style: b.rowStyles[ri][ci], block: b });
+          });
+        });
+      } else if (b.text) {
+        var key2 = normMatchText(b.text);
+        if (key2) { b.style = b.style || {};
+          textTargets.push({ key: key2, style: b.style }); }
+      } else if (b.items) {
+        b.items.forEach(function (t) {
+          var k = normMatchText(t);
+          if (k) textTargets.push({ key: k, style: null });
+        });
+      }
+    });
+    var applied = 0, rejected = 0;
+    function applyTo(targets, key, aiStyle, ri, ci) {
+      var cands = targets.filter(function (t) { return t.key === key; });
+      if (!cands.length) { rejected++; return; }
+      var best = cands[0], bestD = 1e18;
+      cands.forEach(function (c) {
+        var d = ri == null ? 0 :
+          Math.abs((c.ri || 0) - ri) * 4 + Math.abs((c.ci || 0) - ci);
+        if (d < bestD) { bestD = d; best = c; }
+      });
+      if (best.style) {
+        var holder = { style: best.style };
+        if (applyStyleOnly(holder, aiStyle)) applied++;
+      }
+      return best;
+    }
+    aiBlocks.forEach(function (b) {
+      if (b.type === 'table') {
+        var matchedBlock = null;
+        (b.rows || []).forEach(function (row, ri) {
+          row.forEach(function (text, ci) {
+            var key = normMatchText(text);
+            if (!key) return;
+            var hit = applyTo(cellTargets, key,
+              (b.rowStyles && b.rowStyles[ri] && b.rowStyles[ri][ci]) || {}, ri, ci);
+            if (hit && hit.block) matchedBlock = hit.block;
+          });
+        });
+        /* 框線是樣式可補；欄寬/合併屬結構，保留程式結果 */
+        if (matchedBlock && b.borders && matchedBlock.borders !== b.borders) {
+          matchedBlock.borders = b.borders; applied++;
+        }
+      } else if (b.type === 'list') {
+        (b.items || []).forEach(function (t) {
+          var key = normMatchText(t);
+          if (key) applyTo(textTargets, key, {});
+        });
+      } else if (b.text) {
+        var key3 = normMatchText(b.text);
+        if (key3) applyTo(textTargets, key3, b.style || {});
+      }
+    });
+    return { blocks: out, applied: applied, rejected: rejected };
+  }
+
+
+
+  /* ---------- 表格還原設計第 3、4 步（#238 wang 核准） ----------
+     第3步：AI 只能回固定 JSON 表格規格，llama.cpp 以 JSON schema
+     格式限制綁住輸出（llm-core/Rust 只對 llama 引擎送
+     response_format），格式不合由匯出端重試。
+     第4步：成品規格轉預覽圖與原頁並排，視覺模型只回差異修正
+     規格（fixes），程式套用後再比對，2~3 輪、無修正就停；
+     快速模式跳過比對。文字型修正不得改文字（allowText=false，
+     改字計入 rejected），圖片型才可修辨識文字。 */
+  function docJsonSchema() {
+    var style = { type: 'object', additionalProperties: false, properties: {
+      bold: { type: 'boolean' }, italic: { type: 'boolean' },
+      strike: { type: 'boolean' }, size: { type: 'number' },
+      color: { type: ['string', 'null'] }, fill: { type: ['string', 'null'] },
+      align: { type: 'string', enum: ['left', 'center', 'right'] },
+      valign: { type: 'string', enum: ['top', 'center', 'bottom'] } } };
+    var cell = { type: 'object', additionalProperties: false,
+      required: ['text'], properties: {
+        text: { type: 'string' }, colSpan: { type: 'integer', minimum: 1 },
+        rowSpan: { type: 'integer', minimum: 1 }, style: style } };
+    return { type: 'object', additionalProperties: false, required: ['blocks'],
+      properties: { blocks: { type: 'array', items: {
+        type: 'object', additionalProperties: false, required: ['kind'],
+        properties: {
+          kind: { type: 'string', enum: ['heading', 'paragraph', 'list', 'table'] },
+          level: { type: 'integer', minimum: 1, maximum: 3 },
+          text: { type: 'string' }, style: style,
+          header: { type: 'boolean' },
+          borders: { type: 'string', enum: BORDER_MODES.slice() },
+          colWidths: { type: 'array', items: { type: 'number', exclusiveMinimum: 0 } },
+          rows: { type: 'array', items: { type: 'array', items: cell } } } } } } };
+  }
+  function comparePrompt() {
+    return '你是表格還原比對助手。第一張圖是原文件頁，第二張圖是依目前表格規格畫出的成品預覽。' +
+      '逐格比對：欄寬比例、合併格、標題列底色、框線、對齊、粗體、字級、文字錯漏。' +
+      '只回一個 JSON 物件，不要 markdown、不要說明：' +
+      '{"done":false,"fixes":[{"block":0,"row":0,"col":0,"style":{"fill":"D9E2F3","align":"center","bold":true},' +
+      '"colSpan":1,"rowSpan":1,"text":"修正後文字（僅圖片型辨識錯誤時給）"},' +
+      '{"block":1,"colWidths":[20,50,30],"borders":"all|horizontal|vertical|outer|none","header":true}]}。' +
+      'block/row/col 是規格裡的索引（由 0 起）；只給真的有差異的修正，不要重給整份規格；' +
+      '兩圖已一致時回 {"done":true,"fixes":[]}。';
+  }
+  function parseCompareFixes(text) {
+    var obj = extractJson(text);
+    if (!obj || typeof obj !== 'object' || !Array.isArray(obj.fixes)) return null;
+    return { done: !!obj.done, fixes: obj.fixes.slice(0, 200) };
+  }
+  function applyCompareFixes(structure, parsed, opts) {
+    opts = opts || {};
+    var blocks = (structure && structure.blocks) || [];
+    var applied = 0, rejected = 0;
+    ((parsed && parsed.fixes) || []).forEach(function (f) {
+      if (!f || typeof f !== 'object') { rejected++; return; }
+      var b = blocks[Math.floor(f.block)];
+      if (!b) { rejected++; return; }
+      var touched = false;
+      if (b.kind === 'table') {
+        if (Array.isArray(f.colWidths) && f.colWidths.length === (b.cols || f.colWidths.length)) {
+          var w = f.colWidths.map(Number);
+          if (w.every(function (v) { return isFinite(v) && v > 0 && v < 1000; })) {
+            b.colWidths = w; touched = true;
+          } else rejected++;
+        }
+        if (BORDER_MODES.indexOf(f.borders) >= 0) { b.borders = f.borders; touched = true; }
+        if (typeof f.header === 'boolean') { b.header = f.header; touched = true; }
+        var row = Array.isArray(b.rows) ? b.rows[Math.floor(f.row)] : null;
+        var cell = row ? row[Math.floor(f.col)] : null;
+        if (cell && typeof cell === 'object') {
+          if (f.style && typeof f.style === 'object') {
+            cell.style = Object.assign({}, cell.style, sanitizeStyle(f.style));
+            touched = true;
+          }
+          ['colSpan', 'rowSpan'].forEach(function (k) {
+            var v = Math.floor(Number(f[k]) || 0);
+            if (v >= 1 && v <= 16) {
+              if (v > 1) cell[k] = v; else delete cell[k];
+              touched = true;
+            }
+          });
+          if (typeof f.text === 'string' && f.text !== cell.text) {
+            if (opts.allowText) {
+              cell.text = f.text.slice(0, 1000);
+              var t = classifyCellValue(cell.text);
+              if (t.type !== 'text' && t.type !== 'empty') {
+                cell.valueType = t.type; cell.value = t.value;
+              } else { delete cell.value; delete cell.valueType; }
+              touched = true;
+            } else rejected++;
+          }
+        } else if (f.row != null || f.col != null) rejected++;
+      } else {
+        if (f.style && typeof f.style === 'object') {
+          b.style = Object.assign({}, b.style, sanitizeStyle(f.style));
+          touched = true;
+        }
+        if (typeof f.text === 'string' && f.text !== b.text) {
+          if (opts.allowText) { b.text = f.text.slice(0, 4000); touched = true; }
+          else rejected++;
+        }
+      }
+      if (touched) applied++; else if (!rejected) rejected++;
+    });
+    /* 合併修正後重新驗證修復（covered/夾限），文字不被改動 */
+    if (applied && structure && Array.isArray(structure.blocks)) {
+      var repairs = [];
+      structure.blocks = repairDocBlocks(structure.blocks, repairs);
+      structure.repairs = (structure.repairs || []).concat(repairs);
+    }
+    return { structure: structure, applied: applied, rejected: rejected };
   }
 
   var api = { classifyCellValue: classifyCellValue, itemsToTable: itemsToTable,
-    blocksToStructure: blocksToStructure, classifyArchEntities: classifyArchEntities,
-    estimateScale: estimateScale, scaleEntities: scaleEntities, aiPrompt: aiPrompt, parseAiStructure: parseAiStructure,
+    blocksToStructure: blocksToStructure, aiPrompt: aiPrompt, parseAiStructure: parseAiStructure,
     structureToBlocks: structureToBlocks, itemsToSheet: itemsToSheet,
     structureToSheet: structureToSheet, styledCell: styledCell,
-    repairDocBlocks: repairDocBlocks, AI_RETRY_SUFFIX: AI_RETRY_SUFFIX, sanitizeStyle: sanitizeStyle, sanitizeCell: sanitizeCell, cleanOcrItems: cleanOcrItems,
-    archAiToEntities: archAiToEntities,
-    classifyFlowEntities: classifyFlowEntities, flowAiToEntities: flowAiToEntities,
-    EQUIP_TYPES: EQUIP_TYPES, equipSymbolEntities: equipSymbolEntities,
-    sanitizeSymbols: sanitizeSymbols, equipSymbolsToBlocks: equipSymbolsToBlocks,
-    detectRepeatedSymbols: detectRepeatedSymbols, summarizeBlocks: summarizeBlocks,
-    expandInserts: expandInserts };
+    mergeAiStylesIntoSheet: mergeAiStylesIntoSheet,
+    mergeAiStylesIntoBlocks: mergeAiStylesIntoBlocks, normMatchText: normMatchText,
+    repairDocBlocks: repairDocBlocks, AI_RETRY_SUFFIX: AI_RETRY_SUFFIX,
+    docJsonSchema: docJsonSchema, comparePrompt: comparePrompt,
+    parseCompareFixes: parseCompareFixes, applyCompareFixes: applyCompareFixes, sanitizeStyle: sanitizeStyle, sanitizeCell: sanitizeCell, cleanOcrItems: cleanOcrItems, };
   global.AiConvertCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

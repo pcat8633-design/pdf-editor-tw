@@ -1020,6 +1020,99 @@
     var lines = ((block && block.lines) || []).filter(function (l) {
       return l && String(l.text || '').trim();
     }).slice().sort(function (a, b) { return b.y - a.y || a.x - b.x; });
+    if (!lines.length) return null;
+    /* 表格逐格拆段（wang 截圖 #193：檢查表整表併成一段、欄位全失）：
+       同列多欄（編號/說明/結果/備註）或編號列反覆出現的區塊是表格，
+       每格保留原 x/y/欄寬/列高逐格翻譯；說明欄換行的續行併回上一格。
+       一般段落每列只有一格且無編號列，不受影響。 */
+    var tableUnits = (function () {
+      var rows = [];
+      lines.forEach(function (l) {
+        var row = rows.find(function (r) {
+          return Math.abs(r.y - l.y) <= Math.max(2, (l.size || 12) * 0.45);
+        });
+        if (!row) { row = { y: l.y, segs: [] }; rows.push(row); }
+        row.segs.push(l);
+      });
+      rows.sort(function (a, b) { return b.y - a.y; });
+      rows.forEach(function (row) {
+        row.cells = [];
+        row.segs.slice().sort(function (a, b) { return a.x - b.x; })
+          .forEach(function (seg) {
+            var size = seg.size || block.fontSize || 12;
+            var parts = (seg.parts || []).filter(function (p) {
+              return p && String(p.str || '').trim();
+            }).slice().sort(function (a, b) { return a.x - b.x; });
+            var cell = null;
+            if (parts.length >= 2) parts.forEach(function (p) {
+              var gap = cell ? p.x - (cell.x + cell.w) : 0;
+              if (!cell || gap >= Math.max(16, size * 1.5)) {
+                cell = { x: p.x, y: seg.y, w: p.w || 0, size: size,
+                  bold: !!seg.bold, italic: !!seg.italic, texts: [String(p.str).trim()] };
+                row.cells.push(cell);
+              } else {
+                cell.w = Math.max(cell.w, p.x + (p.w || 0) - cell.x);
+                cell.texts.push(String(p.str).trim());
+              }
+            });
+            else row.cells.push({ x: seg.x, y: seg.y, w: seg.w || 0, size: size,
+              bold: !!seg.bold, italic: !!seg.italic,
+              texts: [String(seg.text).trim()] });
+          });
+        row.cells.forEach(function (c) { c.text = c.texts.join(' ').replace(/\s+/g, ' '); });
+        row.text = row.cells.map(function (c) { return c.text; }).join(' ');
+      });
+      var multiRows = rows.filter(function (r) { return r.cells.length >= 2; }).length;
+      var numberedRows = rows.filter(function (r) {
+        return /^\d{1,3}(\s|[.)\u3001])/.test(r.text.trim());
+      }).length;
+      var isTable = (rows.length === 1 && multiRows === 1) ||
+        (rows.length >= 3 && multiRows >= 2 &&
+          (multiRows >= Math.ceil(rows.length / 3) || numberedRows >= 3));
+      if (!isTable) return null;
+      var blockRight = block.x + Math.max(1, block.w ||
+        Math.max.apply(null, lines.map(function (l) { return l.x + l.w; })) - block.x);
+      var colStarts = [];
+      rows.forEach(function (r) { r.cells.forEach(function (c) {
+        if (!colStarts.some(function (x) { return Math.abs(x - c.x) <= 8; }))
+          colStarts.push(c.x);
+      }); });
+      colStarts.sort(function (a, b) { return a - b; });
+      var units = [];
+      rows.forEach(function (row, ri) {
+        var next = rows[ri + 1];
+        row.cells.forEach(function (c) {
+          var top = c.y + c.size;
+          var bottom = next ? Math.min(c.y - c.size * 0.25,
+            next.y + (next.cells[0] ? next.cells[0].size : c.size) + 2)
+            : Math.min(c.y - c.size * 0.25,
+              block.y != null ? block.y : c.y - c.size * 0.25);
+          var nextCol = colStarts.find(function (x) { return x > c.x + 12; });
+          var w = Math.max(c.w, (nextCol ? nextCol - 6 : blockRight) - c.x, 24);
+          /* 續行：單格列、起點在非首欄、無編號 → 說明欄換行，併回上一格 */
+          var prev = units.filter(function (u) {
+            return Math.abs(u.x - c.x) <= 8;
+          }).pop();
+          if (row.cells.length === 1 && c.x > block.x + 20 && prev &&
+              !/^\d{1,3}(\s|[.)\u3001])/.test(c.text)) {
+            prev.text += ' ' + c.text;
+            var prevTop = prev.y + prev.h;
+            prev.y = Math.min(prev.y, bottom);
+            prev.h = Math.max(prevTop, top) - prev.y;
+            prev.lines.push({ x: c.x, y: c.y, w: c.w, size: c.size });
+            return;
+          }
+          units.push({ x: c.x, y: bottom, w: w,
+            h: Math.max(c.size * 1.25, top - bottom),
+            fontSize: c.size, lineHeight: block.lineHeight || 1.25,
+            bold: c.bold, italic: c.italic, tableCell: true,
+            lines: [{ x: c.x, y: c.y, w: c.w, size: c.size }],
+            text: c.text });
+        });
+      });
+      return units.length >= 2 ? units : null;
+    })();
+    if (tableUnits) return tableUnits;
     if (lines.length < 2) return null;
     var bw = Math.max(1, block.w || Math.max.apply(null, lines.map(function (l) {
       return l.x + l.w; })) - block.x);

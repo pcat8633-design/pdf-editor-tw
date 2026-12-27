@@ -49,7 +49,7 @@ function stripComments(src) {
 }
 function strictUnwiredPrefs(ROOT, prefKeys) {
   const files = fs.readdirSync(path.join(ROOT, 'src/renderer'))
-    .filter(f => f.endsWith('.js') && f !== 'acad-ts.min.js').map(f => 'src/renderer/' + f)
+    .filter(f => f.endsWith('.js')).map(f => 'src/renderer/' + f)
     .concat(fs.readdirSync(path.join(ROOT, 'src'))
       .filter(f => f.endsWith('.js') && f !== 'v8-core.js').map(f => 'src/' + f));
   const texts = files.map(f => stripComments(fs.readFileSync(path.join(ROOT, f), 'utf8')));

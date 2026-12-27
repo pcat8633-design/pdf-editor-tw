@@ -51,7 +51,7 @@ for (const name of fs.readdirSync(rendererDir)) {
 /* src/ 共用核心（renderer 以 <script src="../x.js"> 載入者） */
 const coreFiles = ['content-rewrite.js', 'barcode.js', 'v8-core.js', 'v9-core.js',
   'llm-core.js', 'image-core.js', 'engine.js', 'export-core.js', 'core2.js', 'core3.js',
-  'v6-core.js', 'v7-core.js', 'dxf-core.js', 'print-core.js', 'callout-core.js', 'stamp-core.js', 'search-core.js', 'agent-core.js', 'ai-bookmark-core.js', 'ai-convert-core.js', 'ai-presentation-core.js', 'i18n-core.js'];
+  'v6-core.js', 'v7-core.js', 'print-core.js', 'callout-core.js', 'stamp-core.js', 'search-core.js', 'agent-core.js', 'ai-bookmark-core.js', 'ai-convert-core.js', 'image-cad-core.js', 'i18n-core.js'];
 for (const name of coreFiles)
   copyFile(path.join(root, 'src', name), path.join(out, 'lib', name));
 
@@ -113,7 +113,7 @@ function scanLibRefs(rel) {
   }
 }
 for (const name of fs.readdirSync(out)) {
-  if (/\.(js|html)$/.test(name) && name !== 'acad-ts.min.js') scanLibRefs(name);
+  if (/\.(js|html)$/.test(name)) scanLibRefs(name);
 }
 for (const name of fs.readdirSync(path.join(out, 'lib'))) {
   if (/\.js$/.test(name)) scanLibRefs(path.join('lib', name));
@@ -123,7 +123,7 @@ if (libMissing.size)
 /* 打包驗證（啟動 gate）：dist 不得殘留 node_modules 路徑或裸 import
    （v12.9.0 裸 vendor-libs import 導致 app.js 整支載入失敗、開不了檔；
    單/雙引號、靜態 from、side-effect import、動態 import() 都要攔，
-   頂層與 lib/ 都查；acad-ts.min.js 為第三方 bundle 除外）。
+   頂層與 lib/ 都查）。
    版號字串必須與 package.json 一致，舊前端混入直接失敗。 */
 const pkgVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
 /* specifier 只允許模組路徑字元，避免誤判字串裡的 from" type=" 之類文字 */
@@ -135,7 +135,7 @@ function checkFrontendFile(rel) {
   if (m) throw new Error('dist-tauri/' + rel + ' 裸 import ' + m[0] + '（module 載入會失敗，須改 ./ 相對路徑）');
 }
 for (const name of fs.readdirSync(out)) {
-  if (/\.(js|html)$/.test(name) && name !== 'acad-ts.min.js') checkFrontendFile(name);
+  if (/\.(js|html)$/.test(name)) checkFrontendFile(name);
 }
 for (const name of fs.readdirSync(path.join(out, 'lib'))) {
   if (/\.js$/.test(name)) checkFrontendFile(path.join('lib', name));

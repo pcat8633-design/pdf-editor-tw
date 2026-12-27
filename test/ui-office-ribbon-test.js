@@ -58,18 +58,17 @@ app.whenReady().then(async () => {
     const group=panel.querySelector('.office-convert-group');
     const word=panel.querySelector('[data-act="exportDocx"]');
     const excel=panel.querySelector('[data-act="exportXlsx"]');
-    const cad=panel.querySelector('[data-act="cadToPdf"]');
     const info=b=>b?{text:b.innerText.replace(/\\s+/g,' ').trim(),w:b.getBoundingClientRect().width,
       h:b.getBoundingClientRect().height,x:b.getBoundingClientRect().left,
       icon:b.querySelector('use')?.getAttribute('href'),
       inSplit:!!b.closest('.split-menu')}:null;
     return {visible:panel.offsetParent!==null, groupLabel:group?.querySelector('.glabel')?.textContent,
-      word:info(word), excel:info(excel), cadX:cad?.getBoundingClientRect().left};
+      word:info(word), excel:info(excel)};
   })()`);
   ok(state.visible && ['Office 轉換','Office Conversion'].includes(state.groupLabel), 'Office 轉換群組可見 ' + JSON.stringify(state));
   ok(state.word && state.word.icon === '#i-word-convert' && /(PDF 轉 Word|PDF to Word)/.test(state.word.text) && /(保留版面表格|Keep layout)/.test(state.word.text) && !state.word.inSplit, 'Word 大按鈕圖示副標不在下拉');
   ok(state.excel && state.excel.icon === '#i-excel-convert' && /(PDF 轉 Excel|PDF to Excel)/.test(state.excel.text) && /(保留表格樣式|Keep table styles)/.test(state.excel.text) && !state.excel.inSplit, 'Excel 大按鈕圖示副標不在下拉');
-  ok(state.word.x < state.excel.x && state.excel.x < state.cadX, '排列 Word→Excel→CAD');
+  ok(state.word.x < state.excel.x, '排列 Word→Excel（CAD 已取消）');
   ok(state.word.w >= 88 && state.excel.w >= 88 && state.word.h >= 60, '大按鈕尺寸足夠');
   for (const [act, title] of [['exportDocx', 'Word'], ['exportXlsx', 'Excel']]) {
     ok(await clickAt(`[data-panel="convert"] [data-act="${act}"]`), '真實滑鼠點 PDF 轉 ' + title);

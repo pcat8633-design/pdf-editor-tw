@@ -74,7 +74,13 @@
         String(get('reasoningEffort', 'llmReasoningEffort') || '').toLowerCase()) >= 0
         ? String(get('reasoningEffort', 'llmReasoningEffort')).toLowerCase() : '',
       maxTokens: Math.max(0, Math.min(32768,
-        parseInt(get('maxTokens', 'llmMaxTokens'), 10) || 0))
+        parseInt(get('maxTokens', 'llmMaxTokens'), 10) || 0)),
+      /* #238 表格還原第3步：固定 JSON 規格限制（只送 llama.cpp，
+         雲端/Ollama 規格不一不亂送）；非物件視為未指定 */
+      jsonSchema: (function () {
+        var v = get('jsonSchema', 'llmJsonSchema');
+        return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+      })()
     };
     return cfg;
   }
@@ -119,6 +125,9 @@
        雲端模型不能因本機防卡死參數被弄壞；雲端維持不送、由服務商預設。 */
     if (cfg.maxTokens > 0 && cfg.engine === 'llama')
       body.max_tokens = cfg.maxTokens;
+    if (cfg.engine === 'llama' && cfg.jsonSchema)
+      body.response_format = { type: 'json_schema',
+        json_schema: { name: 'table_spec', schema: cfg.jsonSchema } };
     /* #138 只對內建 llama.cpp 送思考強度（雲端 API 參數規格不一，
        不亂送）：reasoning_effort 給支援該欄位的 template，
        chat_template_kwargs.enable_thinking 給 Qwen 類 template，

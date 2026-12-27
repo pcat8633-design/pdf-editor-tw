@@ -12,7 +12,7 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
 
 const html = read('src/renderer/index.html');
 const rendererFiles = fs.readdirSync(path.join(ROOT, 'src/renderer'))
-  .filter(f => f.endsWith('.js') && f !== 'acad-ts.min.js');
+  .filter(f => f.endsWith('.js'));
 const rendererSrc = rendererFiles.map(f => read('src/renderer/' + f)).join('\n');
 
 /* --- ribbon 入口 --- */
