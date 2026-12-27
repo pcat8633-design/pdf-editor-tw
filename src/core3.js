@@ -978,9 +978,28 @@
     var norm = [];
     (items || []).forEach(function (it) {
       if (!it || !it.str || !it.transform) return;
-      var size = Math.abs(it.transform[3]) || it.height || 12;
-      var rec = { str: it.str, x: it.transform[4], y: it.transform[5],
-        w: it.width || it.str.length * size * 0.6, size: size,
+      /* 旋轉文字（圖面標籤）：transform 的 b/c 是方向，舊版只取 |d|
+         當字級、把 width 當水平寬，斜向標籤的框完全錯位，翻譯取代
+         遮不住原文、譯文與中文重疊。改算方向/字級/四角 quad 與
+         軸對齊 bbox，遮蓋以 quad 多邊形為準。 */
+      var tr = it.transform;
+      var size = Math.hypot(tr[0], tr[1]) || Math.abs(tr[3]) || it.height || 12;
+      var ux = size ? tr[0] / size : 1, uy = size ? tr[1] / size : 0;
+      if (!isFinite(ux) || !isFinite(uy) || (Math.abs(ux) < 1e-6 && Math.abs(uy) < 1e-6)) { ux = 1; uy = 0; }
+      var angle = Math.atan2(uy, ux) * 180 / Math.PI;
+      var tw = it.width || it.str.length * size * 0.6;
+      var ox = tr[4], oy = tr[5], vx = -uy, vy = ux;
+      var quad = [
+        [ox - vx * size * 0.28 - ux * 1, oy - vy * size * 0.28 - uy * 1],
+        [ox + ux * (tw + 1) - vx * size * 0.28, oy + uy * (tw + 1) - vy * size * 0.28],
+        [ox + ux * (tw + 1) + vx * size * 1.08, oy + uy * (tw + 1) + vy * size * 1.08],
+        [ox - ux * 1 + vx * size * 1.08, oy - uy * 1 + vy * size * 1.08]];
+      var xs = quad.map(function (q) { return q[0]; }), ys = quad.map(function (q) { return q[1]; });
+      var bx = Math.min.apply(null, xs), by = Math.min.apply(null, ys);
+      var rec = { str: it.str, x: ox, y: oy, w: tw, size: size,
+        angle: angle, quad: quad, bx: bx, by: by,
+        bw: Math.max.apply(null, xs) - bx, bh: Math.max.apply(null, ys) - by,
+        perp: -uy * ox + ux * oy, along: ux * ox + uy * oy,
         fontName: it.fontName || '' };
       if (it.str.trim()) norm.push(rec); else spaces.push(rec);
     });
@@ -988,22 +1007,25 @@
     norm.sort(function (a, b) { return b.y - a.y || a.x - b.x; });
     var lines = [];
     norm.forEach(function (it) {
-      var line = lines.find(function (l) { return Math.abs(l.y - it.y) <= Math.max(2, it.size * 0.45); });
-      if (!line) { line = { y: it.y, items: [] }; lines.push(line); }
+      var line = lines.find(function (l) {
+        return Math.abs(l.angle - it.angle) <= 3 &&
+          Math.abs(l.perp - it.perp) <= Math.max(2, it.size * 0.45);
+      });
+      if (!line) { line = { y: it.y, angle: it.angle, perp: it.perp, items: [] }; lines.push(line); }
       line.items.push(it);
     });
     var leaderRe = /\.{3,}|…{2,}|·{3,}/;
     var segments = [];
     lines.forEach(function (line) {
-      line.items.sort(function (a, b) { return a.x - b.x; });
+      line.items.sort(function (a, b) { return a.along - b.along; });
       var seg = null;
       line.items.forEach(function (it) {
         var join = false;
         if (seg) {
-          var gap = it.x - (seg.x + seg.w);
+          var gap = it.along - seg.alongEnd;
           var segText = seg.parts.map(function (p) { return p.str; }).join(' ');
           // 定位空白（tab）橫跨間隔 = 同一行排版（章標題→頁碼），不是欄位
-          var bridged = spaces.some(function (sp) {
+          var bridged = Math.abs(it.angle) <= 3 && spaces.some(function (sp) {
             return Math.abs(sp.y - it.y) <= Math.max(2, it.size * 0.45) &&
               sp.x <= seg.x + seg.w + 2 && sp.x + sp.w >= it.x - 2;
           });
@@ -1012,13 +1034,30 @@
             (gap <= 72 && (leaderRe.test(segText) || leaderRe.test(it.str)));
         }
         if (!join) {
-          seg = { x: it.x, y: it.y, w: it.w, size: it.size, parts: [it] };
+          seg = { x: it.bx, y: it.by + it.size * 0.25, w: it.bw,
+            size: it.size, angle: it.angle, parts: [it],
+            alongEnd: it.along + it.w };
           segments.push(seg);
         } else {
           seg.parts.push(it);
-          seg.w = Math.max(seg.w, it.x + it.w - seg.x);
+          seg.alongEnd = Math.max(seg.alongEnd, it.along + it.w);
           seg.size = Math.max(seg.size, it.size);
         }
+        /* seg 框 = 所有 part quad 的軸對齊 bbox（旋轉標籤也框得住） */
+        var qx = [], qy = [];
+        seg.parts.forEach(function (pp) { pp.quad.forEach(function (q) {
+          qx.push(q[0]); qy.push(q[1]); }); });
+        if (Math.abs(seg.angle || 0) <= 3) {
+          seg.x = Math.min.apply(null, seg.parts.map(function (pp) { return pp.x; }));
+          seg.w = Math.max.apply(null, seg.parts.map(function (pp) {
+            return pp.x + pp.w; })) - seg.x;
+          seg.y = seg.parts[0].y;
+        } else {
+          seg.x = Math.min.apply(null, qx);
+          seg.w = Math.max.apply(null, qx) - seg.x;
+          seg.y = Math.min.apply(null, qy) + seg.size * 0.25;
+        }
+        seg.quad = seg.parts.map(function (pp) { return pp.quad; });
       });
     });
     segments.forEach(function (seg) {
@@ -1043,10 +1082,10 @@
       var maxGap = 0;
       for (var i = 1; i < seg.parts.length; i++) {
         var prev = seg.parts[i - 1];
-        maxGap = Math.max(maxGap, seg.parts[i].x - (prev.x + prev.w));
+        maxGap = Math.max(maxGap, seg.parts[i].along - (prev.along + prev.w));
       }
       seg.tabular = seg.parts.length >= 2 && maxGap >= seg.size * 0.85;
-      seg.hasColumnNeighbor = segments.some(function (o) {
+      seg.hasColumnNeighbor = Math.abs(seg.angle || 0) <= 3 && segments.some(function (o) {
         return o !== seg && Math.abs(o.y - seg.y) <= Math.max(2, seg.size * 0.45);
       });
     });
@@ -1054,7 +1093,7 @@
     var blocks = [];
     segments.forEach(function (seg) {
       var best = null;
-      if (!seg.leader && !seg.tabular && !seg.hasColumnNeighbor) blocks.forEach(function (b) {
+      if (!seg.leader && !seg.tabular && !seg.hasColumnNeighbor && Math.abs(seg.angle || 0) <= 3) blocks.forEach(function (b) {
         var last = b.lines[b.lines.length - 1];
         if (last.leader || last.tabular || last.hasColumnNeighbor) return; // 目錄/表格逐行獨立
         var gap = last.y - seg.y;
@@ -1074,11 +1113,22 @@
         best.h = (best.top - best.y);
       } else {
         blocks.push({ x: seg.x, y: seg.y - seg.size * 0.25, w: seg.w,
-          top: seg.y + seg.size, h: seg.size * 1.25, fontSize: seg.size, lines: [seg] });
+          top: seg.y - seg.size * 0.25 + Math.max(seg.size * 1.25,
+            (seg.parts[0] ? seg.parts[0].bh : 0) +
+            (seg.parts.length > 1 ? seg.size : 0)),
+          h: seg.size * 1.25, fontSize: seg.size, angle: seg.angle || 0,
+          lines: [seg] });
       }
       var blk = best || blocks[blocks.length - 1];
-      blk.top = Math.max.apply(null, blk.lines.map(function (l) { return l.y + l.size; }));
+      blk.top = Math.max.apply(null, blk.lines.map(function (l) {
+        return Math.max(l.y + l.size,
+          Math.max.apply(null, l.parts.map(function (pp) { return pp.by + pp.bh; })));
+      }));
       blk.h = blk.top - blk.y;
+      blk.angle = blk.lines[0].angle || 0;
+      blk.coverPolys = [];
+      blk.lines.forEach(function (l) { l.parts.forEach(function (pp) {
+        blk.coverPolys.push(pp.quad); }); });
     });
     /* 不變量：區塊覆蓋框不得涵蓋不屬於它的文字，否則編輯/覆蓋/翻譯取代時
        會把別人的字一起擦掉。涵蓋到就拆回逐行區塊。 */
@@ -1092,7 +1142,10 @@
       if (!coversForeign) { safe.push(b); return; }
       b.lines.forEach(function (seg) {
         safe.push({ x: seg.x, y: seg.y - seg.size * 0.25, w: seg.w,
-          top: seg.y + seg.size, h: seg.size * 1.25, fontSize: seg.size, lines: [seg] });
+          top: seg.y + seg.size, h: seg.size * 1.25, fontSize: seg.size,
+          angle: seg.angle || 0,
+          coverPolys: seg.parts.map(function (pp) { return pp.quad; }),
+          lines: [seg] });
       });
     });
     blocks = safe;

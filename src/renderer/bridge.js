@@ -786,6 +786,22 @@
       });
       return convertResultToPdf(r);
     },
+    cadStatus: function (prefs) {
+      prefs = prefs || {};
+      return invoke('cad_status', { autocadPath: prefs.cadAutoCadPath || null,
+        odaPath: prefs.cadOdaPath || null });
+    },
+    cadDwgToPdf: function (name, bytes, prefs) {
+      prefs = prefs || {};
+      return invoke('dwg_to_pdf', { name: name, base64: bytesToBase64(bytes),
+        autocadPath: prefs.cadAutoCadPath || null, odaPath: prefs.cadOdaPath || null });
+    },
+    cadDxfToDwg: function (name, dxfText, prefs) {
+      prefs = prefs || {};
+      return invoke('dxf_to_dwg', { name: name, dxfText: dxfText,
+        version: prefs.cadDefaultDwgVersion || 'ACAD2018',
+        autocadPath: prefs.cadAutoCadPath || null, odaPath: prefs.cadOdaPath || null });
+    },
     scannerList: function () { return invoke('scanner_list'); },
     scannerScan: async function (opts) {
       var r = await invoke('scanner_scan', { opts: opts || {} });

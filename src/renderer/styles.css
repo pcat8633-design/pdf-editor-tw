@@ -1491,3 +1491,163 @@ body.ribbon-label-icon-only .zoom-fit{min-width:calc(var(--rb-icon-lg)*.9 + 14px
   box-shadow:0 8px 28px rgba(0,0,0,.28);backdrop-filter:blur(6px);word-break:break-all}
 #model-loaded-toast.model-loaded-toast-show{opacity:1;transform:translate(-50%,0)}
 #model-loaded-toast.model-loaded-toast-hide{opacity:0;transform:translate(-50%,8px)}
+
+/* ===== wang 核准預覽圖新 UI（2026-12-27）：深藍漸層標題列、紅檔案頁籤、
+   白底功能區、左縮圖卡片、淺藍灰文件區、右 AI 大面板卡片、狀態列 ===== */
+:root{--brand-1:#0a3a68;--brand-2:#0e5f9e;--brand-3:#1283b8;
+  --accent:#0f6fd6;--accent-dark:#0b5cb8;--canvas:#d7e1ec;
+  --ribbon:#f2f6fb;--ribbon-panel:#ffffff;--rail:#f7fafc;--panel:#f7fafc;
+  --border:#dbe4ef;--btn-hover:#e8f1fc;--btn-border:#bcd4f2;--btn-active:#d6e7fb;
+  --doctab:#dbe5f0;--status:#f2f6fb;--side-w:216px}
+body.dark{--canvas:#2b3038;--ribbon:#232830;--ribbon-panel:#2b3038;--rail:#20242b;
+  --panel:#262b33;--border:#3d434e;--doctab:#31363f;--status:#232830}
+/* 標題列 */
+#titlebar{height:54px;padding:0 14px;gap:10px;color:#fff;
+  background:linear-gradient(90deg,var(--brand-1),var(--brand-2) 55%,var(--brand-3));
+  box-shadow:0 2px 10px rgba(10,58,104,.35)}
+#appicon .ic-app{width:34px;height:34px;color:#ffd94d;stroke-width:1.4}
+#brand{display:flex;flex-direction:column;line-height:1.15;margin-right:6px;flex:none}
+#brand b{font-size:19px;letter-spacing:.02em;color:#fff}
+#brand small{font-size:11px;color:rgba(255,255,255,.82)}
+#titlebar .qa-btn{color:#fff;border-radius:8px;padding:7px 8px;background:rgba(255,255,255,.10)}
+#titlebar .qa-btn:hover{background:rgba(255,255,255,.22);border-color:rgba(255,255,255,.35)}
+#docname{color:rgba(255,255,255,.85)}
+#ql-input{width:min(340px,30vw);height:36px;border:none;border-radius:999px;
+  padding:6px 16px;font-size:13px;background:#fff;color:#234;box-shadow:inset 0 0 0 1px rgba(255,255,255,.6)}
+#ui-lang-quick{height:36px;border-radius:999px;padding:4px 14px;background:rgba(255,255,255,.14);
+  color:#fff;border-color:rgba(255,255,255,.35);font-size:13px}
+#ui-lang-quick:hover{background:rgba(255,255,255,.24)}
+@media (max-width:1280px){#brand small{display:none}#ql-input{width:180px}}
+@media (max-width:980px){#brand{display:none}#quick-access .qa-btn:nth-child(n+6){display:none}}
+/* 功能區頁籤 */
+#ribbon{background:var(--ribbon);border-bottom:1px solid var(--border)}
+#tabs{padding:6px 12px 0;gap:2px;background:var(--ribbon)}
+.tab{padding:8px 14px 9px;font-size:14px;border-radius:10px 10px 0 0;color:#33475e}
+body.dark .tab{color:var(--text)}
+.tab:hover{background:#e3edf8}
+#tabs .tab.active{background:#fff!important;color:var(--accent-dark);box-shadow:inset 0 3px 0 var(--accent),0 -2px 8px rgba(15,80,150,.08)}
+body.dark .tab.active{background:var(--ribbon-panel)}
+.tab-file{background:#d32f2f;color:#fff;font-weight:700;border-radius:10px;margin:0 8px 4px 0;padding:8px 18px}
+.tab-file:hover{background:#b71c1c}
+.tab[data-tab="ai"]{color:#6d28c9;font-weight:700}
+.tab[data-tab="ai"].active{background:#fff!important;color:#6d28c9;box-shadow:inset 0 3px 0 #8b5cf6}
+.tab-tools{background:transparent}
+.panel{background:#fff;padding:6px 12px 4px;border-top:1px solid var(--border);
+  box-shadow:0 4px 14px rgba(15,60,110,.06)}
+body.dark .panel{background:var(--ribbon-panel)}
+.panel .group{border-right:1px solid #e3ebf4;padding:0 12px}
+.rb-lg,.rb-sm{border-radius:10px}
+.rb-lg:hover,.rb-sm:hover{background:var(--btn-hover);border-color:var(--btn-border)}
+.rb-lg.active,.rb-sm.active{background:#e1efff;border-color:var(--accent);color:var(--accent-dark);
+  box-shadow:inset 0 0 0 1px var(--accent)}
+.rb-lg .ic,.rb-sm .ic{color:#2c4a68}
+.glabel{color:#8aa0b5;font-size:11.5px;padding-top:3px}
+/* 文件分頁 */
+#doctab-bar{background:var(--canvas);padding:8px 12px 0;border-bottom:none}
+.doctab{border:none;border-radius:10px 10px 0 0;padding:8px 10px 8px 16px;font-size:13px;
+  background:rgba(255,255,255,.45);color:#5a7186}
+.doctab.active{background:#fff;color:#17344f;font-weight:700;box-shadow:0 -3px 10px rgba(15,60,110,.10)}
+body.dark .doctab.active{background:var(--card);color:var(--text)}
+#doctab-new{background:#fff;border-radius:50%;width:28px;height:28px;min-width:28px;
+  box-shadow:0 1px 5px rgba(15,60,110,.18);margin-bottom:4px}
+/* 左側圖示列＋縮圖 */
+#sidebar{background:#fff;border-right:1px solid var(--border)}
+body.dark #sidebar{background:var(--panel)}
+#side-rail{width:60px;background:var(--rail);border-right:1px solid var(--border);padding:8px 4px}
+#side-tabs button,#doc-options button{border-radius:12px;padding:8px 2px;margin:1px 0;color:#5a7186}
+#side-tabs button.active{background:#e1efff;color:var(--accent-dark);box-shadow:inset 0 0 0 1.5px var(--accent)}
+#side-tabs button.active::before{display:none}
+#side-body{background:#fff}
+body.dark #side-body{background:var(--panel)}
+#pane-head{padding:12px 14px 8px;font-size:15px;border-bottom:none}
+.thumb{padding:10px 16px}
+.thumb canvas{border-radius:6px;box-shadow:0 3px 12px rgba(20,50,90,.22);border:1px solid #e0e8f2}
+.thumb.current{background:transparent}
+.thumb.current canvas{outline:2.5px solid var(--accent);outline-offset:2px}
+.thumb .pnum{margin-top:7px;color:#7d93a9}
+/* 文件區 */
+#viewer-wrap{background:var(--canvas)}
+#page-holder,#page-holder2{box-shadow:0 10px 34px rgba(20,50,90,.28);border-radius:3px}
+#welcome{background:linear-gradient(180deg,#fff,#eef4fb);border-radius:16px;margin:26px auto;
+  box-shadow:0 10px 34px rgba(20,50,90,.14)}
+.welcome-card{border-radius:14px;box-shadow:0 3px 12px rgba(20,50,90,.08)}
+.welcome-card:hover{border-color:var(--accent)}
+/* 右側 AI 大面板 */
+#ai-dock{width:min(400px,34vw);min-width:320px;flex:none;background:#f4f8fc;
+  border-left:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+#ai-dock[hidden]{display:none}
+body.dark #ai-dock{background:var(--panel)}
+#ai-dock-head>span::before{content:'✦ ';color:#6d28c9}
+#ai-dock-head{display:flex;align-items:center;justify-content:space-between;
+  padding:14px 18px 10px;font-size:17px;font-weight:800;color:#17344f}
+body.dark #ai-dock-head{color:var(--text)}
+#ai-dock-close{border:none;background:transparent;border-radius:8px;padding:5px 7px;color:var(--muted)}
+#ai-dock-close:hover{background:var(--btn-hover)}
+#ai-dock-body{flex:1;overflow-y:auto;min-height:0;padding:0 14px 16px}
+#ai-dock #side-ai{display:block;overflow:visible}
+#ai-dock #ai-pane-body{padding:0}
+#ai-dock .ai-tabs{display:flex;flex-wrap:wrap;gap:4px;background:#e6eef7;border-radius:12px;padding:4px;margin-bottom:12px}
+body.dark #ai-dock .ai-tabs{background:#2e3540}
+#ai-dock .ai-tab{flex:1 1 auto;border:none;background:transparent;border-radius:9px;
+  padding:8px 6px;font-size:13px;color:#4a637c;white-space:nowrap}
+#ai-dock .ai-tab.active{background:#fff;color:var(--accent-dark);font-weight:700;
+  box-shadow:0 2px 8px rgba(15,60,110,.14)}
+body.dark #ai-dock .ai-tab.active{background:var(--card)}
+#ai-dock .mm-status-card,#ai-dock .mm-llama-box,#ai-dock .mm-box{
+  background:#fff;border:1px solid var(--border);border-radius:16px;padding:16px;
+  box-shadow:0 4px 16px rgba(20,60,110,.07)}
+body.dark #ai-dock .mm-status-card,body.dark #ai-dock .mm-llama-box{background:var(--card)}
+#ai-dock .mm-seg{display:flex;background:#e6eef7;border-radius:12px;padding:4px;gap:4px}
+body.dark #ai-dock .mm-seg{background:#2e3540}
+#ai-dock .mm-seg button{flex:1;border:none;background:transparent;border-radius:9px;
+  min-height:42px;font-size:13.5px;color:#4a637c}
+#ai-dock .mm-seg button.mm-seg-on{background:var(--accent);color:#fff;font-weight:700;
+  box-shadow:0 3px 10px rgba(15,111,214,.35)}
+#ai-dock select,#ai-dock input[type=text],#ai-dock textarea{border-radius:10px;min-height:40px}
+#ai-dock #ai-llama-start{background:var(--accent);color:#fff;border-color:var(--accent);
+  border-radius:12px;min-height:44px;padding:8px 22px;font-weight:700;flex:1}
+#ai-dock #ai-llama-stop{border-radius:12px;min-height:44px;padding:8px 22px;flex:1;
+  color:#c62828;border-color:#f0b4b4;background:#fff5f5}
+#ai-dock #ai-llama-stop:disabled{color:var(--muted);border-color:var(--border);background:var(--panel)}
+#ai-dock #ai-result{border-radius:14px;border:1px solid var(--border);background:#fff;padding:14px}
+body.dark #ai-dock #ai-result{background:var(--card)}
+@media (max-width:1100px){#ai-dock{width:320px;min-width:290px}}
+/* 屬性窗格/對話框/模型管理卡片 */
+#props{background:#f4f8fc}
+#modal{border-radius:16px;box-shadow:0 22px 60px rgba(10,40,80,.35)}
+#modal h3{background:linear-gradient(90deg,var(--brand-1),var(--brand-2));color:#fff;border-bottom:none}
+#mm-panel{border-radius:18px;box-shadow:0 22px 60px rgba(10,40,80,.35)}
+.mm-item{border-radius:16px}
+button{border-radius:9px}
+input,select,textarea{border-radius:9px}
+/* 狀態列 */
+#statusbar{height:38px;padding:3px 14px;background:var(--status);border-top:1px solid var(--border)}
+.sb-btn{border-radius:8px;padding:4px 9px}
+.sb-btn.active{background:var(--accent);color:#fff;font-weight:700}
+#status-msg{color:#2e7d4f;font-weight:600}
+#model-loaded-toast{bottom:52px;background:rgba(16,32,52,.82);padding:12px 24px;font-size:14.5px}
+/* Ribbon 高 DPI／窄視窗／大圖示跑版修正（wang 2026-12-27 檢核清單）：
+   1) 僅文字模式圖示已隱藏，窄視窗/rb-fit 不得再藏標籤變空白按鈕；
+      逐顆自訂按鈕標籤豁免收納隱藏，但「僅圖示」模式仍照使用者選擇隱藏。
+   2) 小按鈕高度隨圖示變數自適應，大/特大圖示不被固定 24px 壓扁。
+   3) 「更多」按鈕貼齊功能區底部，不向下遮文件分頁列。
+   4) 窄視窗狀態列藏次要元素，狀態訊息保底 120px 不被擠成 0。 */
+body.ribbon-label-text-only .panel .rb-sm .rb-label,
+body:not(.ribbon-label-icon-only) .panel .rb-sm.rb-custom-size .rb-label{
+  display:inline !important}
+body.ribbon-label-text-only .panel .rb-lg .rb-label,
+body:not(.ribbon-label-icon-only) .panel .rb-lg.rb-custom-size .rb-label{
+  display:-webkit-box !important}
+body.ribbon-label-text-only .panel .rb-lg .rb-label,
+body:not(.ribbon-label-icon-only) .panel .rb-lg.rb-custom-size .rb-label{
+  -webkit-line-clamp:4}
+.rb-sm{height:auto;min-height:calc(var(--rb-icon-sm,18px) + 6px)}
+#ribbon-more{top:auto;bottom:14px;margin-top:0}
+@media (max-width:1120px){
+  #zoom-slider,#tool-label,#engine-label{display:none}
+  #statusbar{gap:4px;padding:2px 6px}
+  .sb-btn{padding:3px 2px;font-size:12px}
+  #statusbar [data-act="fitW"],#statusbar [data-act="fitP"],
+  #statusbar [data-act="actualSize"]{display:none}
+  #status-msg{flex:1 1 120px;min-width:120px}
+}

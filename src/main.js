@@ -7,7 +7,7 @@ let win = null;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1024, minHeight: 640,
-    title: 'PWD-Editor v12.10.30',
+    title: 'PWD-Editor v12.10.31',
     // Windows 工作列/標題列圖示：明確指定，避免退回通用視窗圖示
     icon: path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png'),
     skipTaskbar: false,
@@ -436,6 +436,21 @@ ipcMain.handle('office-to-pdf', async (_e, name, bytes) => {
   const { html, title } = await office.officeFileToHtml(name, Buffer.from(bytes));
   return { bytes: await htmlToPdfBytes(html), title: title || name.replace(/\.[^.]+$/, '') };
 });
+/* CAD 雙向（Electron 備援）：外部引擎偵測在 Tauri Rust 版；Electron
+   誠實走內建 DXF，DWG 明說需 Tauri 版＋AutoCAD/ODA，不假裝能轉。 */
+ipcMain.handle('cad-status', async () => ({ hasAutoCad: false, autoCadPath: null,
+  hasOda: false, odaPath: null, engine: 'builtin' }));
+ipcMain.handle('cad-dwg-to-pdf', async (_e, name, bytes) => {
+  const ext = String(name).split('.').pop().toLowerCase();
+  if (ext === 'dxf') return { engine: 'builtin',
+    dxfText: Buffer.from(bytes).toString('utf8'),
+    title: String(name).replace(/\.[^.]+$/, ''),
+    note: '已用內建 DXF 渲染轉 PDF（線條/圓/文字/圖層）。' };
+  throw new Error('Electron 備援版無法直接轉 DWG。請用 Windows Tauri 版並安裝免費 ODA File Converter，或在偏好設定「CAD 轉換」指定 AutoCAD 路徑；DXF 檔可直接轉。原檔未被刪除或覆寫。');
+});
+ipcMain.handle('cad-dxf-to-dwg', async (_e, name) => ({ engine: 'builtin', ext: 'dxf',
+  title: String(name).replace(/\.[^.]+$/, ''),
+  note: 'Electron 備援版沒有 ODA File Converter，無法封裝 DWG，已改存 DXF（內容相同，CAD 都能開）。' }));
 ipcMain.handle('scanner-list', async () => require('./scanner.js').listScanners());
 ipcMain.handle('scanner-scan', async (_e, opts) => {
   const r = await require('./scanner.js').scanPage(opts || {});

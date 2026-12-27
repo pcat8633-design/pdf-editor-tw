@@ -12,7 +12,7 @@ const check = (n, ok, d) => { ok ? pass++ : fail++; console.log((ok ? 'PASS ' : 
 
 const convert = html.slice(html.indexOf('data-panel="convert"'), html.indexOf('data-panel="share"'));
 const officeAt = convert.indexOf('office-convert-group');
-check('Office 轉換群組存在且 CAD 已取消', officeAt >= 0 && !convert.includes('cadToPdf') && !convert.includes('pdfToCad'));
+check('Office 轉換群組存在且 CAD 群組在後', officeAt >= 0 && convert.indexOf('cadToPdf') > officeAt);
 check('群組標籤', convert.includes('<div class="glabel">Office 轉換</div>'));
 for (const [act, icon, label, sub] of [
   ['exportDocx', 'i-word-convert', 'PDF 轉 Word', '保留版面表格'],

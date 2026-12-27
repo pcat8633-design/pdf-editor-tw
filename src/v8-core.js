@@ -68,6 +68,12 @@
       S('exportFormat', '匯出圖片預設格式', 'select', 'png', [['png', 'PNG'], ['jpg', 'JPG']]),
       S('optimizeOnSave', '另存時使用物件串流最佳化', 'checkbox', false)
     ] },
+    { id: 'cad', name: 'CAD 轉換', settings: [
+      S('cadAutoCadPath', 'AutoCAD accoreconsole.exe 路徑（空白=自動偵測）', 'text', ''),
+      S('cadOdaPath', 'ODA File Converter 路徑（空白=自動偵測）', 'text', ''),
+      S('cadDefaultDwgVersion', 'DWG 預設版本', 'select', 'ACAD2018', [['ACAD2010', 'ACAD2010'], ['ACAD2013', 'ACAD2013'], ['ACAD2018', 'ACAD2018']]),
+      S('cadScaleUnit', 'PDF 轉 CAD 座標單位', 'select', 'mm', [['mm', 'mm'], ['cm', 'cm'], ['m', 'm']])
+    ], note: 'DWG 轉換使用你電腦既有的 AutoCAD 或免費 ODA File Converter（外部引擎分級），不內建 DWG 解析；DXF 不需外部工具。' },
     { id: 'print', name: '列印', settings: [
       S('printCopies', '列印預設份數', 'number', 1),
       S('printGrayscale', '列印預設灰階', 'checkbox', false),
