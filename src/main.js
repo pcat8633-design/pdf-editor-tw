@@ -7,7 +7,7 @@ let win = null;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1024, minHeight: 640,
-    title: 'PWD-Editor v12.10.32',
+    title: 'PWD-Editor v12.10.33',
     // Windows 工作列/標題列圖示：明確指定，避免退回通用視窗圖示
     icon: path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png'),
     skipTaskbar: false,

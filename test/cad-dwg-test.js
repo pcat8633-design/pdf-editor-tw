@@ -71,6 +71,49 @@ const ellFlat = Cad.parseDxf(Cad.dxfDocument([{ type: 'ellipse', layer: 'MECH',
 check('無角度直立橢圓仍正確', !!ellFlat && Math.abs(Math.abs(ellFlat.angle) - Math.PI / 2) < 1e-6 &&
   Math.abs(ellFlat.rx - 8) < 1e-6 && Math.abs(ellFlat.ry - 3) < 1e-6, JSON.stringify(ellFlat));
 
+/* rx<ry 且帶 angle：群碼 40 必須 <=1，主軸轉 90° 指向較長軸 */
+const ellTallDxf = Cad.dxfDocument([{ type: 'ellipse', layer: 'MECH', cx: 1, cy: 2,
+  rx: 3, ry: 8, angle: 0.5 }]);
+const ellLines = ellTallDxf.split('\n');
+const ellIdx = ellLines.indexOf('ELLIPSE');
+let ratio40 = null, majorVec = null;
+for (let i = ellIdx + 1; i + 1 < ellLines.length && ellLines[i + 1] !== 'ENDSEC'; i += 2) {
+  if (ellLines[i] === '40') ratio40 = parseFloat(ellLines[i + 1]);
+  if (ellLines[i] === '11') majorVec = [parseFloat(ellLines[i + 1]), parseFloat(ellLines[i + 3])];
+}
+check('rx<ry 橢圓群碼40介於0到1', ratio40 !== null && ratio40 > 0 && ratio40 <= 1 &&
+  Math.abs(ratio40 - 3 / 8) < 1e-6, String(ratio40));
+check('rx<ry 橢圓主軸向量轉90度', !!majorVec &&
+  Math.abs(majorVec[0] - 8 * Math.cos(0.5 + Math.PI / 2)) < 1e-5 &&
+  Math.abs(majorVec[1] - 8 * Math.sin(0.5 + Math.PI / 2)) < 1e-5, JSON.stringify(majorVec));
+const ellTallBack = Cad.parseDxf(ellTallDxf).entities.find(e => e.type === 'ellipse');
+check('rx<ry 橢圓往返形狀不變', !!ellTallBack && Math.abs(ellTallBack.rx - 8) < 1e-5 &&
+  Math.abs(ellTallBack.ry - 3) < 1e-5 &&
+  Math.abs(ellTallBack.angle - (0.5 + Math.PI / 2)) < 1e-5, JSON.stringify(ellTallBack));
+
+/* POINT 往返：parseDxf → dxfDocument → parseDxf 不拋錯、座標保留 */
+const pointSample = ['0','SECTION','2','ENTITIES',
+  '0','POINT','8','SURVEY','10','12.5','20','-3.25','30','0',
+  '0','LINE','8','WALL','10','0','20','0','11','10','21','0',
+  '0','ENDSEC','0','EOF',''].join('\n');
+let pointBack = null, pointErr = null;
+try {
+  pointBack = Cad.parseDxf(Cad.dxfDocument(Cad.parseDxf(pointSample).entities))
+    .entities.find(e => e.type === 'point');
+} catch (err) { pointErr = err; }
+check('POINT 往返不拋錯座標保留', !pointErr && !!pointBack && pointBack.layer === 'SURVEY' &&
+  Math.abs(pointBack.x - 12.5) < 1e-6 && Math.abs(pointBack.y + 3.25) < 1e-6,
+  pointErr ? pointErr.message : JSON.stringify(pointBack));
+/* 未知型別/點數不足不中斷整批匯出 */
+let guardOk = true;
+try {
+  const g = Cad.dxfDocument([{ type: 'unknown-thing', layer: 'X' },
+    { type: 'polyline', layer: 'X', points: [[0, 0]] },
+    { type: 'point', layer: 'X', x: 1, y: 1 }]);
+  guardOk = Cad.parseDxf(g).entities.length === 1;
+} catch (err) { guardOk = false; }
+check('未知圖元防呆不中斷匯出', guardOk);
+
 /* 圖片轉 DXF：腳踏車/濾器模擬圖 → 標準圖層 LWPOLYLINE/CIRCLE */
 function canvas(w, h) {
   const data = new Uint8ClampedArray(w * h * 4);

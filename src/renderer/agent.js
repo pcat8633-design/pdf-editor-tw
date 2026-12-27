@@ -416,8 +416,11 @@ async function execAction(a) {
         w: 320, h: 160, size: 12, color: a.color || '#7e57c2' }, a.page - 1);
       return '第 ' + a.page + ' 頁已加便箋';
     case 'add_annotation':
+      /* 文字註解以 yTop 為準（app.js annBBox/移動/存檔，#306）：
+         只給 y 會讓位置計算壞掉、註解不顯示；yTop = y + 行高。 */
       B.addAnnNoHistory({ type: 'text', text: a.text,
         x: a.x == null ? 48 : a.x, y: a.y == null ? 700 : a.y,
+        yTop: (a.y == null ? 700 : a.y) + 18,
         w: 320, size: 12, color: a.color || '#d32f2f' }, a.page - 1);
       return '第 ' + a.page + ' 頁已加文字註解';
     case 'add_highlight': {
@@ -520,10 +523,63 @@ function parseRangeInput(v, pageCount) {
   });
   return [...new Set(out)].sort((a, b) => a - b);
 }
+/* 擷取頁面表格格線（#306，與 textedit.js extractGridLines 同法）：
+   V8Layer.pageContentString + V8Core.buildContentTree 解析向量形狀，
+   m/l 直線段與 re 矩形四邊分類垂直/水平線。舊版檢查專案不存在
+   的 DXF 核心模組，格線永遠 0 條、翻譯排版 inTable 恆 false。
+   解析失敗退回空陣列，不得擋整批翻譯。 */
+async function pageGridLines(pg) {
+  try {
+    if (!pg || pg.blank || pg.imageDataUrl ||
+        !window.V8Layer || !window.V8Core)
+      return { vLines: [], hLines: [] };
+    const content = await window.V8Layer.pageContentString(pg);
+    const limit = (((B.store && B.store.prefs) || {}).contentStreamLimitMB || 4) * 1024 * 1024;
+    const tree = window.V8Core.buildContentTree(content.slice(0, limit));
+    const vLines = [], hLines = [], seen = new Set();
+    const addSeg = (x0, y0, x1, y1) => {
+      if (![x0, y0, x1, y1].every(Number.isFinite)) return;
+      if (Math.abs(x1 - x0) <= 1.5 && Math.abs(y1 - y0) >= 6) {
+        const l = { x: (x0 + x1) / 2, y0: Math.min(y0, y1), y1: Math.max(y0, y1) };
+        const k = 'v' + [l.x, l.y0, l.y1].map(v => Math.round(v * 2)).join(',');
+        if (!seen.has(k)) { seen.add(k); vLines.push(l); }
+      } else if (Math.abs(y1 - y0) <= 1.5 && Math.abs(x1 - x0) >= 6) {
+        const l = { y: (y0 + y1) / 2, x0: Math.min(x0, x1), x1: Math.max(x0, x1) };
+        const k = 'h' + [l.y, l.x0, l.x1].map(v => Math.round(v * 2)).join(',');
+        if (!seen.has(k)) { seen.add(k); hLines.push(l); }
+      }
+    };
+    (tree.shapes || []).forEach(shape => {
+      if (shape.hasClip) return; // 裁切邊界不是看得見的格線
+      let cur = null, start = null;
+      (shape.segments || []).forEach(seg => {
+        if (seg.op === 'm' && seg.pts[0]) { cur = seg.pts[0]; start = cur; }
+        else if (seg.op === 'l' && seg.pts[0]) {
+          if (cur) addSeg(cur[0], cur[1], seg.pts[0][0], seg.pts[0][1]);
+          cur = seg.pts[0];
+        } else if (seg.op === 'h') {
+          if (cur && start) addSeg(cur[0], cur[1], start[0], start[1]);
+          cur = start;
+        } else if (seg.op === 're' && seg.pts.length === 4) {
+          for (let i = 0; i < 4; i++) {
+            const a = seg.pts[i], b = seg.pts[(i + 1) % 4];
+            addSeg(a[0], a[1], b[0], b[1]);
+          }
+          cur = null; start = null;
+        } else { cur = null; } // 曲線等不當格線，斷開連續段
+      });
+    });
+    const cap = (arr, len) => arr.length <= 2000 ? arr
+      : arr.sort((a, b) => len(b) - len(a)).slice(0, 2000);
+    return { vLines: cap(vLines, l => l.y1 - l.y0),
+      hLines: cap(hLines, l => l.x1 - l.x0) };
+  } catch (e) { return { vLines: [], hLines: [] }; }
+}
 /* #193 每頁排版障礙：圖片與線條（表格格線/分隔線）供 planTranslateLayout
    避讓；鄰近文字在 collectSegments 另外加入。偵測失敗回空陣列，
-   規劃器仍以頁邊與鄰字限制，不因偵測失敗整批翻譯失敗。 */
-async function pageLayoutObstacles(pi, pg) {
+   規劃器仍以頁邊與鄰字限制，不因偵測失敗整批翻譯失敗。
+   grid 由 collectSegments 傳入共用同一份格線，不重複解析頁面。 */
+async function pageLayoutObstacles(pi, pg, grid) {
   const out = [];
   try {
     if (window.UxLayer && window.UxLayer.pageImages) {
@@ -535,25 +591,15 @@ async function pageLayoutObstacles(pi, pg) {
     }
   } catch (e) { /* 圖片偵測失敗：仍以文字/線條避讓 */ }
   try {
-    const src = B.sources && B.sources[pg.src];
-    if (src && window.DxfCore && window.pdfjsLib) {
-      const page = await src.doc.getPage(pg.srcIndex + 1);
-      const ops = await page.getOperatorList();
-      const vec = window.DxfCore.extractPdfVectors(ops, window.pdfjsLib.OPS);
-      (vec.paths || []).forEach(path => {
-        if (!path.stroke) return; // 填色多為底色/色塊，不當障礙
-        (path.subpaths || []).forEach(sp => {
-          for (let i = 1; i < sp.length; i++) {
-            const x1 = sp[i - 1][0], y1 = sp[i - 1][1];
-            const x2 = sp[i][0], y2 = sp[i][1];
-            const w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
-            if ((h <= 2.5 && w >= 18) || (w <= 2.5 && h >= 18))
-              out.push({ x: Math.min(x1, x2), y: Math.min(y1, y2),
-                w: Math.max(1, w), h: Math.max(1, h), kind: 'line' });
-          }
-        });
-      });
-    }
+    const g = grid || await pageGridLines(pg);
+    (g.vLines || []).forEach(vl => {
+      if (vl.y1 - vl.y0 >= 6)
+        out.push({ x: vl.x, y: vl.y0, w: 1, h: vl.y1 - vl.y0, kind: 'line' });
+    });
+    (g.hLines || []).forEach(hl => {
+      if (hl.x1 - hl.x0 >= 6)
+        out.push({ x: hl.x0, y: hl.y, w: hl.x1 - hl.x0, h: 1, kind: 'line' });
+    });
   } catch (e) { /* 線條偵測失敗：仍以圖片/文字避讓 */ }
   return out;
 }
@@ -647,7 +693,11 @@ async function collectSegments(scope, targetLang) {
       if (imgItems.length) { items = items.concat(imgItems); imagePages++; }
     }
     if (!items.length) { noTextPages++; continue; }
-    let blocks = window.Core3.groupTextBlocks(items);
+    /* 格線傳入分組（#306）：表格逐格拆分、同格多行合併，
+       編號與內文不黏、多行尾端不漏翻；同一份格線再給排版障礙。 */
+    const grid = await pageGridLines(pg);
+    const { vLines, hLines } = grid;
+    let blocks = window.Core3.groupTextBlocks(items, { vLines, hLines });
     if (scope === 'selection') {
       const seg = B.selection.pageRects && B.selection.pageRects.length
         ? B.selection.pageRects.find(s => s.page === pi) : null;
@@ -665,7 +715,7 @@ async function collectSegments(scope, targetLang) {
     }
     const dims = (B.sources[pg.src] && B.sources[pg.src].dims &&
       B.sources[pg.src].dims[pg.srcIndex]) || { w: pg.w || 612, h: pg.h || 792 };
-    const pageObstacles = await pageLayoutObstacles(pi, pg);
+    const pageObstacles = await pageLayoutObstacles(pi, pg, grid);
     const pageUnits = [];
     blocks.forEach((b, bi) => {
       // 清單逐項拆段：每項對應原位置/欄寬/字級/行距，不擠成一段
@@ -1029,20 +1079,50 @@ async function runTranslateReplace() {
       } catch (e) { bgByPage[pi] = null; }
     }
     const sampleBg = (p) => {
+      const pg0 = B.pages[p.page] || {};
       const canvas = bgByPage[p.page];
       if (!canvas) return '#ffffff'; // 取不到底色也要遮原文，不可透明放任重疊
       const ctx = canvas.getContext('2d');
       const H = canvas.height;
       const counts = new Map();
       const orc = p.origRect || p;
-      const x0 = Math.max(0, Math.floor(orc.x)), x1 = Math.min(canvas.width - 1, Math.ceil(orc.x + orc.w));
-      const y0 = Math.max(0, Math.floor(H - (orc.y + orc.h))), y1 = Math.min(H - 1, Math.ceil(H - orc.y));
+      /* CropBox 原點：renderPageToCanvas 是裁切後畫布，取樣座標先扣原點 */
+      const dimsBg = (B.sources[pg0.src] && B.sources[pg0.src].dims &&
+        B.sources[pg0.src].dims[pg0.srcIndex]) || {};
+      const oxBg = dimsBg.ox || 0, oyBg = dimsBg.oy || 0;
+      /* 斜向標籤：只取 quad 多邊形內的像素當底色。舊版取軸對齊 bbox，
+         斜缸標籤 bbox 多半是白底格線，遮蓋變白條壓在青色缸上。 */
+      const polys = (p.coverPolys && p.coverPolys.length &&
+        Math.abs(p.angle || 0) > 3) ? p.coverPolys : null;
+      let bx0 = orc.x, bx1 = orc.x + orc.w, by0 = orc.y, by1 = orc.y + orc.h;
+      if (polys) {
+        const qx = polys.flatMap(q => q.map(pt => pt[0]));
+        const qy = polys.flatMap(q => q.map(pt => pt[1]));
+        bx0 = Math.min(...qx); bx1 = Math.max(...qx);
+        by0 = Math.min(...qy); by1 = Math.max(...qy);
+      }
+      const inPolys = (px, py) => !polys || polys.some(poly => {
+        let inside = false;
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+          const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+          if ((yi > py) !== (yj > py) &&
+              px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+        }
+        return inside;
+      });
+      /* 取樣框內縮（#306）：緊貼藍底標題列/黑框全框取樣會把相鄰
+         藍條/格線算成眾數；內縮 1-2px 避開邊界（框太小時不縮）。 */
+      const inset = Math.max(0,
+        Math.min(2, Math.floor(orc.w / 6), Math.floor(orc.h / 6)));
+      const x0 = Math.max(0, Math.floor(bx0 - oxBg) + inset), x1 = Math.min(canvas.width - 1, Math.ceil(bx1 - oxBg) - inset);
+      const y0 = Math.max(0, Math.floor(H - (by1 - oyBg)) + inset), y1 = Math.min(H - 1, Math.ceil(H - (by0 - oyBg)) - inset);
       if (x1 <= x0 || y1 <= y0) return '#ffffff';
       let data;
       try { data = ctx.getImageData(x0, y0, x1 - x0 + 1, y1 - y0 + 1).data; }
       catch (e) { return '#ffffff'; }
       const W = x1 - x0 + 1;
       for (let yy = 0; yy <= y1 - y0; yy += 2) for (let xx = 0; xx < W; xx += 2) {
+        if (!inPolys(x0 + xx + oxBg, oyBg + (H - (y0 + yy)))) continue;
         const i = (yy * W + xx) * 4;
         const r = data[i], g = data[i + 1], b = data[i + 2];
         if (r < 40 && g < 40 && b < 40) continue; // 文字筆畫不算底色
@@ -1061,17 +1141,25 @@ async function runTranslateReplace() {
         size: Core.fitFontSize(p.fontSize, p.translated, p.w, p.h, p.lineHeight),
         lineHeight: p.lineHeight || 1.3 };
       const orc = p.origRect || p;
+      /* 深底自動反白字（#306）：藍底白字標題列譯文寫死黑字會變
+         藍底黑字看不清；依取樣底色亮度決定字色。 */
+      const bg = sampleBg(p);
+      const bgRgb = /^#([0-9a-f]{6})$/i.test(bg)
+        ? [0, 2, 4].map(i => parseInt(bg.slice(1 + i, 3 + i), 16))
+        : [255, 255, 255];
+      const lum = 0.299 * bgRgb[0] + 0.587 * bgRgb[1] + 0.114 * bgRgb[2];
       B.addAnnNoHistory({ type: 'textblock',
         x: plan.x, y: plan.y, w: plan.w, h: plan.h,
         text: (plan.lines && plan.lines.length) ? plan.lines.join('\n') : p.translated,
         size: plan.size,
-        color: '#000000', align: 'left', lineHeight: plan.lineHeight,
+        color: lum < 140 ? '#ffffff' : '#000000',
+        align: 'left', lineHeight: plan.lineHeight,
         lineSpacing: plan.lineHeight,
         /* #151 譯文不繼承斜體：中文無斜體字面，存檔以剪切矩陣模擬
            會讓字形歪斜（畫面正常、重開才歪）；粗體維持層級感。 */
         bold: !!p.bold || (p.fontSize || 0) >= 15, italic: false,
         fontFamily: 'sans', cover: true,
-        bg: sampleBg(p), preserveBackground: p.source !== 'image',
+        bg, preserveBackground: p.source !== 'image',
         coverPolys: (p.coverPolys && p.coverPolys.length) ? p.coverPolys : null,
         origAngle: p.angle || 0,
         imageSource: p.source === 'image',
@@ -1157,6 +1245,7 @@ async function translateWholeDocReplace() {
 }
 window.AgentUI = { makePlan, runPlan, execAction, makeTranslatePreview,
   runTranslateReplace, translateWholeDocReplace, collectSegments, parseRangeInput,
+  pageGridLines, pageLayoutObstacles,
   get trItems() { return trItems; },
   get plan() { return plan; }, setPlan: (p) => { plan = p; renderPreview(); },
   get docKey() { return agentDocKey; },

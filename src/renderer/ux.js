@@ -482,7 +482,7 @@
           { label: '翻譯本頁', fn: () => B.actions.v10TranslatePage && B.actions.v10TranslatePage() },
           { label: '全選註解', fn: () => B.actions.selectAllAnns && B.actions.selectAllAnns() },
           '-',
-          { label: '符合頁面', fn: () => B.actions.fitPage && B.actions.fitPage() },
+          { label: '符合頁面', fn: () => B.actions.fitP && B.actions.fitP() },
           { label: '實際大小', fn: () => B.actions.actualSize && B.actions.actualSize() },
           { label: '連續捲動', fn: () => { if (window.__scrollModeCtl) window.__scrollModeCtl.enter(); } }
         ];

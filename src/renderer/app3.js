@@ -10,6 +10,7 @@ let v3store = { layout: 'standard', hiddenTabs: [], updateUrl: '', tsaUrl: '', m
 /* 版面/TSA/更新網址單一來源 = prefs（偏好設定）；v3store 同名字段只作鏡像，
    任何一處修改都同步寫入兩邊，舊 v3 值在載入時一次性遷移進 prefs。 */
 let v3Loaded = false, lastAppliedLayout = null;
+let watchingFolder = null; /* 監看資料夾路徑；模組嚴格模式須先宣告，否則 v3Watch 賦值拋 ReferenceError */
 function prefVal(key) {
   const p = (B.store && B.store.prefs) || {};
   return p[key] != null && p[key] !== '' ? p[key] : v3store[key];
@@ -896,7 +897,11 @@ const v3actions = {
     await syncPref('updateUrl', url); // 同步 prefs.updateUrl，自動檢查用同一網址
     try {
       const info = await window.api.checkUpdate(url);
-      const result = Core3.evaluateUpdate('3.0.0', info);
+      /* 讀實際程式版本，不寫死；appVersion 失敗時從標題解析 */
+      let currentVersion = '';
+      try { currentVersion = await window.api.appVersion(); } catch (e) { /* 走標題後備 */ }
+      if (!currentVersion) currentVersion = (document.title.match(/v([0-9.]+)/) || [])[1] || '0.0.0';
+      const result = Core3.evaluateUpdate(currentVersion, info);
       const go = await B.showModal('檢查更新結果',
         '<p>' + esc(result.message) + '</p>' +
         (result.notes ? '<p class="hint">' + esc(result.notes) + '</p>' : ''),
@@ -1400,7 +1405,7 @@ Object.assign(v3actions, {
     const folder = await window.api.chooseFolder('選擇要監看的資料夾');
     if (!folder) return;
     await window.api.watchFolderStart(folder);
-  watchingFolder = folder;
+    watchingFolder = folder;
     B.status('監看中：' + folder + '（放入檔案自動轉 PDF）');
   },
 
@@ -1432,12 +1437,9 @@ Object.assign(v3actions, {
 });
 
 /* ---------- 綁定 ---------- */
-document.addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-act]');
-  if (!btn) return;
-  const fn = v3actions[btn.dataset.act];
-  if (fn) Promise.resolve(fn()).catch(err => { console.error(err); B.status('發生錯誤：' + err.message); });
-});
+/* 註冊進 B.actions 交由 app.js 統一分派 [data-act]，避免雙重觸發；
+   v6 簽章窗格的 B.actions.v3VerifySig 也靠這裡才找得到。 */
+Object.assign(B.actions, v3actions);
 if (window.api.onWatchConverted) {
   window.api.onWatchConverted((p) => {
     B.status(p.error ? '自動轉換失敗：' + p.error : '已自動轉換：' + p.output);

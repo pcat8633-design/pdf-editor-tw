@@ -331,7 +331,8 @@ async function loadSource(name, bytes, path) {
   for (let i = 1; i <= doc.numPages; i++) {
     const p = await doc.getPage(i);
     const vp = p.getViewport({ scale: 1, rotation: 0 });
-    dims.push({ w: vp.width, h: vp.height, rot: p.rotate || 0 });
+    dims.push({ w: vp.width, h: vp.height, rot: p.rotate || 0,
+      ox: (p.view && p.view[0]) || 0, oy: (p.view && p.view[1]) || 0 });
   }
   let fields = [];
   try { fields = await window.ExportCore.getFormFields(PDFLib, bytes); } catch (e) { /* 無表單 */ }
@@ -481,6 +482,10 @@ function renderRecent() {
 function pdfToView(x, y) {
   if (curViewport) return curViewport.convertToViewportPoint(x, y);
   const { w, h, rot } = curDims, s = scale;
+  /* CropBox 原點非 (0,0) 的圖面：註解座標是 PDF 使用者座標，
+     快照/縮圖/連續捲動不用 viewport 時必須先扣原點，否則翻譯取代
+     註解整批位移、快照看起來還是原文（wang 實機）。 */
+  x -= curDims.ox || 0; y -= curDims.oy || 0;
   if (rot === 90) return [y * s, x * s];
   if (rot === 180) return [(w - x) * s, y * s];
   if (rot === 270) return [(h - y) * s, (w - x) * s];
@@ -489,10 +494,11 @@ function pdfToView(x, y) {
 function viewToPdf(vx, vy) {
   if (curViewport) return curViewport.convertToPdfPoint(vx, vy);
   const { w, h, rot } = curDims, s = scale;
-  if (rot === 90) return [vy / s, vx / s];
-  if (rot === 180) return [w - vx / s, vy / s];
-  if (rot === 270) return [w - vy / s, h - vx / s];
-  return [vx / s, h - vy / s];
+  const ox = curDims.ox || 0, oy = curDims.oy || 0;
+  if (rot === 90) return [vy / s + ox, vx / s + oy];
+  if (rot === 180) return [w - vx / s + ox, vy / s + oy];
+  if (rot === 270) return [w - vy / s + ox, h - vx / s + oy];
+  return [vx / s + ox, h - vy / s + oy];
 }
 function pageViewSize(pg) {
   /* 空白文件頁 src=-1、sources 為空；若頁面旗標遺失（還原/舊狀態）
@@ -503,7 +509,8 @@ function pageViewSize(pg) {
   const d = srcDims || { w: pg.w || 595, h: pg.h || 842, rot: 0 };
   const rot = (((d.rot + (pg.rot || 0)) % 360) + 360) % 360;
   const swap = rot === 90 || rot === 270;
-  return { w: swap ? d.h : d.w, h: swap ? d.w : d.h, rot, baseW: d.w, baseH: d.h };
+  return { w: swap ? d.h : d.w, h: swap ? d.w : d.h, rot, baseW: d.w, baseH: d.h,
+    ox: d.ox || 0, oy: d.oy || 0 };
 }
 
 /* ---------- 頁面渲染 ---------- */
@@ -512,7 +519,7 @@ async function renderPage() {
   const token = ++renderToken;
   const pg = curPage();
   const vs = pageViewSize(pg);
-  curDims = { w: vs.baseW, h: vs.baseH, rot: vs.rot };
+  curDims = { w: vs.baseW, h: vs.baseH, rot: vs.rot, ox: vs.ox || 0, oy: vs.oy || 0 };
   const dpr = Math.min(window.devicePixelRatio || 1, (store.prefs && store.prefs.renderScaleCap) || 3);
   const canvas = $('#page-canvas'), overlay = $('#overlay');
   const cssW = Math.round(vs.w * scale), cssH = Math.round(vs.h * scale);
@@ -647,12 +654,16 @@ function drawAnnsToCanvas(canvasEl, pageIdx, scaleVal, draft) {
   const ctx = canvasEl.getContext('2d');
   const saved = { scale, curDims, curViewport };
   scale = scaleVal;
-  curDims = { w: vs.baseW, h: vs.baseH, rot: vs.rot };
+  curDims = { w: vs.baseW, h: vs.baseH, rot: vs.rot, ox: vs.ox || 0, oy: vs.oy || 0 };
   curViewport = null;
   try {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
-    (pg.anns || []).concat(draft ? [draft] : []).forEach(a => drawAnn(ctx, a));
+    (pg.anns || []).concat(draft ? [draft] : []).forEach(a => {
+      /* 單一註解畫失敗不可整批中斷：快照曾因此失敗、剪貼簿留舊圖，
+         看起來像翻譯後快照還是原文。跳過壞的、其餘照畫。 */
+      try { drawAnn(ctx, a); } catch (e) { /* skip bad ann */ }
+    });
     scheduleThumbRefresh(pageIdx); // 雙頁/分割/連續捲動改的頁也要同步縮圖
     if (selectedId != null) {
       const sel = (pg.anns || []).find(a => a.id === selectedId);
@@ -679,13 +690,15 @@ function drawAltOverlay() {
 function viewToPdfAlt(vx, vy, pg, scaleVal) {
   const vs = pageViewSize(pg);
   const x = vx / scaleVal, y = vy / scaleVal;
-  if (vs.rot === 90) return [y, x];
-  if (vs.rot === 180) return [vs.baseW - x, y];
-  if (vs.rot === 270) return [vs.baseW - y, vs.baseH - x];
-  return [x, vs.baseH - y];
+  const ox = vs.ox || 0, oy = vs.oy || 0;
+  if (vs.rot === 90) return [y + ox, x + oy];
+  if (vs.rot === 180) return [vs.baseW - x + ox, y + oy];
+  if (vs.rot === 270) return [vs.baseW - y + ox, vs.baseH - x + oy];
+  return [x + ox, vs.baseH - y + oy];
 }
 function pdfToViewAlt(x, y, pg, scaleVal) {
   const vs = pageViewSize(pg), s = scaleVal;
+  x -= vs.ox || 0; y -= vs.oy || 0;
   if (vs.rot === 90) return [y * s, x * s];
   if (vs.rot === 180) return [(vs.baseW - x) * s, y * s];
   if (vs.rot === 270) return [(vs.baseH - y) * s, (vs.baseW - x) * s];
@@ -1183,7 +1196,7 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssW, cssH);
   const k = scale, H = vs.baseH;
-  const X = x => x * k, Y = y => (H - y) * k;
+  const X = x => (x - (vs.ox || 0)) * k, Y = y => (H - (y - (vs.oy || 0))) * k;
   (pg.anns || []).forEach(a => {
     ctx.save();
     ctx.globalAlpha = a.opacity == null ? 0.9 : a.opacity;
@@ -1206,7 +1219,11 @@ function drawSecondPageAnns(pg, vs, cssW, cssH, dpr) {
         ctx.fillStyle = bg2;
         if (a.type === 'textblock' && a.preserveBackground && a.eraseRect) {
           // 翻譯取代取樣底色：逐行緊貼遮蓋，不遮分隔線/表格線/警告框線
-          (a.coverRects && a.coverRects.length ? a.coverRects : [a.eraseRect])
+          if (a.coverPolys && a.coverPolys.length && Math.abs(a.origAngle || 0) > 3)
+            a.coverPolys.forEach(poly => { ctx.beginPath();
+              poly.forEach((q, qi) => qi ? ctx.lineTo(X(q[0]), Y(q[1])) : ctx.moveTo(X(q[0]), Y(q[1])));
+              ctx.closePath(); ctx.fill(); });
+          else (a.coverRects && a.coverRects.length ? a.coverRects : [a.eraseRect])
             .forEach(r => ctx.fillRect(X(r.x), Y(r.y + r.h), r.w * k, r.h * k));
         } else {
           if (a.type === 'textblock' && a.cover !== false && a.eraseRect)
@@ -1429,26 +1446,37 @@ function drawAnn(ctx, a) {
   const rectPts = (r) => { r = r || a; return [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]]; };
   const textAt = (text, x, yTop, size, color, maxW, rich) => {
     rich = rich || {};
-    const v = pdfToView(x, yTop);
     ctx.save();
-    ctx.translate(v[0], v[1]); ctx.rotate(rotRad);
     ctx.fillStyle = color; ctx.textBaseline = 'top';
     ctx.font = (rich.italic ? 'italic ' : '') + (rich.bold ? 'bold ' : '') + (size * scale) + 'px ' + (rich.fontFamily || '"Microsoft JhengHei","Noto Sans TC",sans-serif');
     const lines = maxW ? wrapCanvas(ctx, text, maxW * scale) : String(text || '').split('\n');
     // 打字機無固定寬度也要畫背景/邊框：以最長行寬為準
     const bgW = maxW ? maxW * scale
       : Math.max(0, ...lines.map(ln => ctx.measureText(ln).width));
-    if (rich.bg && rich.bg !== 'transparent' && bgW) { ctx.fillStyle = rich.bg; ctx.fillRect(-3, -3, bgW + 6, lines.length * size * (rich.lineSpacing || 1.35) * scale + 6); ctx.fillStyle = color; }
+    const totalH = lines.length * size * (rich.lineSpacing || 1.35) * scale;
+    /* 斜向圖面標籤翻譯：譯文沿原文角度排（canvas y 向下故取負角），
+       以區塊中心為軸；舊版水平白條壓在斜缸上（wang 實機）。 */
+    let ox0 = 0, oy0 = 0;
+    if (rich.rotation && Math.abs(rich.rotation) > 3 && maxW) {
+      const c = pdfToView(x + maxW / 2, yTop - totalH / scale / 2);
+      ctx.translate(c[0], c[1]);
+      ctx.rotate(rotRad - rich.rotation * Math.PI / 180);
+      ox0 = -bgW / 2; oy0 = -totalH / 2;
+    } else {
+      const v = pdfToView(x, yTop);
+      ctx.translate(v[0], v[1]); ctx.rotate(rotRad);
+    }
+    if (rich.bg && rich.bg !== 'transparent' && bgW) { ctx.fillStyle = rich.bg; ctx.fillRect(ox0 - 3, oy0 - 3, bgW + 6, totalH + 6); ctx.fillStyle = color; }
     if (rich.borderColor && bgW) { ctx.strokeStyle = rich.borderColor;
       ctx.lineWidth = Math.max(0.5, (rich.borderWidth || 1) * scale);
-      ctx.strokeRect(-3, -3, bgW + 6, lines.length * size * (rich.lineSpacing || 1.35) * scale + 6); }
+      ctx.strokeRect(ox0 - 3, oy0 - 3, bgW + 6, totalH + 6); }
     lines.forEach((ln, i) => {
-      let lx = 0;
-      if (maxW && rich.align === 'center') lx = Math.max(0, (maxW * scale - ctx.measureText(ln).width) / 2);
-      if (maxW && rich.align === 'right') lx = Math.max(0, maxW * scale - ctx.measureText(ln).width);
-      ctx.fillText(ln, lx, i * size * (rich.lineSpacing || 1.35) * scale);
+      let lx = ox0;
+      if (maxW && rich.align === 'center') lx = ox0 + Math.max(0, (maxW * scale - ctx.measureText(ln).width) / 2);
+      if (maxW && rich.align === 'right') lx = ox0 + Math.max(0, maxW * scale - ctx.measureText(ln).width);
+      ctx.fillText(ln, lx, oy0 + i * size * (rich.lineSpacing || 1.35) * scale);
       if (rich.underline && ln) { // #92 底線畫面與匯出一致
-        const uy = i * size * (rich.lineSpacing || 1.35) * scale + size * scale * 1.08;
+        const uy = oy0 + i * size * (rich.lineSpacing || 1.35) * scale + size * scale * 1.08;
         ctx.strokeStyle = color; ctx.lineWidth = Math.max(0.7, size * scale * 0.06);
         ctx.beginPath(); ctx.moveTo(lx, uy);
         ctx.lineTo(lx + ctx.measureText(ln).width, uy); ctx.stroke();
@@ -1540,7 +1568,7 @@ function drawAnn(ctx, a) {
         ctx.strokeRect(bx, by, (a.w + 4) * scale, (a.h + 6) * scale); }
       textAt(a.text, a.x, a.y + a.h - (a.size || 14) * 0.25, a.size || 14, a.color || '#000', a.w,
         { bold: a.bold, italic: a.italic, underline: a.underline, align: a.align,
-          fontFamily: a.fontFamily,
+          fontFamily: a.fontFamily, rotation: a.origAngle || 0,
           lineSpacing: a.lineSpacing || a.lineHeight });
       break;
     }
@@ -1837,7 +1865,7 @@ function drawAnn(ctx, a) {
       break;
     case 'barcode': {
       try {
-        const enc = (a.modules && a.modules.length) ? { kind: 'linear', modules: a.modules } : window.BarcodeCore.encode(a.format || 'qr', a.text || '');
+        const enc = (a.modules && a.modules.length) ? { kind: 'linear', modules: a.modules, text: a.text || '' } : window.BarcodeCore.encode(a.format || 'qr', a.text || '');
         const tl = pdfToView(a.x, a.y + a.h);
         ctx.fillStyle = '#fff'; ctx.fillRect(tl[0], tl[1], a.w * scale, a.h * scale);
         ctx.fillStyle = '#000';
@@ -2005,7 +2033,7 @@ async function renderThumb(div) {
       if (seq !== div._thumbSeq) return;
       const saved = { scale, curDims, curViewport };
       scale = s;
-      curDims = { w: vs.baseW, h: vs.baseH, rot: vs.rot };
+      curDims = { w: vs.baseW, h: vs.baseH, rot: vs.rot, ox: vs.ox || 0, oy: vs.oy || 0 };
       curViewport = null;
       try {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -4013,12 +4041,15 @@ async function snapshotRectInner(rect) {
   // 固定 2 倍解析度（與整頁快照一致），不要用目前縮放倍率：
   // 放大檢視時舊版 scale*2 會產出巨大圖片，貼上後看起來被放大裁切
   const renderScale = 2;
-  const { canvas } = await renderPageToCanvas(curPage(), renderScale);
-  await compositeAnns(canvas, current, renderScale);
-  const ratio = renderScale / Math.max(scale, 0.01);
-  const c1 = pdfToView(rect.x, rect.y + rect.h), c2 = pdfToView(rect.x + rect.w, rect.y);
-  let sx = Math.min(c1[0], c2[0]) * ratio, sy = Math.min(c1[1], c2[1]) * ratio;
-  let sw = Math.abs(c2[0] - c1[0]) * ratio, sh = Math.abs(c2[1] - c1[1]) * ratio;
+  const pageIdx = current, pg = curPage();
+  const { canvas } = await renderPageToCanvas(pg, renderScale);
+  await compositeAnns(canvas, pageIdx, renderScale);
+  /* 裁切座標直接以 renderScale 換算（含 CropBox 原點），不經目前
+     viewport/縮放：翻譯註解合成與裁切同一座標系，快照才含譯文。 */
+  const c1 = pdfToViewAlt(rect.x, rect.y + rect.h, pg, renderScale);
+  const c2 = pdfToViewAlt(rect.x + rect.w, rect.y, pg, renderScale);
+  let sx = Math.min(c1[0], c2[0]), sy = Math.min(c1[1], c2[1]);
+  let sw = Math.abs(c2[0] - c1[0]), sh = Math.abs(c2[1] - c1[1]);
   // 夾限到頁面範圍：框選超出頁面時不要讓 drawImage 拉伸/裁掉內容
   const cx0 = Math.max(0, sx), cy0 = Math.max(0, sy);
   const cx1 = Math.min(canvas.width, sx + sw), cy1 = Math.min(canvas.height, sy + sh);
@@ -4033,9 +4064,10 @@ async function snapshotWholePage() {
   if (!needDoc()) return;
   try {
     const renderScale = 2; // 整頁固定 2 倍，含註解
+    const pageIdx = current;
     const { canvas } = await renderPageToCanvas(curPage(), renderScale);
-    await compositeAnns(canvas, current, renderScale);
-    await finishSnapshot(canvas, '整頁（第 ' + (current + 1) + ' 頁）',
+    await compositeAnns(canvas, pageIdx, renderScale);
+    await finishSnapshot(canvas, '整頁（第 ' + (pageIdx + 1) + ' 頁）',
       canvas.width / renderScale, canvas.height / renderScale);
   } catch (e) { status('整頁快照失敗：' + ((e && e.message) || String(e))); }
 }
@@ -8152,7 +8184,7 @@ Object.assign(actions, {
     status('偏好設定已儲存');
   },
   about: async () => {
-    await showModal('關於 PWD-Editor v12.10.32',
+    await showModal('關於 PWD-Editor v12.10.33',
       '<p>PWD-Editor（PingtungWanDan PDF Editor），原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +
       'OCR 使用開源 Tesseract（繁中+英文），準確率可能低於商業引擎。AI 助理依需求不做。</p>');

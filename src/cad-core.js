@@ -206,8 +206,16 @@
          否則旋轉橢圓會被拉回水平/垂直。 */
       var major, minor, mx, my;
       if (e.angle != null && isFinite(e.angle)) {
-        major = e.rx; minor = e.ry;
-        mx = major * Math.cos(e.angle); my = major * Math.sin(e.angle);
+        /* DXF 群碼 40 為 minor/major，必須 <=1：rx<ry 時交換長短軸，
+           主軸方向轉 90° 指向原本較長的 ry 方向，形狀不變。 */
+        if (e.rx < e.ry) {
+          major = e.ry; minor = e.rx;
+          var ang = e.angle + Math.PI / 2;
+          mx = major * Math.cos(ang); my = major * Math.sin(ang);
+        } else {
+          major = e.rx; minor = e.ry;
+          mx = major * Math.cos(e.angle); my = major * Math.sin(e.angle);
+        }
       } else {
         major = Math.max(e.rx, e.ry); minor = Math.min(e.rx, e.ry);
         mx = e.rx >= e.ry ? major : 0; my = e.rx >= e.ry ? 0 : major;
@@ -232,6 +240,13 @@
       pair(10, e.points[0][0]); pair(20, e.points[0][1]); pair(30, 0);
       pair(11, e.points[1][0]); pair(21, e.points[1][1]); pair(31, 0); return;
     }
+    if (e.type === 'point') {
+      pair(0, 'POINT'); pair(5, H()); pair(330, 0);
+      pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbPoint');
+      pair(10, e.x); pair(20, e.y); pair(30, 0); return;
+    }
+    /* 未知型別或點數不足直接略過，不中斷整批匯出 */
+    if (!Array.isArray(e.points) || e.points.length < 2) return;
     pair(0, 'LWPOLYLINE'); pair(5, H()); pair(330, 0);
     pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbPolyline');
     pair(90, e.points.length); pair(70, e.closed ? 1 : 0);
