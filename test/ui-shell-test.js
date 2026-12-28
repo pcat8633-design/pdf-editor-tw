@@ -215,14 +215,14 @@ app.whenReady().then(async () => {
     const editLabels = await ev(`Array.from(document.querySelectorAll(
       '.panel[data-panel="home"] .group:nth-child(5) .split .rb-lg .rb-label'))
       .map(g => g.textContent.trim())`);
-    check('編輯群組：編輯文字/所有內容/文字元件/圖像/形狀/選擇',
+    check('編輯群組：編輯文字/所有內容/圖像/選擇（2026-12-28 首頁分類整理）',
       JSON.stringify(editLabels) === JSON.stringify(
-        ['編輯文字','所有內容','文字元件','圖像','形狀','選擇']), editLabels.join('/'));
-    check('圖像/形狀為大按鈕+下拉箭頭', await ev(`(() => {
+        ['編輯文字','所有內容','圖像','選擇']), editLabels.join('/'));
+    check('圖像為大按鈕+下拉箭頭（形狀在註解頁籤）', await ev(`(() => {
       const splits = Array.from(document.querySelectorAll('.panel[data-panel="home"] .split'));
       const find = (label) => splits.find(sp =>
         sp.querySelector('.rb-label')?.textContent.trim() === label);
-      return ['圖像','形狀'].every(label => {
+      return ['圖像'].every(label => {
         const sp = find(label);
         return sp && sp.querySelector('.rb-lg') && sp.querySelector('.split-arrow') &&
           sp.querySelectorAll('.split-item').length >= 4;

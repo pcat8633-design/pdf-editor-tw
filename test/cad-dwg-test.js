@@ -174,5 +174,118 @@ const app = read('src/renderer/app.js');
 check('掃描警告與引擎誠實顯示', app.includes('掃描檔僅能輪廓描圖') && app.includes('偵測引擎'));
 check('圖片即時預覽與 DWG 輸出', app.includes('icb-preview') && app.includes('cadDxfToDwg'));
 
+/* 轉換遺失清單：跳過/近似/正規化逐項記錄，不默默丟東西 */
+const lossDxf = ['0','SECTION','2','HEADER','9','$INSUNITS','70','0','0','ENDSEC',
+  '0','SECTION','2','TABLES','0','TABLE','2','LAYER','70','2',
+  '0','LAYER','2','A-HIDDEN','70','1','62','7','6','Continuous',
+  '0','LAYER','2','WALL','70','0','62','7','6','Continuous','0','ENDTAB','0','ENDSEC',
+  '0','SECTION','2','BLOCKS',
+  '0','BLOCK','8','0','2','CHAIR','70','0','10','0','20','0',
+  '0','LINE','8','0','10','0','20','0','11','5','21','5','0','ENDBLK','0','ENDSEC',
+  '0','SECTION','2','ENTITIES',
+  '0','INSERT','8','A-FURN','2','CHAIR','10','10','20','10',
+  '0','INSERT','8','A-FURN','2','CHAIR','10','20','20','10',
+  '0','HATCH','8','A-HATCH','10','0','20','0',
+  '0','SPLINE','8','A-CURVE','70','8',
+  '0','LINE','8','WALL','6','DASHED','62','1','370','50','10','0','20','0','11','10','21','0',
+  '0','LINE','8','A-HIDDEN','10','0','20','5','11','10','21','5',
+  '0','ARC','8','MECH','10','5','20','5','40','3','50','0','51','90',
+  '0','LWPOLYLINE','8','WALL','90','2','70','0','10','0','20','0','42','0.5','10','10','20','0',
+  '0','LWPOLYLINE','8','WALL','90','1','70','0','10','3','20','3',
+  '0','MTEXT','8','ANNO','10','1','20','2','40','2.5','50','30','1','{\\fSimSun;廚房}',
+  '0','POINT','8','SURVEY','10','1','20','1',
+  '0','ENDSEC','0','EOF',''].join('\n');
+const lp = Cad.parseDxf(lossDxf);
+const byCode = c => lp.diagnostics.filter(d => d.code === c);
+check('遺失清單 INSERT 跳過合併計數', byCode('unsupported-entity')
+  .some(d => d.entityType === 'INSERT' && d.layer === 'A-FURN' && d.count === 2),
+  JSON.stringify(lp.diagnostics));
+check('遺失清單 HATCH/SPLINE 跳過', ['HATCH','SPLINE'].every(t =>
+  byCode('unsupported-entity').some(d => d.entityType === t && d.kind === 'skipped')));
+check('遺失清單線型顏色線寬近似', byCode('entity-style').length >= 1);
+check('遺失清單凍結圖層提醒', byCode('hidden-layer')
+  .some(d => d.layer === 'A-HIDDEN' && d.count === 1));
+check('遺失清單圓弧與 bulge 近似', byCode('arc-segments').length === 1 &&
+  byCode('polyline-bulge').length === 1);
+check('遺失清單退化多段線跳過', byCode('degenerate-polyline')
+  .some(d => d.count === 1));
+check('遺失清單 MTEXT 格式碼與旋轉保留', byCode('mtext-formatting').length === 1 &&
+  lp.entities.some(e => e.type === 'text' && e.rotation === 30));
+check('遺失清單圖塊定義與單位正規化', byCode('block-definitions')
+  .some(d => d.count === 1) && byCode('unit-assumed-mm').length === 1);
+check('遺失清單摘要計數', lp.summary.skipped >= 5 && lp.summary.approx >= 4 &&
+  lp.summary.total === lp.diagnostics.reduce((a, d) => a + d.count, 0),
+  JSON.stringify(lp.summary));
+check('遺失清單文字格式可複製', Cad.formatDiagnostics(lp.diagnostics)
+  .includes('【已跳過】不支援的圖元未轉換 ×2'));
+const cleanParsed = Cad.parseDxf(r.dxf);
+check('乾淨 DXF 無跳過項目', cleanParsed.summary.skipped === 0,
+  JSON.stringify(cleanParsed.diagnostics));
+const lossPdf = Cad.pdfVectorToDxf([
+  { points: [[0,0]], layer: 'A' },
+  { points: [[0,0],[10,0],[10,10]], closed: true, layer: 'B/WALL',
+    paint: 'fillStroke', hasClip: true,
+    segments: [{ op: 'c', pts: [[0,0],[5,5],[10,0]] }] }
+], [{ text: '', x: 0, y: 0 }, { text: '客廳', x: 1, y: 2, height: 12 }], { unit: 'mm' });
+const pdfCodes = lossPdf.diagnostics.map(d => d.code);
+check('PDF轉CAD遺失清單齊全', ['degenerate-shape','empty-text','curve-polyline',
+  'fill-lost','clip-lost','shape-style','text-style','layer-name-sanitized',
+  'unit-converted'].every(c => pdfCodes.includes(c)), pdfCodes.join(','));
+const diagApp = read('src/renderer/app.js');
+check('完成視窗顯示遺失清單', diagApp.includes('conversionLossHtml') &&
+  diagApp.includes('轉換遺失清單') && diagApp.includes('複製清單'));
+check('三條 CAD 路徑都接遺失清單',
+  (diagApp.match(/conversionLossHtml\(/g) || []).length >= 4);
+check('遺失清單樣式存在', read('src/renderer/styles.css').includes('.conversion-loss-row'));
+
+/* 儲存 log：完成視窗按鈕、文字檔內容含轉換資訊＋遺失清單逐項，
+   依目前介面語言（繁中/English/Русский）輸出，不刪不覆寫。 */
+const I18n = require('../src/i18n-core.js');
+const logMeta = { type: 'DWG/DXF 轉 PDF', time: '2026-12-28 08:00',
+  lines: [
+    { label: '來源檔案', value: 'C:/drawings/floorplan.dxf' },
+    { label: '輸出檔案', value: 'C:/drawings/floorplan.pdf' },
+    { label: '使用引擎', value: '內建 DXF 渲染', translateValue: true },
+    { label: '備註', value: '內建 DXF 渲染。', translateValue: true }
+  ] };
+const logOpts = loc => ({ locale: loc, translate: z => I18n.t(loc, z) });
+const logZh = Cad.formatConversionLog(lp.diagnostics, logMeta, logOpts('zh-Hant'));
+check('log 繁中含轉換資訊與逐項清單',
+  logZh.includes('轉換紀錄') && logZh.includes('轉換類型：DWG/DXF 轉 PDF') &&
+  logZh.includes('來源檔案：C:/drawings/floorplan.dxf') &&
+  logZh.includes('輸出檔案：C:/drawings/floorplan.pdf') &&
+  logZh.includes('遺失摘要：已跳過') &&
+  logZh.includes('【已跳過】不支援的圖元未轉換 ×2') &&
+  logZh.includes('所在圖層 A-FURN'), logZh.slice(0, 200));
+const logEn = Cad.formatConversionLog(lp.diagnostics, logMeta, logOpts('en'));
+check('log English 依介面語言且無殘留中文',
+  logEn.includes('Conversion log') && logEn.includes('Conversion type: DWG/DXF to PDF') &&
+  logEn.includes('Source file: C:/drawings/floorplan.dxf') &&
+  logEn.includes('Loss summary: Skipped') &&
+  logEn.includes('[Skipped] Unsupported entity not converted ×2') &&
+  !/[\u4e00-\u9fff]/.test(logEn), logEn.slice(0, 200));
+const logRu = Cad.formatConversionLog(lp.diagnostics, logMeta, logOpts('ru'));
+check('log Русский 依介面語言且無殘留中文',
+  logRu.includes('Журнал преобразования') &&
+  logRu.includes('Тип преобразования: DWG/DXF в PDF') &&
+  logRu.includes('Исходный файл: C:/drawings/floorplan.dxf') &&
+  logRu.includes('Сводка потерь: Пропущено') &&
+  logRu.includes('[Пропущено]') &&
+  !/[\u4e00-\u9fff]/.test(logRu), logRu.slice(0, 200));
+check('log 空清單誠實標示', Cad.formatConversionLog([], logMeta, logOpts('en'))
+  .includes('No skipped or approximated items detected.'));
+check('完成視窗有儲存 log 按鈕', diagApp.includes('conversion-loss-save-log') &&
+  diagApp.includes('儲存 log') && diagApp.includes('bindConversionLossActions'));
+check('儲存 log 不刪不覆寫同名自動改名',
+  /conversion-loss-save-log[\s\S]{0,1200}noOverwrite: true/.test(diagApp) &&
+  diagApp.includes('protectPaths: meta.protectPaths'));
+check('三條路徑 log 都帶轉換資訊',
+  (diagApp.match(/fileBase: baseName/g) || []).length >= 3 &&
+  diagApp.includes("label: '來源檔案'") && diagApp.includes("label: '輸出檔案'"));
+check('儲存 log 英俄字典同步',
+  ['儲存 log', '轉換紀錄', '轉換類型', '來源檔案', '輸出檔案', '遺失摘要',
+   '轉換 log 已儲存：', '已取消儲存 log', '儲存 log 失敗：']
+    .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
+
 console.log(`\ncad-dwg: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -269,6 +269,83 @@ pub fn rgba_to_dib(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Stri
     Ok(dib)
 }
 
+/// Windows CF_DIB / CF_DIBV5 轉 RGBA（上到下）。
+/// 貼上剪貼簿圖片走原生路徑：WebView2 的 navigator.clipboard.read()
+/// 需要 clipboard-read 權限，Tauri 殼層未授權時會被拒，前端 catch 後
+/// 就誤報「剪貼簿是空的」（wang 2026-12-28 實機：截圖與複製文字都貼不上）。
+/// 支援 24/32bpp、BI_RGB 與 32bpp BI_BITFIELDS（預設 BGRA 遮罩）、
+/// top-down（負高度）與 bottom-up（正高度）。截圖工具的 DIB alpha 常全為 0，
+/// 全 0 時視為不透明，避免貼上變全透明看不見。
+pub fn dib_to_rgba(dib: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    if dib.len() < 40 { return Err("DIB 資料太短".into()); }
+    let header_size = u32::from_le_bytes(dib[0..4].try_into().unwrap()) as usize;
+    if header_size < 40 || dib.len() < header_size { return Err("DIB 標頭不正確".into()); }
+    let width_i = i32::from_le_bytes(dib[4..8].try_into().unwrap());
+    let height_i = i32::from_le_bytes(dib[8..12].try_into().unwrap());
+    let planes = u16::from_le_bytes(dib[12..14].try_into().unwrap());
+    let bpp = u16::from_le_bytes(dib[14..16].try_into().unwrap());
+    let compression = u32::from_le_bytes(dib[16..20].try_into().unwrap());
+    let colors_used = u32::from_le_bytes(dib[32..36].try_into().unwrap()) as usize;
+    if planes != 1 { return Err("DIB planes 不正確".into()); }
+    if width_i <= 0 || height_i == 0 { return Err("DIB 尺寸不正確".into()); }
+    if bpp != 24 && bpp != 32 { return Err(format!("不支援的 DIB 位元深度：{}", bpp)); }
+    // BI_RGB=0；BI_BITFIELDS=3 只接受 32bpp 預設 BGRA 遮罩（截圖常見）
+    if compression != 0 && !(compression == 3 && bpp == 32) {
+        return Err(format!("不支援的 DIB 壓縮方式：{}", compression));
+    }
+    let width = width_i as u32;
+    let height = height_i.unsigned_abs();
+    if width > 20000 || height > 20000
+        || (width as u64) * (height as u64) > 100_000_000 {
+        return Err("DIB 圖片尺寸過大".into());
+    }
+    // 像素資料在標頭＋調色盤（24/32bpp 通常 0）＋bitfields 遮罩之後
+    let mut offset = header_size + colors_used * 4;
+    if compression == 3 && header_size == 40 { offset += 12; }
+    let bytes_pp = (bpp / 8) as usize;
+    let stride = ((width as usize * bytes_pp) + 3) & !3;
+    let need = stride.checked_mul(height as usize).ok_or("DIB 尺寸過大")?;
+    if dib.len() < offset + need { return Err("DIB 像素資料不足".into()); }
+    let top_down = height_i < 0;
+    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    let mut any_alpha = false;
+    for row in 0..height as usize {
+        let src_row = if top_down { row } else { height as usize - 1 - row };
+        let src = offset + src_row * stride;
+        let dst = row * width as usize * 4;
+        for col in 0..width as usize {
+            let s = src + col * bytes_pp;
+            let d = dst + col * 4;
+            rgba[d] = dib[s + 2];
+            rgba[d + 1] = dib[s + 1];
+            rgba[d + 2] = dib[s];
+            rgba[d + 3] = if bpp == 32 { dib[s + 3] } else { 255 };
+            if rgba[d + 3] != 0 { any_alpha = true; }
+        }
+    }
+    if !any_alpha {
+        for px in rgba.chunks_exact_mut(4) { px[3] = 255; }
+    }
+    Ok((width, height, rgba))
+}
+
+/// CF_UNICODETEXT bytes（UTF-16LE，NUL 結尾）轉 String。
+pub fn utf16le_bytes_to_string(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes.chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// String 轉 CF_UNICODETEXT bytes（UTF-16LE＋NUL 結尾）。
+pub fn string_to_utf16le_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity((text.len() + 1) * 2);
+    for u in text.encode_utf16() { out.extend_from_slice(&u.to_le_bytes()); }
+    out.extend_from_slice(&[0, 0]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +379,58 @@ mod tests {
         assert_eq!(&dib[44..48], &[255, 0, 0, 128]); // BGRA 藍
         assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), -1);
         assert!(rgba_to_dib(2, 2, &[0; 4]).is_err());
+    }
+
+    #[test]
+    fn dib_to_rgba_roundtrip_and_screenshot_alpha() {
+        // 自家 rgba_to_dib（top-down 32bpp）往返
+        let src = [255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 9, 8, 7, 255];
+        let dib = rgba_to_dib(2, 2, &src).unwrap();
+        let (w, h, rgba) = dib_to_rgba(&dib).unwrap();
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(rgba, src);
+        // 截圖 DIB：alpha 全 0 必須視為不透明，否則貼上看不見
+        let mut shot = rgba_to_dib(1, 1, &[10, 20, 30, 0]).unwrap();
+        shot[40 + 3] = 0;
+        let (_, _, rgba) = dib_to_rgba(&shot).unwrap();
+        assert_eq!(rgba, [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn dib_to_rgba_24bpp_bottom_up() {
+        // 2x2 24bpp bottom-up：檔案第一列是圖片最下列，列寬補齊 4 bytes
+        let mut dib = Vec::new();
+        dib.extend_from_slice(&40u32.to_le_bytes());
+        dib.extend_from_slice(&2i32.to_le_bytes());
+        dib.extend_from_slice(&2i32.to_le_bytes()); // 正高度 = bottom-up
+        dib.extend_from_slice(&1u16.to_le_bytes());
+        dib.extend_from_slice(&24u16.to_le_bytes());
+        dib.extend_from_slice(&0u32.to_le_bytes());
+        dib.extend_from_slice(&16u32.to_le_bytes());
+        dib.extend_from_slice(&[0u8; 16]);
+        // 最下列（BGR）：藍、白 + 補齊 2 bytes
+        dib.extend_from_slice(&[255, 0, 0, 255, 255, 255, 0, 0]);
+        // 最上列（BGR）：紅、綠 + 補齊 2 bytes
+        dib.extend_from_slice(&[0, 0, 255, 0, 255, 0, 0, 0]);
+        let (w, h, rgba) = dib_to_rgba(&dib).unwrap();
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(rgba, [255, 0, 0, 255, 0, 255, 0, 255,
+                           0, 0, 255, 255, 255, 255, 255, 255]);
+        // 截斷/不支援格式要報錯，不可產出假圖
+        assert!(dib_to_rgba(&dib[..50]).is_err());
+        assert!(dib_to_rgba(&[0u8; 10]).is_err());
+    }
+
+    #[test]
+    fn utf16le_clipboard_text_roundtrip() {
+        let bytes = string_to_utf16le_bytes("貼上文字 ABC");
+        assert_eq!(&bytes[bytes.len() - 2..], &[0, 0]);
+        assert_eq!(utf16le_bytes_to_string(&bytes), "貼上文字 ABC");
+        // NUL 之後的殘留資料不可讀進來
+        let mut dirty = bytes.clone();
+        dirty.extend_from_slice(&string_to_utf16le_bytes("殘留"));
+        assert_eq!(utf16le_bytes_to_string(&dirty), "貼上文字 ABC");
+        assert_eq!(utf16le_bytes_to_string(&[]), "");
     }
 
     #[test]

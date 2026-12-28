@@ -45,5 +45,11 @@ check('浮動視窗兩分頁', mod.includes('指令清單') && mod.includes('頁
 for (const k of ['指令清單', '頁籤與備份', '從功能列移除', '加入分隔線', '✕ 放開以移除'])
   check('英俄同步 ' + k, !!i18n.DICT.en[k] && !!i18n.DICT.ru[k] &&
     !/[\u4e00-\u9fff]/.test(i18n.DICT.en[k] + i18n.DICT.ru[k]));
+/* #317 下拉箭頭跑到右邊：重建群組的節點池不得把分割容器內的主按鈕
+   個別登記覆蓋容器，否則只搬走主按鈕、箭頭被附到群組最後。 */
+check('分割容器整體登記、內部按鈕不覆蓋（#317 箭頭不脫節）',
+  mod.includes("} else if (el.closest('.split')) {") &&
+  mod.indexOf("pool[main.dataset.rbUnitId] = el") <
+    mod.indexOf("el.closest('.split')"));
 console.log(`\nribbon-customize: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

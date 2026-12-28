@@ -227,7 +227,7 @@ app.whenReady().then(async () => {
   await clickSel('#ribbon-ctx-menu [data-rcm-kind="icon"][data-rcm-value="large"]');
   let disp = await js(`(() => ({ d: window.RibbonDisplay.get(),
     icon: document.querySelector('.panel.active .rb-lg .ic').getBoundingClientRect().width }))()`);
-  check('右鍵選單圖示大立即生效', disp.d.ribbonIconSize === 'large' && disp.icon >= 38,
+  check('右鍵選單圖示大立即生效', disp.d.ribbonIconSize === 'large' && disp.icon >= 36,
     JSON.stringify(disp));
   pt = await centerOf('.panel.active');
   await clickXY(pt.x, pt.y, 'right');
@@ -304,12 +304,12 @@ app.whenReady().then(async () => {
     return { icon: b.querySelector('.ic').getBoundingClientRect().width,
       otherIcon: other.querySelector('.ic').getBoundingClientRect().width,
       sizes: window.RibbonDisplay.buttonSizes() }; })()`);
-  check('#148 快捷大只放大這顆（48px、鄰居維持中36px）',
-    Math.abs(disp.icon - 48) < 1.5 && Math.abs(disp.otherIcon - 36) < 1.5,
+  check('#148 快捷大只放大這顆（37px、鄰居維持中28px）',
+    Math.abs(disp.icon - 37) < 1.5 && Math.abs(disp.otherIcon - 28) < 1.5,
     JSON.stringify(disp));
   check('#148 逐顆設定持久化到 store',
     store.prefs && store.prefs.ribbonButtonSizes &&
-    store.prefs.ribbonButtonSizes['home:tool:edittext#1'].icon === 48,
+    store.prefs.ribbonButtonSizes['home:tool:edittext#1'].icon === 37,
     JSON.stringify(store.prefs && store.prefs.ribbonButtonSizes));
   /* 極端值 56/18 不裁切標籤 */
   await js(`window.RibbonDisplay.setButtonSize('home:tool:edittext#1','lg',56,18,{persist:true})`);
@@ -324,8 +324,8 @@ app.whenReady().then(async () => {
     const b = document.querySelector('.panel.active .rb-lg[data-tool="edittext"]');
     return { icon: b.querySelector('.ic').getBoundingClientRect().width,
       sizes: window.RibbonDisplay.buttonSizes() }; })()`);
-  check('#148 恢復這顆預設回跟隨全域（36px）',
-    Math.abs(disp.icon - 36) < 1.5 &&
+  check('#148 恢復這顆預設回跟隨全域（28px）',
+    Math.abs(disp.icon - 28) < 1.5 &&
     !disp.sizes['home:tool:edittext#1'], JSON.stringify(disp));
   await js(`window.RibbonDisplay.hideMenu()`);
   win.setSize(1280, 860);

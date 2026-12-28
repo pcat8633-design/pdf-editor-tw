@@ -140,7 +140,7 @@ function makeEnv(prefs, prefEls) {
   /* ---------- 預設與舊 prefs 相容 ---------- */
   let env = makeEnv({});
   let d = env.RD.get();
-  check('預設 medium 100/100（#148 基準放大一級 36/18/12.5）',
+  check('預設 medium 100/100（#321 緊湊基準 28/14/12）',
     d.ribbonIconSize === 'medium' && d.ribbonIconScale === 100 && d.ribbonTextScale === 100,
     JSON.stringify(d));
   check('預設 CSS var 寫入 body inline',
@@ -158,7 +158,7 @@ function makeEnv(prefs, prefEls) {
     env.saved[env.saved.length - 1].prefs.ribbonTextScale === 112,
     JSON.stringify(env.saved));
 
-  /* #148 舊預設遷移：存了舊大 125/110 → 新大 133.3/112（48/24/14px） */
+  /* #148 舊預設遷移：存了舊大 125/110 → 新大 133.3/112（約37/19/13.4px） */
   env = makeEnv({ ribbonIconSize: 'large', ribbonIconScale: 125, ribbonTextScale: 110 });
   env.RD.applyFromPrefs();
   d = env.RD.get();
@@ -219,7 +219,7 @@ function makeEnv(prefs, prefEls) {
   check('非數字百分比忽略保留現值', env.RD.get().ribbonIconScale === 80);
   env.RD.apply({ ribbonIconScale: '133.3', ribbonTextScale: 112 });
   d = env.RD.get();
-  check('百分比剛好等於預設時名稱自動對應 large（48/24/14px）',
+  check('百分比剛好等於預設時名稱自動對應 large（約37/19/13.4px）',
     d.ribbonIconSize === 'large' && d.ribbonIconScale === 133.3, JSON.stringify(d));
   check('normalize 壞值保留 prev',
     env.RD.normalize({ ribbonIconSize: 'bogus', ribbonLabelMode: 'bogus' },
@@ -317,15 +317,15 @@ function makeEnv(prefs, prefEls) {
     menu.hidden === true && env.RD.get().ribbonLabelMode === 'iconOnly');
 
   /* ---------- styles.css CSS var 套用 ---------- */
-  check('CSS 大/小圖示與標籤由百分比推導（#148 基準 36/18/12.5）',
-    css.includes('--rb-icon-lg:calc(36px*var(--rb-icon-scale))') &&
-    css.includes('--rb-icon-sm:calc(18px*var(--rb-icon-scale))') &&
-    css.includes('--rb-label-size:calc(12.5px*var(--rb-text-scale))'));
+  check('CSS 大/小圖示與標籤由百分比推導（#321 緊湊基準 28/14/12）',
+    css.includes('--rb-icon-lg:calc(28px*var(--rb-icon-scale))') &&
+    css.includes('--rb-icon-sm:calc(14px*var(--rb-icon-scale))') &&
+    css.includes('--rb-label-size:calc(12px*var(--rb-text-scale))'));
   check('CSS 特大/大 class 備援 1.5/1.2 與 1.333/1.12',
     css.includes('body.ribbon-icon-xlarge{--rb-icon-scale:1.5;--rb-text-scale:1.2}') &&
     css.includes('body.ribbon-icon-large{--rb-icon-scale:1.333;--rb-text-scale:1.12}'));
   check('CSS rb-fit-1 只縮間距/滑桿不縮圖示不藏字（群組收合接手）',
-    !css.includes('max(var(--rb-icon-scale,1)*.75,var(--rb-icon-scale,1)*2 - 1.25)') &&
+    !/body\.rb-fit-1\{[^}]*--rb-icon/.test(css) &&
     css.includes('body.rb-fit-1 .panel .group{padding:0 4px}') &&
     css.includes('body.rb-fit-1 .rb-ctl-grid input[type=range]{width:56px}'));
   check('CSS 無舊固定大圖示覆寫（滑桿不被蓋掉）',

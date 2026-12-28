@@ -14,6 +14,96 @@
   var STANDARD_LAYERS = ['OUTLINE', 'STRUCTURE', 'CIRCLES_MECH', 'PIPING_DETAIL', 'ANNOTATION'];
   var LAYER_COLORS = { OUTLINE: 7, STRUCTURE: 8, CIRCLES_MECH: 1, PIPING_DETAIL: 5, ANNOTATION: 3 };
 
+  /* ---------- 轉換遺失清單（診斷） ----------
+     轉換時每跳過、近似或正規化一項就記一筆，轉完逐項列給使用者，
+     不默默丟東西。kind: skipped（跳過未轉）/ approx（近似轉換）/
+     normalized（正規化處理）/ info（提醒）。相同 code+圖層+圖元型別
+     自動合併計數，避免清單被同類項目洗版。 */
+  var DIAG_KIND_ORDER = { skipped: 0, approx: 1, normalized: 2, info: 3 };
+  function createDiagnostics() {
+    var items = [], byKey = {};
+    return {
+      add: function (kind, code, title, detail, opts) {
+        opts = opts || {};
+        var key = [code, opts.layer || '', opts.entityType || ''].join('|');
+        var it = byKey[key];
+        if (!it) {
+          it = byKey[key] = { kind: kind, code: code, title: title, detail: detail || '',
+            count: 0, layer: opts.layer || '', entityType: opts.entityType || '' };
+          items.push(it);
+        }
+        it.count += opts.count || 1;
+        return it;
+      },
+      list: function () {
+        return items.slice().sort(function (a, b) {
+          return (DIAG_KIND_ORDER[a.kind] - DIAG_KIND_ORDER[b.kind]) || (b.count - a.count);
+        });
+      }
+    };
+  }
+  function summarizeDiagnostics(items) {
+    var sum = { skipped: 0, approx: 0, normalized: 0, info: 0, total: 0 };
+    (items || []).forEach(function (it) {
+      if (sum[it.kind] != null) sum[it.kind] += it.count || 0;
+      sum.total += it.count || 0;
+    });
+    return sum;
+  }
+  var DIAG_KIND_LABEL = { skipped: '已跳過', approx: '已近似', normalized: '已正規化', info: '提醒' };
+  /* opts.translate：把繁中原文翻成目前介面語言（renderer 傳 I18nCore.t）；
+     opts.locale 決定標點與量詞。未傳時維持繁中原文（複製/log 共用）。 */
+  function formatDiagnostics(items, heading, opts) {
+    opts = opts || {};
+    var tr = typeof opts.translate === 'function' ? opts.translate
+      : function (z) { return z; };
+    var zh = !opts.locale || opts.locale === 'zh-Hant';
+    var lines = [heading || tr('轉換遺失清單')];
+    if (!items || !items.length) lines.push(tr('沒有偵測到跳過或近似項目。'));
+    (items || []).forEach(function (it) {
+      var where = [it.entityType, it.layer ? tr('所在圖層') + ' ' + it.layer : '']
+        .filter(Boolean).join(zh ? '／' : ' / ');
+      lines.push((zh ? '【' : '[') + tr(DIAG_KIND_LABEL[it.kind] || it.kind) +
+        (zh ? '】' : '] ') + tr(it.title) +
+        (it.count > 1 ? ' ×' + it.count : '') +
+        (where ? (zh ? '（' + where + '）' : ' (' + where + ')') : '') +
+        (it.detail ? (zh ? '：' : ': ') + tr(it.detail) : ''));
+    });
+    return lines.join('\n');
+  }
+  /* 儲存 log 的完整文字：轉換資訊（類型/時間/來源/輸出/引擎等）＋
+     遺失摘要＋遺失清單逐項，全部依目前介面語言輸出。
+     meta.lines: [{label, value, translateValue}]；檔名/路徑等使用者
+     資料不翻譯，只有程式產生的說明文字（備註等）才 translateValue。 */
+  function formatConversionLog(items, meta, opts) {
+    opts = opts || {};
+    meta = meta || {};
+    var tr = typeof opts.translate === 'function' ? opts.translate
+      : function (z) { return z; };
+    var zh = !opts.locale || opts.locale === 'zh-Hant';
+    var colon = zh ? '：' : ': ';
+    var sum = summarizeDiagnostics(items);
+    var unit = zh ? ' 項' : '';
+    var lines = ['PWD-Editor ' + tr('轉換紀錄')];
+    if (meta.type) lines.push(tr('轉換類型') + colon + tr(meta.type));
+    if (meta.time) lines.push(tr('轉換時間') + colon + meta.time);
+    (meta.lines || []).forEach(function (ln) {
+      if (!ln || ln.value == null || ln.value === '') return;
+      lines.push(tr(ln.label) + colon +
+        (ln.translateValue ? tr(String(ln.value)) : String(ln.value)));
+    });
+    lines.push(tr('遺失摘要') + colon +
+      tr('已跳過') + ' ' + sum.skipped + unit + (zh ? '・' : ' · ') +
+      tr('已近似') + ' ' + sum.approx + unit + (zh ? '・' : ' · ') +
+      tr('已正規化') + ' ' + sum.normalized + unit + (zh ? '・' : ' · ') +
+      tr('提醒') + ' ' + sum.info + unit);
+    lines.push('');
+    lines.push(formatDiagnostics(items, null, opts));
+    lines.push('');
+    lines.push(tr('這份清單只列程式能偵測到的項目；外部引擎內部處理無法逐項檢查。'));
+    return lines.join('\n') + '\n';
+  }
+
   /* ---------- DXF 解析 ---------- */
   function parseDxf(text) {
     var lines = String(text || '').split(/\r\n|\r|\n/);
@@ -25,6 +115,17 @@
     }
     var entities = [], layers = {}, insUnits = 0, section = null;
     var cur = null, polyVerts = null;
+    var diag = createDiagnostics();
+    var unsupported = null; // ENTITIES 內不支援圖元（記錄型別/圖層供遺失清單）
+    var layerTable = {}, tableLayer = null; // TABLES 圖層表（凍結/關閉狀態）
+    var blockDefs = 0, blockEntities = 0, inBlockDef = false, awaitBlockName = false;
+    function flushUnsupported() {
+      if (!unsupported) return;
+      diag.add('skipped', 'unsupported-entity', '不支援的圖元未轉換',
+        '內建 DXF 渲染不支援此圖元型別，已跳過；複雜圖面請用 AutoCAD 出圖。',
+        { entityType: unsupported.type, layer: unsupported.layer });
+      unsupported = null;
+    }
     function num(v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; }
     function flush() {
       if (!cur) return;
@@ -41,11 +142,33 @@
         cx: cur.cx, cy: cur.cy, rx: Math.hypot(cur.mx, cur.my),
         ry: Math.hypot(cur.mx, cur.my) * (cur.ratio || 1),
         angle: Math.atan2(cur.my, cur.mx) });
-      else if (cur.type === 'TEXT' || cur.type === 'MTEXT')
+      else if (cur.type === 'TEXT' || cur.type === 'MTEXT') {
+        var cleaned = cleanMtext(cur.text || '');
+        if (/\\[A-Za-z]/.test(cur.text || ''))
+          diag.add('approx', 'mtext-formatting', '文字格式碼已移除',
+            'MTEXT 內嵌字型、顏色與段落格式碼不保留，只保留文字內容。',
+            { entityType: cur.type, layer: cur.layer });
         entities.push({ type: 'text', layer: cur.layer, x: cur.cx, y: cur.cy,
-          height: cur.h || 2.5, text: cleanMtext(cur.text || '') });
+          height: cur.h || 2.5, text: cleaned, rotation: cur.rotation || 0 });
+      }
       else if (cur.type === 'POINT') entities.push({ type: 'point', layer: cur.layer,
         x: cur.cx, y: cur.cy });
+      if (cur.type === 'ARC')
+        diag.add('approx', 'arc-segments', '圓弧以折線近似',
+          '圓弧在 PDF 內以 48 段折線繪製，放大檢視可能看出折角。',
+          { entityType: 'ARC', layer: cur.layer });
+      if ((cur.type === 'LWPOLYLINE' || cur.type === 'POLYLINE') &&
+          (cur.bulges || []).some(function (b) { return b; }))
+        diag.add('approx', 'polyline-bulge', '多段線圓弧段以直線近似',
+          'bulge 圓弧段在 PDF 內以直線連接兩端點，弧形會變成直角切線。',
+          { entityType: cur.type, layer: cur.layer });
+      if ((cur.linetype && !/^(bylayer|continuous)$/i.test(cur.linetype)) ||
+          (cur.color != null && cur.color !== 256 && cur.color !== 0) ||
+          cur.trueColor != null || (cur.lineweight != null && cur.lineweight > 0) ||
+          (cur.thickness != null && cur.thickness !== 0))
+        diag.add('approx', 'entity-style', '線型、顏色或線寬未保留',
+          '內建 DXF 渲染一律以黑色細實線繪製，原線型、顏色、線寬與厚度不保留。',
+          { entityType: cur.type, layer: cur.layer });
       cur = null;
     }
     var expectInsUnits = false;
@@ -55,7 +178,30 @@
       if (code === 2 && section === null && pairs[k - 1] && pairs[k - 1][1].trim() === 'SECTION') {
         section = val; continue;
       }
-      if (code === 0 && val === 'ENDSEC') { flush(); section = null; continue; }
+      if (code === 0 && val === 'ENDSEC') {
+        flush(); flushUnsupported(); tableLayer = null; inBlockDef = false;
+        section = null; continue;
+      }
+      if (section === 'TABLES') {
+        if (code === 0) tableLayer = val === 'LAYER' ? { name: '', flags: 0, color: 7 } : null;
+        else if (tableLayer) {
+          if (code === 2) tableLayer.name = val;
+          else if (code === 70) tableLayer.flags = parseInt(val, 10) || 0;
+          else if (code === 62) tableLayer.color = parseInt(val, 10);
+          if (tableLayer.name) layerTable[tableLayer.name] = tableLayer;
+        }
+        continue;
+      }
+      if (section === 'BLOCKS') {
+        if (code === 0 && val === 'BLOCK') { inBlockDef = true; awaitBlockName = true; }
+        else if (code === 0 && val === 'ENDBLK') inBlockDef = false;
+        else if (inBlockDef && awaitBlockName && code === 2) {
+          awaitBlockName = false;
+          if (!/^\*(Model_Space|Paper_Space)/i.test(val)) blockDefs++;
+        }
+        else if (inBlockDef && code === 0) blockEntities++;
+        continue;
+      }
       if (section === 'HEADER') {
         if (code === 9 && val === '$INSUNITS') expectInsUnits = true;
         else if (expectInsUnits && code === 70) { insUnits = parseInt(val, 10) || 0; expectInsUnits = false; }
@@ -64,7 +210,9 @@
       /* 只讀 ENTITIES：BLOCKS 是圖塊定義（未插入原件），混進來會在
          原點出現幽靈圖塊；INSERT 展開為已知限制，見 app.js 註記。 */
       if (section !== 'ENTITIES') continue;
+      if (unsupported && code === 8) { unsupported.layer = val || '0'; continue; }
       if (code === 0) {
+        if (val !== 'VERTEX' && val !== 'SEQEND') flushUnsupported();
         if (val === 'VERTEX') { polyVerts = polyVerts || []; continue; }
         if (val === 'SEQEND') {
           if (cur && cur.type === 'POLYLINE' && polyVerts) {
@@ -78,7 +226,10 @@
             .indexOf(val) >= 0)
           cur = { type: val, layer: '0', points: [], bulges: [], flags: 0,
             x1: 0, y1: 0, x2: 0, y2: 0, cx: 0, cy: 0, r: 0, start: 0, end: 360,
-            mx: 1, my: 0, ratio: 1, h: 0, text: '' };
+            mx: 1, my: 0, ratio: 1, h: 0, text: '', rotation: 0,
+            linetype: '', color: null, trueColor: null, lineweight: null, thickness: null };
+        else if (val !== 'VERTEX' && val !== 'SEQEND')
+          unsupported = { type: val, layer: '0' };
         continue;
       }
       if (!cur) continue;
@@ -109,17 +260,47 @@
             cur.bulges.push(num(val));
           }
           break;
-        case 50: cur.start = num(val); break;
+        case 50: cur.start = num(val); cur.rotation = num(val); break;
+        case 6: cur.linetype = val; break;
+        case 62: cur.color = parseInt(val, 10); break;
+        case 420: cur.trueColor = parseInt(val, 10); break;
+        case 370: cur.lineweight = parseInt(val, 10); break;
+        case 39: cur.thickness = num(val); break;
         case 51: cur.end = num(val); break;
         case 70: cur.flags = parseInt(val, 10) || 0; break;
         case 1: cur.text += val; break;
         case 3: cur.text += val; break;
       }
     }
-    flush();
+    flush(); flushUnsupported();
+    var beforeFilter = entities.length;
     entities = entities.filter(function (e) {
       return e.type !== 'polyline' || e.points.length >= 2;
     });
+    if (beforeFilter > entities.length)
+      diag.add('skipped', 'degenerate-polyline', '點數不足的多段線已跳過',
+        '只有 0 或 1 個頂點的多段線無法繪製，已跳過。',
+        { count: beforeFilter - entities.length });
+    Object.keys(layerTable).forEach(function (name) {
+      var rec = layerTable[name];
+      var hidden = (rec.flags & 1) || rec.color < 0;
+      if (!hidden) return;
+      var n = entities.filter(function (e) { return e.layer === name; }).length;
+      if (n) diag.add('approx', 'hidden-layer', '凍結或關閉圖層仍被繪製',
+        '內建 DXF 渲染不套用圖層凍結/關閉狀態，該圖層圖元仍會出現在 PDF。',
+        { layer: name, count: n });
+    });
+    if (blockDefs > 0)
+      diag.add('info', 'block-definitions', '圖塊定義未直接繪製',
+        'BLOCKS 內的圖塊原件不會直接出現在 PDF；只有 INSERT 插入處才會顯示，' +
+        '而本版不展開 INSERT（見上方跳過項目）。',
+        { count: blockDefs });
+    if (!insUnits)
+      diag.add('normalized', 'unit-assumed-mm', 'DXF 未指定單位，以 mm 計算',
+        '檔內沒有 $INSUNITS，座標單位假設為 mm；若原圖不是 mm，比例會不對。');
+    else if (!{ 1: 1, 2: 1, 4: 1, 5: 1, 6: 1 }[insUnits])
+      diag.add('approx', 'unit-unknown', '不認識的 DXF 單位代碼，以 mm 計算',
+        '單位代碼不在支援清單（英吋/英尺/mm/cm/m）內，座標以 mm 計算，比例可能不對。');
     var bbox = null;
     entities.forEach(function (e) {
       var pts = e.points || (e.cx !== undefined ? [[e.cx - (e.r || e.rx || 0), e.cy - (e.r || e.ry || 0)],
@@ -133,7 +314,9 @@
         }
       });
     });
-    return { entities: entities, layers: Object.keys(layers), insUnits: insUnits, bbox: bbox };
+    var diagnostics = diag.list();
+    return { entities: entities, layers: Object.keys(layers), insUnits: insUnits, bbox: bbox,
+      diagnostics: diagnostics, summary: summarizeDiagnostics(diagnostics) };
   }
 
   function cleanMtext(s) {
@@ -181,7 +364,12 @@
     pair(100, 'AcDbEntity'); pair(8, '0'); pair(100, 'AcDbBlockEnd');
     endsec();
     section('ENTITIES');
-    entities.forEach(function (e) { writeEntity(pair, H, e); });
+    entities.forEach(function (e) {
+      if (!writeEntity(pair, H, e) && opts.onDiagnostic)
+        opts.onDiagnostic('skipped', 'unknown-entity', '未知或不完整的圖元未寫入',
+          '圖元型別不認識或點數不足，寫出 DXF 時已跳過，不中斷整批匯出。',
+          { entityType: e.type || '', layer: e.layer || '' });
+    });
     endsec();
     pair(0, 'EOF');
     return out.join('\n') + '\n';
@@ -192,13 +380,13 @@
     if (e.type === 'circle') {
       pair(0, 'CIRCLE'); pair(5, H()); pair(330, 0);
       pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbCircle');
-      pair(10, e.cx); pair(20, e.cy); pair(30, 0); pair(40, e.r); return;
+      pair(10, e.cx); pair(20, e.cy); pair(30, 0); pair(40, e.r); return true;
     }
     if (e.type === 'arc') {
       pair(0, 'ARC'); pair(5, H()); pair(330, 0);
       pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbCircle');
       pair(10, e.cx); pair(20, e.cy); pair(30, 0); pair(40, e.r);
-      pair(100, 'AcDbArc'); pair(50, e.startDeg || 0); pair(51, e.endDeg || 360); return;
+      pair(100, 'AcDbArc'); pair(50, e.startDeg || 0); pair(51, e.endDeg || 360); return true;
     }
     if (e.type === 'ellipse') {
       /* angle 為長軸方向（parseDxf 產出，rx=長半軸、ry=短半軸）；
@@ -225,28 +413,28 @@
       pair(10, e.cx); pair(20, e.cy); pair(30, 0);
       pair(11, mx); pair(21, my); pair(31, 0);
       pair(40, major ? +(minor / major).toFixed(6) : 1); pair(41, 0); pair(42, 6.283185307179586);
-      return;
+      return true;
     }
     if (e.type === 'text') {
       pair(0, 'MTEXT'); pair(5, H()); pair(330, 0);
       pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbMText');
       pair(10, e.x); pair(20, e.y); pair(30, 0);
       pair(40, e.height || 2.5); pair(41, 0); pair(71, 1); pair(72, 1);
-      pair(1, String(e.text || '').replace(/\n/g, '\\P')); return;
+      pair(1, String(e.text || '').replace(/\n/g, '\\P')); return true;
     }
     if (e.type === 'line') {
       pair(0, 'LINE'); pair(5, H()); pair(330, 0);
       pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbLine');
       pair(10, e.points[0][0]); pair(20, e.points[0][1]); pair(30, 0);
-      pair(11, e.points[1][0]); pair(21, e.points[1][1]); pair(31, 0); return;
+      pair(11, e.points[1][0]); pair(21, e.points[1][1]); pair(31, 0); return true;
     }
     if (e.type === 'point') {
       pair(0, 'POINT'); pair(5, H()); pair(330, 0);
       pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbPoint');
-      pair(10, e.x); pair(20, e.y); pair(30, 0); return;
+      pair(10, e.x); pair(20, e.y); pair(30, 0); return true;
     }
-    /* 未知型別或點數不足直接略過，不中斷整批匯出 */
-    if (!Array.isArray(e.points) || e.points.length < 2) return;
+    /* 未知型別或點數不足直接略過，不中斷整批匯出（遺失清單會列出） */
+    if (!Array.isArray(e.points) || e.points.length < 2) return false;
     pair(0, 'LWPOLYLINE'); pair(5, H()); pair(330, 0);
     pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbPolyline');
     pair(90, e.points.length); pair(70, e.closed ? 1 : 0);
@@ -254,6 +442,7 @@
       pair(10, pt[0]); pair(20, pt[1]);
       if (e.bulges && e.bulges[pi]) pair(42, e.bulges[pi]);
     });
+    return true;
   }
 
   /* ---------- PDF 向量 → DXF ----------
@@ -269,6 +458,7 @@
     function X(x) { return x * perPt; }
     function Y(y) { return (pageH ? pageH - y : y) * perPt; }
     var entities = [];
+    var diag = createDiagnostics();
     (shapes || []).forEach(function (sh) {
       var pts = sh.points || [];
       if (pts.length < 2 && sh.segments) {
@@ -277,11 +467,37 @@
           (sg.pts || []).forEach(function (p) { pts.push(p); });
         });
       }
-      if (pts.length < 2) return;
-      var layer = sanitizeLayer(sh.layer || opts.defaultLayer || 'PDF-VECTOR');
+      if (pts.length < 2) {
+        diag.add('skipped', 'degenerate-shape', '點數不足的形狀已跳過',
+          '只有 0 或 1 個點的向量形狀無法轉成 CAD 圖元，已跳過。',
+          { layer: sh.layer || '' });
+        return;
+      }
+      var rawLayer = sh.layer || opts.defaultLayer || 'PDF-VECTOR';
+      var layer = sanitizeLayer(rawLayer);
+      if (layer !== rawLayer)
+        diag.add('normalized', 'layer-name-sanitized', '圖層名稱已修正',
+          '圖層名稱含 DXF 不允許的字元，已換成底線。', { layer: layer });
+      var curveSegs = (sh.segments || []).filter(function (sg) {
+        return sg.op === 'c' || sg.op === 'v' || sg.op === 'y';
+      }).length;
+      if (curveSegs)
+        diag.add('approx', 'curve-polyline', '曲線以控制點折線近似',
+          '貝茲曲線在 DXF 內以控制點連成的折線表示，不是真正的曲線。',
+          { layer: layer, count: curveSegs });
+      if (sh.paint === 'fill' || sh.paint === 'fillStroke')
+        diag.add('approx', 'fill-lost', '填色未保留，只留外框',
+          'PDF 形狀的填色不寫入 DXF，只轉出外框線條。', { layer: layer });
+      if (sh.hasClip)
+        diag.add('approx', 'clip-lost', '裁切範圍未保留',
+          'PDF 裁切路徑不寫入 DXF，被裁掉的部分可能完整出現。', { layer: layer });
+      diag.add('approx', 'shape-style', '顏色與線寬未寫入',
+        '形狀的描邊顏色與線寬不寫入 DXF，圖層與座標保留。', { layer: layer });
       // 近圓封閉形狀擬合真圓（圓度達標才換，不硬猜）
       var circle = sh.closed ? fitCircle(pts) : null;
       if (circle) {
+        diag.add('normalized', 'circle-fitted', '近圓形狀擬合為真圓',
+          '封閉形狀圓度達標，改以真正的 CIRCLE 圖元輸出。', { layer: layer });
         entities.push({ type: 'circle', layer: layer,
           cx: X(circle.cx), cy: Y(circle.cy), r: circle.r * perPt });
         return;
@@ -291,13 +507,27 @@
         bulges: sh.bulges || [] });
     });
     (texts || []).forEach(function (t) {
-      if (!t.text || !String(t.text).trim()) return;
+      if (!t.text || !String(t.text).trim()) {
+        diag.add('skipped', 'empty-text', '空白文字已跳過',
+          '沒有內容的文字段落不寫入 DXF。', { layer: t.layer || '' });
+        return;
+      }
+      diag.add('approx', 'text-style', '文字字型與樣式未保留',
+        '文字轉為 MTEXT，只保留內容、位置與字高；字型、顏色與旋轉不保留。',
+        { layer: sanitizeLayer(t.layer || 'ANNOTATION') });
       entities.push({ type: 'text', layer: sanitizeLayer(t.layer || 'ANNOTATION'),
         x: X(t.x), y: Y(t.y), height: Math.max(0.5, (t.height || 10) * perPt),
         text: String(t.text) });
     });
-    return { dxf: dxfDocument(entities, { insUnits: { mm: 4, cm: 5, m: 6 }[unit] || 4 }),
-      entities: entities, unit: unit };
+    diag.add('normalized', 'unit-converted', '座標單位已換算',
+      'PDF pt 座標已換算為選定的 CAD 單位，圖層名稱保留。');
+    var diagnostics = diag.list();
+    return { dxf: dxfDocument(entities, { insUnits: { mm: 4, cm: 5, m: 6 }[unit] || 4,
+        onDiagnostic: function (kind, code, title, detail, o) {
+          diag.add(kind, code, title, detail, o); diagnostics = diag.list();
+        } }),
+      entities: entities, unit: unit, diagnostics: diagnostics,
+      summary: summarizeDiagnostics(diagnostics) };
   }
 
   function sanitizeLayer(name) {
@@ -415,6 +645,9 @@
   }
 
   var api = { parseDxf: parseDxf, dxfDocument: dxfDocument, pdfVectorToDxf: pdfVectorToDxf,
+    createDiagnostics: createDiagnostics, summarizeDiagnostics: summarizeDiagnostics,
+    formatDiagnostics: formatDiagnostics, formatConversionLog: formatConversionLog,
+    DIAG_KIND_LABEL: DIAG_KIND_LABEL,
     insUnitsToMm: insUnitsToMm, fitCircle: fitCircle, sanitizeLayer: sanitizeLayer,
     STANDARD_LAYERS: STANDARD_LAYERS, remapToStandardLayers: remapToStandardLayers,
     SEMANTIC_SCHEMA: SEMANTIC_SCHEMA, buildSemanticPrompt: buildSemanticPrompt,

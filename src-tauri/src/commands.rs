@@ -497,7 +497,7 @@ pub fn list_printers() -> Result<Value, String> {
     {
         let out = no_window_command("powershell")
             .args(["-NoProfile", "-Command",
-                "Get-CimInstance Win32_Printer | ForEach-Object { \"$($_.Name)|$($_.Default)|$($_.PrinterStatus)\" }"])
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Printer | ForEach-Object { \"$($_.Name)|$($_.Default)|$($_.PrinterStatus)\" }"])
             .output()
             .map_err(|e| format!("列印表機失敗：{}", e))?;
         let text = String::from_utf8_lossy(&out.stdout);
@@ -540,6 +540,21 @@ fn print_log(msg: &str) {
 }
 fn ps_quote(v: &str) -> String { format!("'{}'", v.replace('\'', "''")) }
 
+/// 列印錯誤白話化：PowerShell 失敗時 stderr 會倒出整份腳本與亂碼，
+/// 使用者只需要第一句原因。取第一行有意義文字、截到 300 字，
+/// 詳細內容已寫入 print.log 供追查。
+fn ps_error_detail(detail: &str) -> String {
+    for line in detail.lines() {
+        let t = line.trim().trim_start_matches('+').trim();
+        if t.is_empty() || t.starts_with('~') || t.starts_with("CategoryInfo")
+            || t.starts_with("FullyQualifiedErrorId") { continue; }
+        let clean: String = t.chars().filter(|c| *c != '\u{fffd}').collect();
+        if clean.trim().is_empty() { continue; }
+        return clean.chars().take(300).collect();
+    }
+    "列印程序無回應，請確認印表機已開機並重新選擇印表機".into()
+}
+
 /// 圖像直印（#58 修正）：前端把每張紙渲染成 PNG，Windows 以
 /// System.Drawing.Printing 直接送指定印表機，不依賴預設 PDF 程式
 /// 的 PrintTo 動詞（舊路徑在未註冊 printto 的機器上靜默無動作，
@@ -569,6 +584,8 @@ pub fn print_images(
             Some("long") => "Vertical", Some("short") => "Horizontal", _ => "Simplex",
         };
         let script = format!(r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 try {{
   Add-Type -AssemblyName System.Drawing
@@ -611,8 +628,13 @@ try {{
 "#, files = files, printer = ps_quote(&printer_name),
             copies = copies.unwrap_or(1).clamp(1, 99), duplex = duplex_ps,
             landscape = if landscape.unwrap_or(false) { "true" } else { "false" });
+        // Windows PowerShell 5.1 讀無 BOM 的 .ps1 會用系統 ANSI（Big5）
+        // 解讀，UTF-8 中文變亂碼且破壞引號造成 parse error（wang 實機
+        // 2026-12-28）。必須加 UTF-8 BOM，PowerShell 才正確讀中文。
+        let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
+        script_bytes.extend_from_slice(script.as_bytes());
         let script_path = temp_file(&format!("print-{}.ps1", stamp),
-            &STANDARD.encode(script.as_bytes()))?;
+            &STANDARD.encode(&script_bytes))?;
         let out = no_window_command("powershell")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                    &script_path.to_string_lossy()])
@@ -625,8 +647,8 @@ try {{
             printer_name, paths.len(), out.status, stdout, stderr));
         if !out.status.success() || !stdout.contains("PRINTED") {
             let detail = if !stderr.is_empty() { stderr } else { stdout };
-            return Err(format!("送印失敗：{}（記錄：%TEMP%\\pdf-editor-tw\\print.log）",
-                if detail.is_empty() { "列印程序無回應".into() } else { detail }));
+            return Err(format!("送印失敗：{}（詳細記錄：%TEMP%\\pdf-editor-tw\\print.log）",
+                ps_error_detail(&detail)));
         }
         return Ok(stdout);
     }
@@ -660,7 +682,7 @@ pub fn print_pdf(
     #[cfg(target_os = "windows")]
     if let Some(printer_name) = printer.as_deref().filter(|p| !p.is_empty()) {
         let script = format!(
-            "$ErrorActionPreference='Stop'; try {{ Start-Process -FilePath {} -Verb PrintTo -ArgumentList {} -ErrorAction Stop; 'PRINTED' }} catch {{ Write-Error $_.Exception.Message; exit 1 }}",
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $ErrorActionPreference='Stop'; try {{ Start-Process -FilePath {} -Verb PrintTo -ArgumentList {} -ErrorAction Stop; 'PRINTED' }} catch {{ Write-Error $_.Exception.Message; exit 1 }}",
             ps_quote(&path.to_string_lossy()),
             ps_quote(&format!("\"{}\"", printer_name)));
         let out = no_window_command("powershell")
@@ -673,7 +695,7 @@ pub fn print_pdf(
             printer_name, out.status, stdout, stderr));
         if !out.status.success() || !stdout.contains("PRINTED") {
             return Err(format!("送印到「{}」失敗：{}（預設 PDF 程式可能不支援 PrintTo，請改用圖像列印）",
-                printer_name, if stderr.is_empty() { stdout } else { stderr }));
+                printer_name, ps_error_detail(if stderr.is_empty() { &stdout } else { &stderr })));
         }
         return Ok(format!("已送印到 {}", printer_name));
     }
@@ -966,6 +988,133 @@ pub fn clipboard_write_image_rgba(width: u32, height: u32, rgba_base64: String) 
     #[cfg(not(windows))]
     {
         let _ = dib;
+        Err("原生剪貼簿僅支援 Windows".into())
+    }
+}
+
+/// 原生讀系統剪貼簿（Windows CF_UNICODETEXT＋CF_DIB/CF_DIBV5）。
+/// 貼上路徑原本只靠 WebView2 navigator.clipboard.read()/readText()，
+/// 該 API 需要 clipboard-read 權限，Tauri 殼層未授權時被拒，
+/// 前端 catch 後誤報「剪貼簿是空的」（wang 2026-12-28 實機：
+/// 截圖貼不上、複製文字也貼不上）。比照快照寫入改走 Rust 原生，
+/// 前端失敗時再退回 Web API。回傳形狀：
+/// { text, imageWidth, imageHeight, imageRgbaBase64 }（無圖時後三者 null）。
+#[tauri::command]
+pub fn clipboard_read_native() -> Result<Value, String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(hwnd: *mut c_void) -> i32;
+            fn GetClipboardData(format: u32) -> *mut c_void;
+            fn CloseClipboard() -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+            fn GlobalUnlock(mem: *mut c_void) -> i32;
+            fn GlobalSize(mem: *mut c_void) -> usize;
+        }
+        // 剪貼簿可能被其他程式短暫占用，重試幾次再放棄
+        let mut opened = false;
+        for _ in 0..10 {
+            if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 { opened = true; break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !opened {
+            return Err("無法開啟系統剪貼簿（可能被其他程式占用）".into());
+        }
+        let copy_format = |format: u32| -> Option<Vec<u8>> {
+            unsafe {
+                let mem = GetClipboardData(format);
+                if mem.is_null() { return None; }
+                let size = GlobalSize(mem);
+                if size == 0 || size > 512 * 1024 * 1024 { return None; }
+                let ptr = GlobalLock(mem);
+                if ptr.is_null() { return None; }
+                let bytes = std::slice::from_raw_parts(ptr as *const u8, size).to_vec();
+                GlobalUnlock(mem);
+                Some(bytes)
+            }
+        };
+        let text_bytes = copy_format(13); // CF_UNICODETEXT
+        let dib_bytes = copy_format(8).or_else(|| copy_format(17)); // CF_DIB / CF_DIBV5
+        unsafe { CloseClipboard() };
+        let text = text_bytes
+            .map(|b| util::utf16le_bytes_to_string(&b))
+            .unwrap_or_default();
+        let (mut iw, mut ih, mut irgba) = (Value::Null, Value::Null, Value::Null);
+        if let Some(dib) = dib_bytes {
+            // DIB 解析失敗不擋文字貼上：圖片欄位留空，前端退回 Web API
+            if let Ok((w, h, rgba)) = util::dib_to_rgba(&dib) {
+                iw = json!(w);
+                ih = json!(h);
+                irgba = json!(STANDARD.encode(&rgba));
+            }
+        }
+        Ok(json!({
+            "text": text,
+            "imageWidth": iw,
+            "imageHeight": ih,
+            "imageRgbaBase64": irgba,
+        }))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("原生剪貼簿僅支援 Windows".into())
+    }
+}
+
+/// 原生寫文字到系統剪貼簿（Windows CF_UNICODETEXT）。
+/// 與讀取同一理由：navigator.clipboard.writeText 在 WebView2
+/// 可能因權限/啟用逾時被拒，複製文字出去會靜默失敗。
+#[tauri::command]
+pub fn clipboard_write_text_native(text: String) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        extern "system" {
+            fn OpenClipboard(hwnd: *mut c_void) -> i32;
+            fn EmptyClipboard() -> i32;
+            fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
+            fn CloseClipboard() -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+            fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+            fn GlobalUnlock(mem: *mut c_void) -> i32;
+            fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+        }
+        let bytes = util::string_to_utf16le_bytes(&text);
+        unsafe {
+            let mem = GlobalAlloc(0x0002, bytes.len()); // GMEM_MOVEABLE
+            if mem.is_null() { return Err("剪貼簿記憶體配置失敗".into()); }
+            let dst = GlobalLock(mem);
+            if dst.is_null() { GlobalFree(mem); return Err("剪貼簿記憶體鎖定失敗".into()); }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst as *mut u8, bytes.len());
+            GlobalUnlock(mem);
+            let mut opened = false;
+            for _ in 0..10 {
+                if OpenClipboard(std::ptr::null_mut()) != 0 { opened = true; break; }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if !opened {
+                GlobalFree(mem);
+                return Err("無法開啟系統剪貼簿（可能被其他程式占用）".into());
+            }
+            EmptyClipboard();
+            let ok = !SetClipboardData(13, mem).is_null(); // CF_UNICODETEXT，成功後所有權歸系統
+            CloseClipboard();
+            if !ok { GlobalFree(mem); return Err("寫入系統剪貼簿失敗".into()); }
+        }
+        Ok(true)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = text;
         Err("原生剪貼簿僅支援 Windows".into())
     }
 }

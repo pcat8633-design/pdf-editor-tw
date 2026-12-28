@@ -70,6 +70,8 @@ pub fn run() {
             commands::model_status,
             commands::model_runtime_install,
             commands::clipboard_write_image_rgba,
+            commands::clipboard_read_native,
+            commands::clipboard_write_text_native,
         ])
         .build(tauri::generate_context!())
         .expect("Tauri 應用程式啟動失敗")

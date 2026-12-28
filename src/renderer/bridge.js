@@ -663,6 +663,12 @@
       });
     },
     clipboardText: async function (text) {
+      // 先走 Rust 原生 Windows 剪貼簿（CF_UNICODETEXT）：
+      // navigator.clipboard.writeText 在 WebView2 可能因權限/啟用逾時被拒。
+      try {
+        await invoke('clipboard_write_text_native', { text: String(text || '') });
+        return true;
+      } catch (e) { /* 原生路徑失敗，退回 Web API */ }
       await navigator.clipboard.writeText(String(text || ''));
       return true;
     },
@@ -697,6 +703,30 @@
     clipboardRead: async function () {
       var text = '';
       var imageDataUrl = null;
+      // 先走 Rust 原生 Windows 剪貼簿（CF_UNICODETEXT＋CF_DIB）：
+      // navigator.clipboard.read()/readText() 需要 clipboard-read 權限，
+      // WebView2/Tauri 未授權時被拒，舊版 catch 後誤報「剪貼簿是空的」，
+      // 截圖與複製文字都貼不上（wang 2026-12-28 實機）。
+      try {
+        var native = await invoke('clipboard_read_native', {});
+        if (native) {
+          text = native.text || '';
+          if (native.imageRgbaBase64 && native.imageWidth > 0 && native.imageHeight > 0) {
+            var rgba = base64ToBytes(native.imageRgbaBase64);
+            var cv = document.createElement('canvas');
+            cv.width = native.imageWidth; cv.height = native.imageHeight;
+            var cx = cv.getContext('2d');
+            cx.putImageData(new ImageData(
+              new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength),
+              cv.width, cv.height), 0, 0);
+            imageDataUrl = cv.toDataURL('image/png');
+          }
+        }
+      } catch (e) { /* 原生路徑失敗，退回 Web API */ }
+      if (imageDataUrl || text) {
+        // 原生已讀到系統剪貼簿內容即為準，不再碰需權限的 Web API
+        return { hasImage: !!imageDataUrl, imageDataUrl: imageDataUrl, text: text };
+      }
       try {
         if (navigator.clipboard && navigator.clipboard.read) {
           var items = await navigator.clipboard.read();

@@ -2,9 +2,9 @@
    全域：圖示大小（小/中/大/特大快捷鈕 + 圖示 80–160% / 文字 80–140%
    雙滑桿）與文字顯示（圖示+文字/僅圖示/僅文字），偏好設定「工具列/版面」
    與 Ribbon 右鍵選單下半部共用同一套用函式，持久化到 store.prefs。
-   預設「中」放大一級（wang 2026-12-26 確認選項 C）：基準大圖示 36px、
-   小圖示 18px、文字 12.5px（=100%/100%，舊用戶存的中自動變大）；
-   「大」=133.3%/112%（48/24/14px），「特大」=150%/120%（54/27/15px），
+   上方緊湊化（#321，wang 2026-12-28）：預設「中」基準大圖示 28px、
+   小圖示 14px、文字 12px（=100%/100%）；
+   「大」=133.3%/112%（約 37/19/13.4px，接近舊中），「特大」=150%/120%（42/21/14.4px），
    「小」維持 80%/90%。舊版存的大 125/110、特大 140/115 會遷移到新預設。
    逐顆（#148 選項 C 混合式）：右鍵點功能區大/小按鈕（快速存取列不做），
    選單上半部可個別調該顆圖示/文字 px（雙滑桿分開、可連動、預設不連動）、
@@ -28,9 +28,9 @@
     large: { ribbonIconScale: 125, ribbonTextScale: 110 },
     xlarge: { ribbonIconScale: 140, ribbonTextScale: 115 }
   };
-  /* 基準 px（中=100%）：大按鈕圖示 36、小按鈕圖示 18、文字 12.5
-     （小按鈕文字實際再 +1px，見 styles.css .rb-sm） */
-  var BASE_PX = { lgIcon: 36, smIcon: 18, label: 12.5 };
+  /* 基準 px（中=100%，#321 緊湊化）：大按鈕圖示 28、小按鈕圖示 14、文字 12
+     （小按鈕文字實際再 +0.5px，見 styles.css .rb-sm） */
+  var BASE_PX = { lgIcon: 28, smIcon: 14, label: 12 };
   /* 逐顆範圍與快捷組合（絕對 px；上限大圖示 56、文字 18，wang 確認） */
   var BTN_RANGE = {
     lg: { icon: [20, 56], label: [10, 18] },
@@ -38,12 +38,12 @@
   };
   var BTN_PRESETS = {
     lg: {
-      small: { icon: 28, label: 11 }, medium: { icon: 36, label: 12.5 },
-      large: { icon: 48, label: 14 }, xlarge: { icon: 56, label: 16 }
+      small: { icon: 24, label: 11 }, medium: { icon: 28, label: 12 },
+      large: { icon: 37, label: 13.5 }, xlarge: { icon: 42, label: 14.5 }
     },
     sm: {
-      small: { icon: 14, label: 11.5 }, medium: { icon: 18, label: 13.5 },
-      large: { icon: 24, label: 15 }, xlarge: { icon: 30, label: 16.5 }
+      small: { icon: 12, label: 11.5 }, medium: { icon: 14, label: 12.5 },
+      large: { icon: 19, label: 13.5 }, xlarge: { icon: 21, label: 14.5 }
     }
   };
   var SCALE_RANGE = { ribbonIconScale: [80, 160], ribbonTextScale: [80, 140] };
@@ -91,7 +91,7 @@
       icon: round1((kind === 'sm' ? BASE_PX.smIcon : BASE_PX.lgIcon) *
         current.ribbonIconScale / 100),
       label: round1(BASE_PX.label * current.ribbonTextScale / 100 +
-        (kind === 'sm' ? 1 : 0))
+        (kind === 'sm' ? 0.5 : 0))
     };
   }
   function btnKind(el) {
@@ -214,7 +214,7 @@
     return n;
   }
   /* 套用到同群組全部：依來源按鈕相對基準的放大比例換算，
-     大/小按鈕各套自己的 px（大 48px 套到小按鈕是 24px，不是夾到 32） */
+     大/小按鈕各套自己的 px（大 42px 套到小按鈕是 21px，不是夾到 32） */
   function applyToGroup(srcEl) {
     if (!srcEl || !srcEl.closest) return 0;
     var group = srcEl.closest('.group');
@@ -228,8 +228,8 @@
       group.querySelectorAll('.rb-lg, .rb-sm'), function (el) {
         var kind = btnKind(el);
         var icon = (kind === 'sm' ? BASE_PX.smIcon : BASE_PX.lgIcon) * ratio;
-        var label = src.label + (kind === 'sm' ? 1 : 0) -
-          (srcKind === 'sm' ? 1 : 0);
+        var label = src.label + (kind === 'sm' ? 0.5 : 0) -
+          (srcKind === 'sm' ? 0.5 : 0);
         setButtonSize(el.dataset.rbKey, kind, icon, label, { el: el });
         n++;
       });
@@ -889,11 +889,35 @@
     setTimeout(syncMore, 350);
   });
   document.addEventListener('click', function (e) {
-    if (e.target.closest && e.target.closest('#tabs .tab')) {
+    var tab = e.target.closest && e.target.closest('#tabs .tab');
+    if (tab) {
       closeFlyout();
       setTimeout(syncMore, 60);
+      /* 全頁籤檢查（2026-12-28）：頁籤列溢出時（英/俄/窄視窗），
+         作用中頁籤捲到可見處，且不被 sticky 尋找/搜尋蓋住。 */
+      var bar = document.getElementById('tabs');
+      var tools = bar && bar.querySelector('.tab-tools');
+      if (bar && bar.scrollWidth > bar.clientWidth + 4) {
+        var tr = tab.getBoundingClientRect();
+        var limit = tools ? tools.getBoundingClientRect().left
+          : window.innerWidth;
+        if (tr.right > limit) bar.scrollLeft += tr.right - limit + 8;
+        else if (tr.left < 0) bar.scrollLeft += tr.left - 8;
+      }
     }
   });
+  /* 頁籤列滑鼠滾輪橫捲（溢出時找得到後面的頁籤） */
+  (function () {
+    var bar = document.getElementById && document.getElementById('tabs');
+    if (!bar || !bar.addEventListener) return;
+    bar.addEventListener('wheel', function (e) {
+      if (bar.scrollWidth <= bar.clientWidth + 4) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        bar.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    }, { passive: false });
+  })();
   /* 點浮層外部關閉（左鍵；色票盤開啟時不關樣式浮層） */
   document.addEventListener('pointerdown', function (e) {
     if (!openFlyout || e.button !== 0) return;

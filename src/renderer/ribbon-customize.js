@@ -302,6 +302,11 @@
       if (el.classList.contains('split')) {
         var main = el.querySelector('button[data-act], button[data-tool], button[data-pane]');
         if (main && main.dataset.rbUnitId) pool[main.dataset.rbUnitId] = el;
+      } else if (el.closest('.split')) {
+        /* 分割容器內的按鈕（主按鈕/箭頭/選單項目）由容器整體代表，
+           不個別登記：否則主按鈕登記會覆蓋容器，重建只搬走主按鈕，
+           箭頭+選單被附到群組最後，下拉箭頭跑到右邊（#317）。 */
+        return;
       } else if (el.classList.contains('rb-custom-btn')) {
         pool['add:' + el.dataset.addedId] = el;
       } else if (el.classList.contains('rb-custom-sep')) {
