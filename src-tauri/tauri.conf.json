@@ -10,9 +10,10 @@
         "label": "main",
         "minHeight": 640,
         "minWidth": 900,
-        "title": "PWD-Editor v12.10.35",
+        "title": "PWD-Editor v12.10.36",
         "width": 1280,
-        "skipTaskbar": false
+        "skipTaskbar": false,
+        "decorations": false
       }
     ],
     "withGlobalTauri": true
@@ -47,5 +48,5 @@
   "plugins": {},
   "mainBinaryName": "PWD-Editor",
   "productName": "PWD-Editor",
-  "version": "12.10.35"
+  "version": "12.10.36"
 }

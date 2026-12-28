@@ -62,5 +62,7 @@ contextBridge.exposeInMainWorld('api', {
   openFolder: (target) => ipcRenderer.invoke('open-folder', target),
   watchFolderStart: (folder) => ipcRenderer.invoke('watch-folder-start', folder),
   watchFolderStop: () => ipcRenderer.invoke('watch-folder-stop'),
-  onWatchConverted: (cb) => ipcRenderer.on('watch-converted', (_e, p) => cb(p))
+  onWatchConverted: (cb) => ipcRenderer.on('watch-converted', (_e, p) => cb(p)),
+  windowControl: (action) => ipcRenderer.invoke('window-control', action),
+  onWindowMaximized: (cb) => ipcRenderer.on('window-maximized', (_e, v) => cb(v))
 });

@@ -6,7 +6,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const app = fs.readFileSync('src/renderer/app.js', 'utf8');
-const agent = fs.readFileSync('src/renderer/agent.js', 'utf8');
+const agent = fs.readFileSync('src/renderer/translate-replace.js', 'utf8');
 const exp = fs.readFileSync('src/export-core.js', 'utf8');
 
 /* 原點記錄與換算 */

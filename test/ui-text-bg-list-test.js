@@ -75,13 +75,13 @@ app.whenReady().then(async () => {
     while (Date.now() - t0 < t) { try { if (await ev(c)) return true; } catch (e) {} await sleep(150); }
     return false; }
   try {
-    check('載入', await waitFor('!!window.AppBridge && !!window.AgentUI && !!window.TextEdit'));
+    check('載入', await waitFor('!!window.AppBridge && !!window.TranslateReplaceUI && !!window.TextEdit'));
     await ev(`(async()=>{const f=await window.api.readFilePath(${JSON.stringify(FIXTURE)});
       await window.AppBridge.openDocument(f.name,f.bytes,f.path,false);})()`);
     check('文件開啟', await waitFor('window.AppBridge.pages.length===1'));
     await sleep(500);
     /* 翻譯取代清單逐項 */
-    await ev(`window.AppBridge.actions.aiAgent();
+    await ev(`window.AppBridge.actions.v10AiTabTranslate();
       document.querySelector('#ai-tr-scope').value='page';
       document.querySelector('#ai-tr-plan').click()`);
     check('清單逐項預覽（標題+3項=4段）', await waitFor(

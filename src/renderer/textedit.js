@@ -247,7 +247,10 @@ function openEditor(block, opts) {
       (annType === 'note' ? '#fff59d'
         : annType === 'callout' ? ((block.ann && block.ann.fill) || 'transparent')
         : coverEdit ? '#ffffff' : 'transparent'),
-    borderColor: block.ann && block.ann.borderColor !== undefined
+    borderColor: annType === 'callout'
+      ? (block.ann && block.ann.borderColor === 'none' ? 'none'
+        : ((block.ann && block.ann.color) || '#d32f2f')) // #341 圖框與箭頭同色
+      : block.ann && block.ann.borderColor !== undefined
       ? block.ann.borderColor
       : annType === 'note' ? '#d9b310'
       : ['callout', 'stamp', 'placeholder', 'proof'].includes(annType)
@@ -334,7 +337,7 @@ function openEditor(block, opts) {
     '<input class="te-bg" type="color" title="背景色（隨選即時生效）">' +
     '<button type="button" class="te-bg-none" title="透明背景（無背景色）">透明</button>' +
     '<label class="te-border-label" title="邊框"><input class="te-border-on" type="checkbox">邊框</label>' +
-    '<input class="te-border" type="color" title="邊框顏色（隨選即時生效）">' +
+    (annType === 'callout' ? '' : '<input class="te-border" type="color" title="邊框顏色（隨選即時生效）">') +
     '<input class="te-border-w" type="number" min="0.5" max="20" step="0.5" title="邊框線寬">' +
     '<button type="button" class="te-al" title="靠左" aria-label="靠左">' +
     '<svg class="ic ic-sm" aria-hidden="true"><use href="#i-alignL"/></svg></button>' +
@@ -464,27 +467,32 @@ function openEditor(block, opts) {
   toolbar.querySelector('.te-size').value = style.size;
   toolbar.querySelector('.te-color').value = style.color;
   toolbar.querySelector('.te-bg').value = /^#[0-9a-f]{6}$/i.test(style.bg || '') ? style.bg : '#fff59d';
-  toolbar.querySelector('.te-border').value =
+  if (toolbar.querySelector('.te-border')) toolbar.querySelector('.te-border').value =
     /^#[0-9a-f]{6}$/i.test(style.borderColor || '') ? style.borderColor : '#333333';
   void bgApplicable;
   toolbar.querySelector('.te-lh').value = String(style.lineHeight);
   toolbar.querySelector('.te-font').addEventListener('change', e => { style.fontFamily = e.target.value; applyStyle(); el.focus({ preventScroll: true }); });
   toolbar.querySelector('.te-size').addEventListener('input', e => { style.size = parseInt(e.target.value, 10) || style.size; applyStyle(); });
-  toolbar.querySelector('.te-color').addEventListener('input', e => { style.color = e.target.value; applyStyle(); });
+  toolbar.querySelector('.te-color').addEventListener('input', e => { style.color = e.target.value;
+    if (annType === 'callout' && style.borderColor !== 'none') style.borderColor = style.color;
+    applyStyle(); });
   toolbar.querySelector('.te-bg').addEventListener('input', e => { style.bg = e.target.value; editor.bgTouched = true; applyStyle(); });
   toolbar.querySelector('.te-bg-none').addEventListener('click', () => { style.bg = 'transparent'; editor.bgTouched = true; applyStyle(); el.focus({ preventScroll: true }); });
   toolbar.querySelector('.te-border-on').addEventListener('change', e => {
-    style.borderColor = e.target.checked
-      ? toolbar.querySelector('.te-border').value : 'none';
+    style.borderColor = !e.target.checked ? 'none'
+      : annType === 'callout' ? style.color
+      : toolbar.querySelector('.te-border').value;
     applyStyle(); el.focus({ preventScroll: true });
   });
-  toolbar.querySelector('.te-border').addEventListener('input', e => {
-    style.borderColor = e.target.value; applyStyle();
-  });
+  if (toolbar.querySelector('.te-border'))
+    toolbar.querySelector('.te-border').addEventListener('input', e => {
+      style.borderColor = e.target.value; applyStyle();
+    });
   toolbar.querySelector('.te-border-w').addEventListener('input', e => {
     style.borderWidth = Math.max(0.5, Math.min(20, parseFloat(e.target.value) || 1));
     if (!/^#[0-9a-f]{6}$/i.test(style.borderColor || ''))
-      style.borderColor = toolbar.querySelector('.te-border').value;
+      style.borderColor = annType === 'callout' ? style.color
+        : toolbar.querySelector('.te-border').value;
     applyStyle();
   });
   toolbar.querySelector('.te-lh').addEventListener('change', e => { style.lineHeight = parseFloat(e.target.value); applyStyle(); el.focus({ preventScroll: true }); });

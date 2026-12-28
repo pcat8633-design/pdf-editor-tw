@@ -168,6 +168,11 @@
     if (b.dataset.side === 'ai') {
       const dock = $('#ai-dock');
       if (!dock || dock.hidden) return;
+      /* 剛滑過入口浮出（未釘選）就點下去＝確認開啟，不要被當成再點關閉 */
+      if (Date.now() - (window.__aiHoverOpenedAt || 0) < 800) {
+        window.__aiHoverOpenedAt = 0; /* 只吞這一下，下一點照常關閉 */
+        e.preventDefault(); e.stopPropagation(); syncSideRailAria(); return;
+      }
       e.preventDefault(); e.stopPropagation();
       dock.hidden = true;
       b.classList.remove('active');
@@ -213,6 +218,114 @@
       : '窗格未釘選：浮動顯示不擠壓文件，滑鼠移開或點文件區自動收合');
   });
   applyPanePin();
+  /* AI 結果面板固定針（wang 2026-12-28 #333）：沿用左側欄固定針互動——
+     釘選＝右側停靠佔版面；取消釘選＝浮動覆蓋文件區、不擠壓 PDF，
+     滑鼠移開或點文件區自動收合，滑過左欄 AI 入口再浮出；打字中/
+     操作中（焦點在面板內、對話框開著）不收合。選擇記住、重開保留。
+     開啟 AI 功能（openAiPane/showSide 把 dock.hidden=false）浮動時
+     一樣正確浮出；Esc 或關閉鈕可關。 */
+  const aiDock = $('#ai-dock');
+  let aiDockPinned = true;
+  try { aiDockPinned = localStorage.getItem('aiDockPinned') !== '0'; } catch (e) { /* 無法讀取時預設釘選 */ }
+  let aiHideTimer = null;
+  let aiDockClickAt = 0;
+  function applyAiDockPin() {
+    if (!aiDock) return;
+    aiDock.classList.toggle('ai-unpinned', !aiDockPinned);
+    const pin = $('#ai-dock-pin');
+    if (pin) {
+      pin.classList.toggle('active', aiDockPinned);
+      pin.setAttribute('aria-pressed', aiDockPinned ? 'true' : 'false');
+      pin.title = aiDockPinned
+        ? '釘選 AI 結果面板（目前固定停靠；點一下改浮動自動收合）'
+        : '未釘選 AI 結果面板（浮動自動收合；點一下固定停靠）';
+    }
+    try { localStorage.setItem('aiDockPinned', aiDockPinned ? '1' : '0'); } catch (e) { /* 存不了不擋操作 */ }
+  }
+  function aiDockBusy() {
+    const ae = document.activeElement;
+    if (ae && aiDock && aiDock.contains(ae) &&
+      (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || ae.isContentEditable)) return true;
+    const modal = $('#modal-back');
+    if (modal && !modal.hidden) return true;
+    return false;
+  }
+  function hideAiDockAuto() {
+    if (aiDockPinned || !aiDock || aiDock.hidden || aiDockBusy()) return;
+    aiDock.hidden = true;
+    const b = $('#side-tabs button[data-side="ai"]');
+    if (b) b.classList.remove('active');
+    const p = $('#side-ai');
+    if (p) p.classList.remove('active');
+    syncSideRailAria();
+  }
+  function scheduleAiHide() {
+    if (aiDockPinned || aiDockBusy()) return;
+    if (aiHideTimer) clearTimeout(aiHideTimer);
+    aiHideTimer = setTimeout(hideAiDockAuto, 350);
+  }
+  function cancelAiHide() {
+    if (aiHideTimer) { clearTimeout(aiHideTimer); aiHideTimer = null; }
+  }
+  const aiDockPinBtn = $('#ai-dock-pin');
+  if (aiDockPinBtn) aiDockPinBtn.addEventListener('click', () => {
+    aiDockPinned = !aiDockPinned;
+    cancelAiHide();
+    applyAiDockPin();
+    if (B()) B().status(aiDockPinned
+      ? 'AI 結果面板已釘選：固定停靠，不會自動收合'
+      : 'AI 結果面板未釘選：浮動顯示不擠壓文件，滑鼠移開或點文件區自動收合');
+  });
+  applyAiDockPin();
+  if (aiDock) {
+    aiDock.addEventListener('mouseenter', cancelAiHide);
+    aiDock.addEventListener('mouseleave', scheduleAiHide);
+    aiDock.addEventListener('focusout', (e) => {
+      if (aiDockPinned) return;
+      if (e.relatedTarget && aiDock.contains(e.relatedTarget)) return;
+      if (!aiDock.matches(':hover')) hideAiDockAuto();
+    });
+    /* 面板被開啟（AI 功能/入口）時取消待收合計時，浮動也正確浮出 */
+    new MutationObserver(() => { if (!aiDock.hidden) cancelAiHide(); })
+      .observe(aiDock, { attributes: true, attributeFilter: ['hidden'] });
+  }
+  $('#viewer-wrap').addEventListener('mousedown', hideAiDockAuto);
+  /* 滑過左欄 AI 入口，浮動面板再浮出（不用點）；剛用點的開/關不要被滑過立刻重開 */
+  $('#side-tabs').addEventListener('click', (e) => {
+    if (e.isTrusted && e.target.closest('button[data-side="ai"]')) aiDockClickAt = Date.now();
+  }, true);
+  if (aiDockCloseBtn) aiDockCloseBtn.addEventListener('click', () => { aiDockClickAt = Date.now(); });
+  $('#side-tabs').addEventListener('mouseover', (e) => {
+    if (aiDockPinned || !aiDock || !aiDock.hidden) return;
+    if (Date.now() - aiDockClickAt < 600) return;
+    const b = e.target.closest('button[data-side="ai"]');
+    if (!b) return;
+    cancelAiHide();
+    window.__aiHoverOpenedAt = Date.now();
+    aiDock.hidden = false;
+    b.classList.add('active');
+    const p = $('#side-ai');
+    if (p) p.classList.add('active');
+    syncSideRailAria();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !aiDock || aiDock.hidden) return;
+    const modal = $('#modal-back');
+    if (modal && !modal.hidden) return;
+    if ($$('.split-menu').some((m) => !m.hidden)) return;
+    const focusInDock = aiDock.contains(document.activeElement);
+    if (aiDockPinned && !focusInDock) return;
+    cancelAiHide();
+    aiDock.hidden = true;
+    aiDockClickAt = Date.now();
+    const b = $('#side-tabs button[data-side="ai"]');
+    if (b) { b.classList.remove('active'); if (focusInDock) b.focus(); }
+    const p = $('#side-ai');
+    if (p) p.classList.remove('active');
+    syncSideRailAria();
+  });
+  window.__aiDockPin = { isPinned: () => aiDockPinned,
+    setPinned: (v) => { aiDockPinned = !!v; cancelAiHide(); applyAiDockPin(); } };
   $('#viewer-wrap').addEventListener('mousedown', collapsePaneAuto);
   /* 未釘選：滑鼠移開左欄＋浮動窗格就自動收合；正在窗格裡打字（搜尋等）不收合，
      焦點離開窗格才收合。滑過左欄圖示，浮動窗格再浮出（不用點）。 */

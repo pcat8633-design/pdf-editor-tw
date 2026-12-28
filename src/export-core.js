@@ -558,8 +558,7 @@
         }
         var calloutFill = ann.bg === 'transparent' ? null : (ann.bg || ann.fill || null);
         var fillC = calloutFill ? hexToRgb(PDFLib, calloutFill) : PDFLib.rgb(1, 1, 1);
-        var calloutBorder = ann.borderColor === 'none' ? null
-          : borderHex(ann) ? hexToRgb(PDFLib, ann.borderColor) : color;
+        var calloutBorder = ann.borderColor === 'none' ? null : color; // #341 圖框與箭頭同色
         var annShape = ann.shape || (ann.cloud ? 'cloud' : 'rect');
         if (CC && CC.shapePoints && (annShape !== 'rect' || ann.borderStyle === 'double')) {
           var pts = CC.shapePoints(ann.x, ann.y, ann.w, ann.h, annShape);

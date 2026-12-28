@@ -52,8 +52,11 @@ function hasColor(content, hex, stroke) {
   check('內容流可解碼', content.length > 1000, 'len=' + content.length);
   for (const a of anns.slice(0, 9)) {
     check(a.type + ' 背景色入內容流', hasColor(content, a.bg, false), a.bg);
-    check(a.type + ' 邊框色入內容流', hasColor(content, a.borderColor, true), a.borderColor);
+    // #341 標註圖框與箭頭同色，匯出邊框用主色而非舊 borderColor
+    const wantBorder = a.type === 'callout' ? a.color : a.borderColor;
+    check(a.type + ' 邊框色入內容流', hasColor(content, wantBorder, true), wantBorder);
   }
+  check('callout 舊邊框色不入內容流', !hasColor(content, '#880e4f', true));
   check('透明便籤不畫黃底', !hasColor(content, '#fff59d', false));
   console.log(`\n結果: ${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

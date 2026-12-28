@@ -1,36 +1,16 @@
-/* #55 AI Agent 操作 PDF（第一期＋第二期翻譯取代）：下指令 → 模型產生 JSON 計畫 →
-   白名單驗證（agent-core.js）→ 預覽逐項勾選 → 整批執行。
-   整批只 pushHistory 一次（一次 Ctrl+Z 全復原）；任一項失敗 rollback。
-   動作：唯讀查詢、搜尋、跳頁、便箋/文字註解、螢光標記、書籤。 */
+/* 翻譯取代原文（原 #55 第二期）：逐段翻譯 → 預覽逐段勾選（譯文可改）
+   → 整批原地取代（一次 Ctrl+Z 全復原，舊原文存檔時真移除）。
+   AI Agent 操作 PDF 已依 wang 2026-12-28 指示取消，本檔只留翻譯取代；
+   純邏輯核心在 src/translate-replace-core.js。 */
 const B = window.AppBridge;
-const Core = window.AgentCore;
+const Core = window.TranslateReplaceCore;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => B.esc(s);
 
-const host = $('#ai-tab-agent') || $('#ai-pane-body');
-const trHost = $('#ai-tab-translate') || host;
-let plan = null; // {summary, actions}
+const trHost = $('#ai-tab-translate') || $('#ai-pane-body');
 let busy = false;
-if (host) {
-  const box = document.createElement('div');
-  box.id = 'ai-agent-box';
-  box.innerHTML =
-    '<h3 class="ai-panel-title">AI Agent 操作 PDF</h3>' +
-    '<p class="hint" id="ai-agent-doc">目前文件：（未開啟）</p>' +
-    '<p class="hint">用一句話叫 AI 操作文件：它先產生動作清單給你預覽勾選，' +
-    '確認後才執行；整批可用一次 Ctrl+Z 復原。' +
-    '例：「把提到『保固』的地方螢光標記，並在第 3 頁加書籤『保固條款』」、' +
-    '「搜尋 Skydio 並跳到第一處」、「在第 1 頁加便箋：待確認金額」。' +
-    '關鍵字不用打太精準：支援模糊關鍵字，精確找不到會自動放寬同義/近義、部分、近似詞，並明說用了哪個詞。</p>' +
-    '<textarea id="ai-agent-input" rows="3" style="width:100%" ' +
-    'placeholder="輸入指令，例如：把『警告』螢光標記，每章加書籤"></textarea>' +
-    '<div class="row" style="flex-wrap:wrap;gap:6px">' +
-    '<button id="ai-agent-plan">產生動作清單</button>' +
-    '<button id="ai-agent-run" disabled>執行勾選項目</button></div>' +
-    '<div id="ai-agent-preview"></div>' +
-    '<p class="hint" id="ai-agent-status"></p>' +
-    '<div id="ai-agent-log" class="ai-log" style="white-space:pre-wrap"></div>';
-  host.appendChild(box);
+let trItems = null; // [{id,page,x,y,w,h,fontSize,lineHeight,orig,translated}]
+if (trHost) {
   const trBox = document.createElement('div');
   trBox.id = 'ai-tr-box';
   trBox.innerHTML =
@@ -38,7 +18,7 @@ if (host) {
     '<p class="hint">把 PDF 逐段翻成下方所選語言（預設繁體中文台灣用語）並原地取代：' +
     '先產生譯文預覽，逐段勾選（譯文可直接修改）後才套用；' +
     '套用整批可用一次 Ctrl+Z 復原，存檔時舊原文自檔案底層真移除。' +
-    '圖片／掃描頁無文字層會自動 OCR 辨識，視覺模型可用時再以視覺辨識補強，再原地取代。也可以在上方指令打「把整份文件翻譯成繁體中文並取代原文」。</p>' +
+    '圖片／掃描頁無文字層會自動 OCR 辨識，視覺模型可用時再以視覺辨識補強，再原地取代。</p>' +
     '<div class="ai-tr-controls">' +
     '<label class="ai-tr-field"><span>範圍</span><select id="ai-tr-scope">' +
     '<option value="selection">選取文字</option>' +
@@ -63,43 +43,27 @@ if (host) {
     '<div id="ai-tr-log" class="ai-log" style="white-space:pre-wrap"></div>';
   trHost.appendChild(trBox);
 }
-function setStatus(m) { const el = $('#ai-agent-status'); if (el) el.textContent = m || ''; }
-/* 歷史依文件分開（wang：跨文件混在一起）：計畫/紀錄/翻譯預覽/輸入
-   每份文件一組，換文件自動保存舊組、載入新組，並標示所屬文件。 */
-const agentDocStates = new Map();
-let agentDocKey = null;
-function blankAgentState() {
-  return { plan: null, log: '', input: '', status: '',
-    trItems: null, trStatus: '', trLog: '', planPicks: null, trPicks: null, trTexts: null };
+/* 翻譯歷史依文件分開（wang：跨文件混在一起）：翻譯預覽/紀錄
+   每份文件一組，換文件自動保存舊組、載入新組。 */
+const trDocStates = new Map();
+let trDocKey = null;
+function blankTrState() {
+  return { trItems: null, trStatus: '', trLog: '', trPicks: null, trTexts: null };
 }
-function saveAgentDocState() {
-  if (!agentDocKey) return;
-  const st = agentDocStates.get(agentDocKey) || blankAgentState();
-  st.plan = plan;
-  st.log = ($('#ai-agent-log') || {}).textContent || '';
-  st.input = ($('#ai-agent-input') || {}).value || '';
-  st.status = ($('#ai-agent-status') || {}).textContent || '';
+function saveTrDocState() {
+  if (!trDocKey) return;
+  const st = trDocStates.get(trDocKey) || blankTrState();
   st.trItems = trItems;
   st.trStatus = ($('#ai-tr-status') || {}).textContent || '';
   st.trLog = ($('#ai-tr-log') || {}).textContent || '';
-  st.planPicks = [...document.querySelectorAll('.ai-agent-pick')].map(c => c.checked);
   st.trPicks = [...document.querySelectorAll('.ai-tr-pick')].map(c => c.checked);
   st.trTexts = [...document.querySelectorAll('.ai-tr-text')].map(t => t.value);
-  agentDocStates.set(agentDocKey, st);
+  trDocStates.set(trDocKey, st);
 }
-function loadAgentDocState(key, name) {
-  agentDocKey = key || null;
-  const st = (key && agentDocStates.get(key)) || blankAgentState();
-  plan = st.plan; trItems = st.trItems;
-  const label = $('#ai-agent-doc');
-  if (label) label.textContent = '目前文件：' + (name || '（未開啟）') +
-    '（AI Agent 歷史依文件分開）';
-  const logEl = $('#ai-agent-log'); if (logEl) logEl.textContent = st.log || '';
-  const input = $('#ai-agent-input'); if (input) input.value = st.input || '';
-  setStatus(st.status || '');
-  renderPreview();
-  if (st.planPicks) [...document.querySelectorAll('.ai-agent-pick')]
-    .forEach((c, i) => { if (st.planPicks[i] != null) c.checked = st.planPicks[i]; });
+function loadTrDocState(key, name) {
+  trDocKey = key || null;
+  const st = (key && trDocStates.get(key)) || blankTrState();
+  trItems = st.trItems;
   renderTrPreview();
   if (st.trPicks) [...document.querySelectorAll('.ai-tr-pick')]
     .forEach((c, i) => { if (st.trPicks[i] != null) c.checked = st.trPicks[i]; });
@@ -109,19 +73,9 @@ function loadAgentDocState(key, name) {
   const trLogEl = $('#ai-tr-log'); if (trLogEl) trLogEl.textContent = st.trLog || '';
 }
 window.addEventListener('pdf-doc-changed', (e) => {
-  saveAgentDocState();
-  loadAgentDocState(e.detail && e.detail.docId, e.detail && e.detail.name);
+  saveTrDocState();
+  loadTrDocState(e.detail && e.detail.docId, e.detail && e.detail.name);
 });
-function log(m, docKey) {
-  if (docKey && docKey !== agentDocKey) {
-    const st = agentDocStates.get(docKey) || blankAgentState();
-    st.log += (st.log ? '\n' : '') + m;
-    agentDocStates.set(docKey, st);
-    return;
-  }
-  const el = $('#ai-agent-log');
-  if (el) el.textContent += (el.textContent ? '\n' : '') + m;
-}
 function errText(e) {
   let m = '';
   if (window.LlmCore && window.LlmCore.normalizeError) m = window.LlmCore.normalizeError(e, '');
@@ -136,7 +90,7 @@ function logTranslate(m) {
   const el = $('#ai-tr-log');
   if (el) el.textContent += (el.textContent ? '\n' : '') + m;
 }
-/* #138 結構化任務（翻譯/Agent 計畫）一律低思考強度＋串流＋可中止：
+/* #138 結構化任務（翻譯）一律低思考強度＋串流＋可中止：
    部分模型 chat template 預設 xhigh 思考（如 Muse-Glimmer-1.5），
    舊版 stream:false 又不送 reasoning_effort，整批翻譯長時間零輸出，
    畫面看起來像卡死；取消也只是旗標，要等整批翻完。現在經
@@ -162,7 +116,7 @@ async function llmReply(messages, opts) {
   }
   /* 無 V10UI.chatFn 的 fallback 路徑同樣要真取消：通知後端中止
      該 id 的請求，並 race 中止訊號，不等無輸出的請求自己回來。 */
-  const reqId = 'agent-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const reqId = 'translate-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
   let rejectAborted = null;
   const abortedPromise = new Promise((_, reject) => { rejectAborted = reject; });
   const onAbort = () => {
@@ -196,310 +150,6 @@ async function llmReply(messages, opts) {
   if (r.aborted) throw window.LlmCore.chatAbortedError();
   return typeof r === 'string' ? r : (r.text || r.content || '');
 }
-async function makePlan() {
-  if (busy || !B.needDoc()) return;
-  const instruction = $('#ai-agent-input').value.trim();
-  if (!instruction) { setStatus('先輸入指令'); return; }
-  if (/翻譯|翻成|譯成/.test(instruction) &&
-      /(取代|改成|換成|繁體|繁中|中文|原地)/.test(instruction)) {
-    if (window.V10UI && window.V10UI.showAiTab) window.V10UI.showAiTab('translate');
-    const scopeEl = $('#ai-tr-scope');
-    if (scopeEl) scopeEl.value = /整份|全部|全文件/.test(instruction) ? 'doc'
-      : /選取/.test(instruction) ? 'selection' : 'page';
-    setStatus('改走「翻譯取代原文」：產生譯文預覽中…');
-    return makeTranslatePreview();
-  }
-  busy = true; plan = null; renderPreview();
-  const docKey0 = agentDocKey;
-  try {
-    setStatus('讀取文件內容並產生動作清單中…');
-    const info = await window.V10UI.pagesTextInfo(0, B.pages.length - 1,
-      (m) => setStatus(m)).catch(() => ({ text: '' }));
-    const docName = (B.docs[B.activeDoc] && B.docs[B.activeDoc].name) || '';
-    let messages = Core.buildMessages(instruction, {
-      name: docName, pageCount: B.pages.length, currentPage: B.current + 1,
-      context: (info.text || '').slice(0, 12000)
-    });
-    let lastErr = null;
-    for (let attempt = 0; attempt < 3; attempt++) { // 驗證失敗自動修復，最多 2 次
-      const reply = await llmReply(messages);
-      try {
-        const v = Core.validatePlan(Core.parsePlan(reply),
-          { pageCount: B.pages.length });
-        if (v.ok) { plan = v; break; }
-        lastErr = v.errors;
-        messages = Core.repairMessages(messages, reply, v.errors);
-        setStatus('計畫未通過驗證，自動要求模型修正（' + (attempt + 1) + '/2）…');
-      } catch (e) {
-        lastErr = [errText(e)];
-        messages = Core.repairMessages(messages, reply, lastErr);
-        setStatus('回覆不是有效 JSON，自動要求模型修正（' + (attempt + 1) + '/2）…');
-      }
-    }
-    if (!plan) {
-      const local = Core.localPlan && Core.localPlan(instruction, B.pages.length);
-      if (local) { plan = Core.validatePlan(local, { pageCount: B.pages.length }); }
-      if (!plan || !plan.ok) throw new Error('模型回覆格式不正確（' +
-        ((lastErr || []).join('；') || '沒有可用計畫') +
-        '）。請把指令寫得更具體，或換大一點的模型再試一次。');
-    }
-    if (docKey0 !== agentDocKey) { // 產生期間換了文件：存回原文件，不串到新文件
-      const st = agentDocStates.get(docKey0) || blankAgentState();
-      st.plan = plan; st.status = '動作清單已產生，勾選要執行的再按「執行勾選項目」。';
-      agentDocStates.set(docKey0, st);
-      plan = (agentDocStates.get(agentDocKey) || blankAgentState()).plan;
-      renderPreview();
-      return;
-    }
-    renderPreview();
-    setStatus('共 ' + plan.actions.length + ' 項動作，勾選要執行的再按「執行勾選項目」。');
-  } catch (e) {
-    const local = Core.localPlan && Core.localPlan(instruction, B.pages.length);
-    if (local) {
-      plan = Core.validatePlan(local, { pageCount: B.pages.length });
-      renderPreview();
-      setStatus('模型回覆異常（' + errText(e) + '），已用本機規則產生清單，勾選後按「執行勾選項目」。');
-    } else setStatus('產生清單失敗：' + errText(e));
-  } finally { busy = false; }
-}
-function renderPreview() {
-  const el = $('#ai-agent-preview');
-  const run = $('#ai-agent-run');
-  if (!el) return;
-  if (!plan) { el.innerHTML = ''; if (run) run.disabled = true; return; }
-  /* 預覽即正規化：階層不跳級、名稱壓空白（與 agent-core 同規則） */
-  let prevBmDepth = -1;
-  plan.actions.forEach(a => {
-    if (a.action !== 'add_bookmark') return;
-    a.title = String(a.title || '').replace(/\s+/g, ' ').trim();
-    a.depth = Math.max(0, Math.min(a.depth || 0, prevBmDepth + 1));
-    prevBmDepth = a.depth;
-  });
-  el.innerHTML = (plan.summary
-      ? '<p class="hint">' + esc(plan.summary) + '</p>' : '') +
-    plan.actions.map((a, i) => {
-      if (a.action === 'add_bookmark') {
-        /* AI 書籤預覽（wang）：名稱/頁數/階層逐項顯示、子層縮排，
-           且可直接修改，執行前再驗證正規化，所見即所得。 */
-        const depth = a.depth || 0;
-        const opts = [0, 1, 2, 3, 4, 5].map(d =>
-          '<option value="' + d + '"' + (d === depth ? ' selected' : '') +
-          '>第 ' + (d + 1) + ' 層</option>').join('');
-        return '<div class="row ai-bm-row" data-i="' + i +
-          '" style="gap:6px;align-items:center;flex-wrap:wrap;margin-left:' +
-          (depth * 18) + 'px">' +
-          '<input type="checkbox" class="ai-agent-pick" data-i="' + i + '" checked>' +
-          '<span aria-hidden="true">' + (depth ? '└' : '🔖') + '</span>' +
-          '<label>書籤名稱 <input type="text" class="ai-bm-title" data-i="' + i +
-          '" value="' + esc(a.title) + '" style="width:150px"></label>' +
-          '<label>第 <input type="number" class="ai-bm-page" data-i="' + i +
-          '" value="' + a.page + '" min="1" max="' + B.pages.length +
-          '" style="width:64px"> 頁</label>' +
-          '<label>階層 <select class="ai-bm-depth" data-i="' + i + '">' +
-          opts + '</select></label></div>';
-      }
-      return '<label class="row" style="gap:6px;align-items:flex-start">' +
-        '<input type="checkbox" class="ai-agent-pick" data-i="' + i + '" checked>' +
-        '<span>' + esc(Core.describeAction(a)) +
-        (Core.ACTIONS[a.action].mutating ? '' : '（唯讀）') + '</span></label>';
-    }).join('');
-  if (run) run.disabled = false;
-}
-/* ---- 執行器 ---- */
-/* 模糊關鍵字（wang：太精準常常失敗）：精確找不到自動依序放寬
-   同義/近義→部分→近似（agent-core fuzzySearchText），全文件只取
-   最低放寬等級的命中，訊息明說實際用了哪個詞。 */
-/* 搜尋用文字：文字層優先；圖片/掃描頁或文字太少時自動 OCR 取
-   帶座標的詞（與產生計畫時的上下文 OCR 一致）。舊版只查文字層
-   並跳過圖片頁，頁面明明看得到 Skydio 卻說找不到、無法螢光。 */
-async function pageSearchData(pg, i) {
-  let data = { text: '', items: [] };
-  if (!pg.blank && !pg.imageDataUrl) {
-    try { data = await B.pageText(pg); } catch (e) { /* 走 OCR */ }
-  }
-  const plain = (data.text || '').replace(/\s+/g, '');
-  if (plain.length >= 20) return { ...data, ocr: false };
-  if (pg.ocrWords && pg.ocrWords.length) {
-    const built = Core.buildSearchItems(pg.ocrWords.map(w => ({
-      str: w.text, width: w.w, height: w.h,
-      transform: [w.h || 11, 0, 0, w.h || 11, w.x, w.y] })));
-    if (built.text.trim()) return { ...built, ocr: true };
-  }
-  if (B.ocrItemsForExport && !pg.blank) {
-    try {
-      setStatus('第 ' + (i + 1) + ' 頁沒有文字層（掃描件），自動 OCR 辨識中…');
-      const built = Core.buildSearchItems(await B.ocrItemsForExport(pg));
-      if (built.text.trim()) {
-        B.extras.ocrText = B.extras.ocrText || {};
-        B.extras.ocrText[i] = built.text.trim();
-        return { ...built, ocr: true };
-      }
-    } catch (e) { /* OCR 失敗保留文字層結果，錯誤訊息會明說 */ }
-  }
-  return { ...data, ocr: false };
-}
-async function findHitsInRange(query, from, to, keywords) {
-  const perPage = [];
-  let ocrUsed = false;
-  for (let i = from; i <= to; i++) {
-    const pg = B.pages[i];
-    if (!pg || pg.blank) continue;
-    const { text, items, ocr } = await pageSearchData(pg, i);
-    if (ocr) ocrUsed = true;
-    if (!text.trim()) continue;
-    const r = Core.fuzzySearchText(text, query,
-      { keywords: keywords || [], maxHits: 300 });
-    if (r.matches.length) perPage.push({ page: i, items, result: r });
-  }
-  if (!perPage.length)
-    return { hits: [], level: -1, via: '', relaxed: false, note: '', ocrUsed };
-  const level = Math.min(...perPage.map(x => x.result.level));
-  const hits = [], vias = [];
-  for (const x of perPage) {
-    if (x.result.level !== level) continue;
-    if (vias.indexOf(x.result.via) < 0) vias.push(x.result.via);
-    for (const m of x.result.matches) {
-      const its = x.items.filter(it => it.end > m.start && it.start < m.end);
-      if (its.length) hits.push({ page: x.page, items: its, matched: m.matched });
-      if (hits.length >= 300) break;
-    }
-    if (hits.length >= 300) break;
-  }
-  const via = vias.join('、');
-  const note = level > 0
-    ? '（精確找不到「' + query + '」，已自動放寬用' +
-      Core.FUZZY_LEVELS[level] + '關鍵字「' + via + '」）' : '';
-  return { hits, level, via, relaxed: level > 0, note, ocrUsed };
-}
-async function findHits(query, pageIdx, keywords) {
-  if (pageIdx == null)
-    return findHitsInRange(query, 0, B.pages.length - 1, keywords);
-  const one = await findHitsInRange(query, pageIdx, pageIdx, keywords);
-  if (one.hits.length || B.pages.length <= 1) return one;
-  /* 計畫只指定一頁但那頁找不到（模型常自己猜第 1 頁）：自動
-     擴大搜全文件，不讓使用者卡在單頁失敗，訊息明說。 */
-  const all = await findHitsInRange(query, 0, B.pages.length - 1, keywords);
-  if (all.hits.length)
-    all.note = '（第 ' + (pageIdx + 1) + ' 頁找不到，已自動搜尋全文件）' + all.note;
-  all.ocrUsed = all.ocrUsed || one.ocrUsed;
-  return all;
-}
-function itemRect(it) {
-  const h = it.height || Math.abs(it.transform[3]) || 10;
-  return { x: it.transform[4], y: it.transform[5] - h * 0.2, w: it.width, h: h * 1.2 };
-}
-async function execAction(a) {
-  switch (a.action) {
-    case 'query': {
-      const i = a.page ? a.page - 1 : B.current;
-      const { text } = await pageSearchData(B.pages[i], i);
-      return '第 ' + (i + 1) + ' 頁內容節錄：' +
-        (text.trim().slice(0, 300) || '（無文字層，自動 OCR 也未辨識出文字）');
-    }
-    case 'search': {
-      const found = await findHits(a.query, null, a.keywords);
-      const hits = found.hits;
-      if (!hits.length) return '搜尋「' + a.query + '」：找不到' +
-        '（已試同義/近義、部分、近似關鍵字，圖片頁也已自動 OCR，都沒有，換個說法再試）';
-      await B.goPage(hits[0].page);
-      const si = $('#search-input'); if (si) si.value = found.via || a.query;
-      return '搜尋「' + a.query + '」' + found.note + '：共 ' + hits.length +
-        ' 處（第 ' + [...new Set(hits.map(h => h.page + 1))].join('、') +
-        ' 頁），已跳到第一處';
-    }
-    case 'goto_page':
-      await B.goPage(a.page - 1);
-      return '已跳到第 ' + a.page + ' 頁';
-    case 'add_note':
-      B.addAnnNoHistory({ type: 'note', text: a.text,
-        x: a.x == null ? 48 : a.x, y: a.y == null ? 640 : a.y,
-        w: 320, h: 160, size: 12, color: a.color || '#7e57c2' }, a.page - 1);
-      return '第 ' + a.page + ' 頁已加便箋';
-    case 'add_annotation':
-      /* 文字註解以 yTop 為準（app.js annBBox/移動/存檔，#306）：
-         只給 y 會讓位置計算壞掉、註解不顯示；yTop = y + 行高。 */
-      B.addAnnNoHistory({ type: 'text', text: a.text,
-        x: a.x == null ? 48 : a.x, y: a.y == null ? 700 : a.y,
-        yTop: (a.y == null ? 700 : a.y) + 18,
-        w: 320, size: 12, color: a.color || '#d32f2f' }, a.page - 1);
-      return '第 ' + a.page + ' 頁已加文字註解';
-    case 'add_highlight': {
-      const found = await findHits(a.query, a.page ? a.page - 1 : null, a.keywords);
-      const hits = found.hits;
-      if (!hits.length)
-        throw new Error('找不到「' + a.query + '」（已搜全文件、試同義/近義、部分、近似關鍵字，圖片頁也已自動 OCR，都沒有），無法螢光標記');
-      const byPage = {};
-      hits.forEach(h => { (byPage[h.page] = byPage[h.page] || [])
-        .push(...h.items.map(itemRect)); });
-      Object.keys(byPage).forEach(p => {
-        const rects = byPage[p];
-        const x = Math.min(...rects.map(r => r.x)), y = Math.min(...rects.map(r => r.y));
-        B.addAnnNoHistory({ type: 'highlight', x, y,
-          w: Math.max(...rects.map(r => r.x + r.w)) - x,
-          h: Math.max(...rects.map(r => r.y + r.h)) - y,
-          rects, color: a.color || '#ffee58', opacity: 0.45 }, Number(p));
-      });
-      return '已螢光標記「' + a.query + '」' + found.note + '共 ' + hits.length + ' 處';
-    }
-    case 'add_bookmark': {
-      B.extras.bookmarks = B.extras.bookmarks || [];
-      const bm = { title: a.title, page: a.page - 1, depth: a.depth || 0 };
-      /* 插入到第一個頁碼更大的既有書籤前：同頁父→子順序保留，
-         不用全域 sort 打亂階層（子書籤不會跑到父書籤前面）。 */
-      let at = B.extras.bookmarks.findIndex(b => b.page > bm.page);
-      if (at < 0) at = B.extras.bookmarks.length;
-      B.extras.bookmarks.splice(at, 0, bm);
-      B.renderOutline();
-      return '已加書籤「' + a.title + '」（第 ' + a.page + ' 頁，第 ' +
-        ((a.depth || 0) + 1) + ' 層）';
-    }
-    default:
-      throw new Error('未知動作：' + a.action);
-  }
-}
-async function runPlan() {
-  if (busy || !plan || !B.needDoc()) return;
-  let picks = [...document.querySelectorAll('.ai-agent-pick')]
-    .filter(c => c.checked).map(c => {
-      const i = Number(c.dataset.i);
-      const a = { ...plan.actions[i] };
-      if (a.action === 'add_bookmark') { // 預覽可修正名稱/頁數/階層
-        const t = document.querySelector('.ai-bm-title[data-i="' + i + '"]');
-        const p = document.querySelector('.ai-bm-page[data-i="' + i + '"]');
-        const d = document.querySelector('.ai-bm-depth[data-i="' + i + '"]');
-        if (t) a.title = t.value;
-        if (p) a.page = Number(p.value);
-        if (d) a.depth = Number(d.value);
-      }
-      return a;
-    });
-  if (!picks.length) { setStatus('沒有勾選任何項目'); return; }
-  const v = Core.validatePlan({ actions: picks }, { pageCount: B.pages.length });
-  if (!v.ok) {
-    setStatus('預覽內容有誤，請修正：' + v.errors.join('；'));
-    return;
-  }
-  picks = v.actions; // 階層正規化後執行（取消勾選父層也不留孤兒階層）
-  busy = true;
-  const docKey0 = agentDocKey;
-  const mutating = picks.some(a => Core.ACTIONS[a.action].mutating);
-  const before = mutating ? B.snapshotState() : null;
-  if (mutating) B.pushHistory(); // 整批一次 undo
-  try {
-    for (const a of picks) log('✓ ' + await execAction(a), docKey0);
-    B.drawOverlay(); B.buildAnnotList();
-    setStatus('完成 ' + picks.length + ' 項' +
-      (mutating ? '；不滿意按一次 Ctrl+Z 整批復原。' : '。'));
-    plan = null; renderPreview();
-  } catch (e) {
-    if (before) B.restoreState(before); // 失敗 rollback，不留半套
-    log('✗ 執行失敗，已整批回復：' + errText(e), docKey0);
-    setStatus('執行失敗，已回復到執行前狀態：' + errText(e));
-  } finally { busy = false; }
-}
-
-/* ---- 第二期：翻譯取代原文 ---- */
-let trItems = null; // [{id,page,x,y,w,h,fontSize,lineHeight,orig,translated}]
 let trCancel = false;
 let trAbort = null; // #138 進行中翻譯請求的 AbortController
 function trStatus(m) { const el = $('#ai-tr-status'); if (el) el.textContent = m || ''; }
@@ -810,7 +460,7 @@ async function makeTranslatePreview() {
   if (busy || !B.needDoc()) return;
   busy = true; trCancel = false; trItems = null; renderTrPreview();
   trAbort = new AbortController();
-  const docKey0 = agentDocKey;
+  const docKey0 = trDocKey;
   const cancelBtn = $('#ai-tr-cancel');
   if (cancelBtn) cancelBtn.disabled = false;
   const done = [];
@@ -928,13 +578,13 @@ async function makeTranslatePreview() {
     }
     done.sort((a, b) => segOrder.get(a.id) - segOrder.get(b.id));
     failedSegs.forEach(seg => done.push(seg));
-    if (docKey0 !== agentDocKey) { // 翻譯期間換文件：預覽存回原文件
-      const st = agentDocStates.get(docKey0) || blankAgentState();
+    if (docKey0 !== trDocKey) { // 翻譯期間換文件：預覽存回原文件
+      const st = trDocStates.get(docKey0) || blankTrState();
       st.trItems = done;
       st.trStatus = '翻譯完成共 ' + done.filter(d => !d.failed).length +
         ' 段。逐段勾選、需要可改譯文，再按「執行勾選取代」。';
-      agentDocStates.set(docKey0, st);
-      trItems = (agentDocStates.get(agentDocKey) || blankAgentState()).trItems;
+      trDocStates.set(docKey0, st);
+      trItems = (trDocStates.get(trDocKey) || blankTrState()).trItems;
       renderTrPreview();
       return;
     }
@@ -960,12 +610,12 @@ async function makeTranslatePreview() {
        換了文件也要存回原文件，不能只在同一文件時才保留。 */
     const kept = done.concat(failedSegs);
     kept.sort((a, b) => (segOrder.get(a.id) ?? 0) - (segOrder.get(b.id) ?? 0));
-    if (kept.length && docKey0 !== agentDocKey) {
-      const st = agentDocStates.get(docKey0) || blankAgentState();
+    if (kept.length && docKey0 !== trDocKey) {
+      const st = trDocStates.get(docKey0) || blankTrState();
       st.trItems = kept;
       st.trStatus = '翻譯中斷，已完成 ' + done.length +
         ' 段保留在預覽，可先套用。';
-      agentDocStates.set(docKey0, st);
+      trDocStates.set(docKey0, st);
     } else if (kept.length) {
       trItems = kept;
       renderTrPreview();
@@ -1177,7 +827,7 @@ async function runTranslateReplace() {
             }).filter(r => r.w > 0 && r.h > 0)
           : null,
         eraseRect: { x: orc.x, y: orc.y, w: orc.w, h: orc.h },
-        origText: p.orig, translatedByAgent: true }, p.page);
+        origText: p.orig, translatedByAgent: true }, p.page); // 旗標名保留相容舊文件
     });
     B.drawOverlay(); B.buildAnnotList();
     trStatus('已取代 ' + applyPicks.length + ' 段。存檔時舊英文真移除；' +
@@ -1198,10 +848,8 @@ async function runTranslateReplace() {
   } finally { busy = false; }
 }
 
-if (host) {
-  loadAgentDocState(B.activeDocId, B.activeDocName);
-  $('#ai-agent-plan').addEventListener('click', makePlan);
-  $('#ai-agent-run').addEventListener('click', runPlan);
+if (trHost) {
+  loadTrDocState(B.activeDocId, B.activeDocName);
   $('#ai-tr-scope').addEventListener('change', (e) => {
     $('#ai-tr-range').hidden = e.target.value !== 'range';
   });
@@ -1223,14 +871,6 @@ if (host) {
     trStatus('取消中…正在中止模型請求。');
   });
 }
-Object.assign(B.actions, {
-  aiAgent: () => {
-    window.V10UI.openAiPane();
-    if (window.V10UI.showAiTab) window.V10UI.showAiTab('agent');
-    const input = $('#ai-agent-input');
-    if (input) { input.scrollIntoView(); input.focus(); }
-  }
-});
 async function translateWholeDocReplace() {
   if (busy || !B.needDoc()) return;
   if (window.V10UI && window.V10UI.openAiPane) window.V10UI.openAiPane();
@@ -1243,10 +883,9 @@ async function translateWholeDocReplace() {
   document.querySelectorAll('.ai-tr-pick').forEach((c,i)=>{ c.checked = !trItems[i].failed; });
   await runTranslateReplace();
 }
-window.AgentUI = { makePlan, runPlan, execAction, makeTranslatePreview,
+window.TranslateReplaceUI = { makeTranslatePreview,
   runTranslateReplace, translateWholeDocReplace, collectSegments, parseRangeInput,
   pageGridLines, pageLayoutObstacles,
   get trItems() { return trItems; },
-  get plan() { return plan; }, setPlan: (p) => { plan = p; renderPreview(); },
-  get docKey() { return agentDocKey; },
-  get docStates() { return agentDocStates; } };
+  get docKey() { return trDocKey; },
+  get docStates() { return trDocStates; } };

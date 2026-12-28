@@ -1,4 +1,4 @@
-const assert=require('assert'); const Core=require('../src/agent-core.js'); const Core3=require('../src/core3.js');
+const assert=require('assert'); const Core=require('../src/translate-replace-core.js'); const Core3=require('../src/core3.js');
 let n=0; const ok=(c,m)=>{assert(c,m);n++;};
 // OCR words (quote image) -> items -> blocks
 const words=[{text:'報價單',confidence:92,x:200,y:700,w:60,h:18},{text:'報價-2025-001',confidence:90,x:270,y:700,w:110,h:18},
@@ -22,7 +22,7 @@ ok(Core.buildVisionOcrMessages()[1].content.includes('不要翻譯'),'vision pro
 ok(!/請先 OCR/.test(Core.emptyTranslateMessage('ru',1)),'empty msg no manual ocr');
 ok(/自動 OCR/.test(Core.emptyTranslateMessage('ru',1)),'empty msg auto ocr');
 // renderer wiring
-const fs=require('fs'); const agent=fs.readFileSync('src/renderer/agent.js','utf8');
+const fs=require('fs'); const agent=fs.readFileSync('src/renderer/translate-replace.js','utf8');
 ok(agent.includes('imageTranslateItems')&&agent.includes('ocrRecognize'),'agent ocr wiring');
 ok(agent.includes('visionCapability')&&agent.includes('parseVisionOcrItems'),'agent vision wiring');
 ok(!agent.includes('掃描件無文字層無法定位取代，請先 OCR'),'old block removed');

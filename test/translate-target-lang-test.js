@@ -5,7 +5,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const A = require('../src/agent-core.js');
+const A = require('../src/translate-replace-core.js');
 
 let passed = 0;
 function ok(cond, name) { assert(cond, name); passed++; console.log('ok -', name); }
@@ -73,7 +73,7 @@ ok(A.emptyTranslateMessage('en', 0).includes('可能已是英文'),
 
 /* 介面接線：收集段落帶目前選單語言、切換語言清舊預覽 */
 const agentUi = fs.readFileSync(
-  path.join(__dirname, '../src/renderer/agent.js'), 'utf8');
+  path.join(__dirname, '../src/renderer/translate-replace.js'), 'utf8');
 ok(agentUi.includes('collectSegments(scope, langCode)'),
   '產生預覽時把目前目標語言傳入段落收集');
 ok(agentUi.includes('Core.isTranslatable(text, targetLang)'),

@@ -143,10 +143,8 @@ app.whenReady().then(async () => {
   ok(await js(`!document.getElementById('ai-tab-chat').hidden &&
     !!document.getElementById('ai-chat-input')`), '切到 AI 對話');
   await js(`document.getElementById('ai-chat-input').value='保留的問題'`);
-  await js(`document.querySelector('[data-ai-tab="agent"]').click()`);
-  await sleep(200);
-  ok(await js(`!document.getElementById('ai-tab-agent').hidden &&
-    !!document.getElementById('ai-agent-input')`), '切到 AI Agent');
+  ok(await js(`!document.querySelector('[data-ai-tab="agent"]') &&
+    !document.getElementById('ai-tab-agent')`), 'AI Agent 頁籤已取消');
   await js(`document.querySelector('[data-ai-tab="translate"]').click()`);
   await sleep(200);
   ok(await js(`!document.getElementById('ai-tab-translate').hidden &&

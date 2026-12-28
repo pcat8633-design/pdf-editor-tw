@@ -7,10 +7,11 @@ let win = null;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1024, minHeight: 640,
-    title: 'PWD-Editor v12.10.35',
+    title: 'PWD-Editor v12.10.36',
     // Windows 工作列/標題列圖示：明確指定，避免退回通用視窗圖示
     icon: path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png'),
     skipTaskbar: false,
+    frame: false, /* #340 無原生標題列：三圖示在藍色標題列（window-controls.js） */
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -24,6 +25,9 @@ function createWindow() {
     if (!url.startsWith('file://')) e.preventDefault();
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const sendMax = () => { if (!win.isDestroyed()) win.webContents.send('window-maximized', win.isMaximized()); };
+  win.on('maximize', sendMax);
+  win.on('unmaximize', sendMax);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 /* v3 命令列：--merge/--watermark/--pagenumbers/--rotate/--macro/--convert 直接執行後結束；
@@ -68,6 +72,14 @@ app.on('before-quit', () => {
 });
 process.on('exit', () => {
   try { require('./model-manager.js').defaultInference.killSync(); } catch (e) { /* ignore */ }
+});
+/* #340 藍色標題列三圖示（Electron 版）：最小化/最大化切換/關閉/查狀態 */
+ipcMain.handle('window-control', (_e, action) => {
+  if (!win || win.isDestroyed()) return false;
+  if (action === 'minimize') win.minimize();
+  else if (action === 'toggle-maximize') { if (win.isMaximized()) win.unmaximize(); else win.maximize(); }
+  else if (action === 'close') win.close();
+  return win.isDestroyed() ? false : win.isMaximized();
 });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 

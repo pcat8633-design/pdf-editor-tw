@@ -1000,15 +1000,18 @@ function renderRecommended() {
 /* #40/#42 後續：多模態模型 mmproj 配對檢查（同資料夾才算配對） */
 function isVisionModel(m) {
   const t = ((m && m.name) || '') + ' ' + ((m && (m.repoId || m.repoFolder)) || '');
-  return /gemma[-_ ]?[34]|llava|qwen[^ ]*vl|vision|minicpm[-_ ]?v|moondream|pixtral|internvl|smolvlm|[-_]e[24]b[-_]/i.test(t);
+  return /gemma[-_ ]?[34]|llava|qwen[^ ]*vl|vision|minicpm[-_ ]?v|moondream|pixtral|internvl|smolvlm|glimmer|[-_]e[24]b[-_]/i.test(t);
 }
 function pairedMmproj(m, list) { return pairedAux(m, list, 'mmproj'); }
 function pairedDflash(m, list) { return pairedAux(m, list, 'dflash'); }
 function pairedMtp(m, list) { return pairedAux(m, list, 'mtp'); }
 function pairedLora(m, list) { return pairedAux(m, list, 'adapter'); }
 function mmprojState(m, list) {
-  if (!isVisionModel(m)) return { vision: false, paired: null, missing: false };
   const paired = pairedMmproj(m, list);
+  /* 名字看不出是視覺模型、但同資料夾已有配對 mmproj（如 Muse-Glimmer
+     名字不含 vision 關鍵字）：有配對檔就是多模態，不誤報。 */
+  if (!isVisionModel(m) && !paired)
+    return { vision: false, paired: null, missing: false };
   return { vision: true, paired, missing: !paired };
 }
 function dirOfPath(p) {

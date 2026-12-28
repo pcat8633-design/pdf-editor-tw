@@ -1,5 +1,5 @@
-/* #55 第二期：AI Agent 翻譯取代原文（預覽勾選/原地取代/整批 undo/存檔真移除）。
-   執行：xvfb-run -a npx electron --no-sandbox test/ui-agent-translate-test.js */
+/* 翻譯取代原文（原 #55 第二期）（預覽勾選/原地取代/整批 undo/存檔真移除）。
+   執行：xvfb-run -a npx electron --no-sandbox test/ui-translate-replace-test.js */
 const { app, BrowserWindow, ipcMain } = require('electron');
 const fs = require('fs'); const path = require('path');
 const L = require('@cantoo/pdf-lib');
@@ -118,13 +118,13 @@ app.whenReady().then(async () => {
     while (Date.now() - t0 < t) { try { if (await ev(c)) return true; } catch(e){} await sleep(150); }
     return false; }
   try {
-    check('載入', await waitFor('!!window.AppBridge && !!window.AgentUI'));
+    check('載入', await waitFor('!!window.AppBridge && !!window.TranslateReplaceUI'));
     await ev(`(async()=>{const f=await window.api.readFilePath(${JSON.stringify(FIXTURE)});
       await window.AppBridge.openDocument(f.name,f.bytes,f.path,false);})()`);
     check('文件開啟', await waitFor('window.AppBridge.pages.length===2'));
     await sleep(500);
     // 整份文件範圍產生預覽
-    await ev(`window.AppBridge.actions.aiAgent();
+    await ev(`window.AppBridge.actions.v10AiTabTranslate();
       document.querySelector('#ai-tr-scope').value='doc';
       document.querySelector('#ai-tr-plan').click()`);
     check('預覽段落（數字段略過）', await waitFor(
@@ -186,9 +186,9 @@ app.whenReady().then(async () => {
       return a?{w:a.w,bold:!!a.bold,lh:a.lineHeight}:null})()`);
     check('標題欄寬擴展+粗體+行距', !!headAnn && headAnn.w>=300 && headAnn.bold && headAnn.lh>=1.28,
       JSON.stringify(headAnn));
-    check('翻譯紀錄在翻譯取代頁籤不在 Agent', await ev(
+    check('翻譯紀錄在翻譯取代頁籤', await ev(
       `document.querySelector('#ai-tr-log').textContent.includes('翻譯取代') &&
-       !document.querySelector('#ai-agent-log').textContent.includes('翻譯取代')`));
+       !document.querySelector('#ai-tab-agent')`));
     check('未勾選段未取代', await ev(
       `!window.AppBridge.pages[1].anns.some(a=>a.type==='textblock')`));
     // 存檔真移除：輸出 PDF 不含舊英文明文、且可重開
@@ -211,13 +211,14 @@ app.whenReady().then(async () => {
       outText.includes('安全須知') && !outText.includes('Safety Guidelines') &&
       !outText.includes('Warning'),
       JSON.stringify(outText.slice(0, 160)));
-    // 指令路由：打「翻譯取代」走第二期（目前頁）
+    // 翻譯取代頁籤目前頁範圍（AI Agent 指令路由已取消 #342）
     await ev(`(async()=>{const f=await window.api.readFilePath(${JSON.stringify(FIXTURE)});
       await window.AppBridge.openDocument(f.name,f.bytes,f.path,false);})()`);
     await sleep(500);
-    await ev(`document.querySelector('#ai-agent-input').value='把這頁翻譯成繁體中文並取代原文';
-      document.querySelector('#ai-agent-plan').click()`);
-    check('指令路由到翻譯預覽', await waitFor(
+    await ev(`window.AppBridge.actions.v10AiTabTranslate();
+      document.querySelector('#ai-tr-scope').value='page';
+      document.querySelector('#ai-tr-plan').click()`);
+    check('目前頁翻譯預覽', await waitFor(
       `document.querySelectorAll('.ai-tr-pick').length===2`),
       await ev(`document.querySelector('#ai-tr-status').textContent`));
     await ev(`window.AppBridge.selectAllText().then(()=>{

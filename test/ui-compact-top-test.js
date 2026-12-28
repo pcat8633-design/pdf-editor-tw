@@ -81,11 +81,11 @@ app.whenReady().then(async () => {
   }
   let m = await at(1920);
   console.log('MEASURE zh 1920', JSON.stringify(m));
-  check('繁中1920 標題列<=36', m.title <= 36, m.title);
-  check('繁中1920 頁籤列<=34', m.tabsH <= 34, m.tabsH);
-  check('繁中1920 功能區面板<=102', m.panelH <= 102, m.panelH);
-  check('繁中1920 文件分頁列<=30', m.doctab <= 30, m.doctab);
-  check('繁中1920 上方總高<=198（修前284，減少30%+）', m.total <= 198, Math.round(m.total));
+  check('繁中1920 標題列<=32（#330）', m.title <= 32, m.title);
+  check('繁中1920 頁籤列<=30（#330）', m.tabsH <= 30, m.tabsH);
+  check('繁中1920 功能區面板<=92（#330，縮小前97）', m.panelH <= 92, m.panelH);
+  check('繁中1920 文件分頁列<=26（#330）', m.doctab <= 26, m.doctab);
+  check('繁中1920 上方總高<=180（#330，v12.10.35 為190）', m.total <= 180, Math.round(m.total));
   check('繁中1920 頁籤不重疊', m.tabOverlap === 0);
   check('繁中1920 首頁標籤不裁切', m.clipped.length === 0, m.clipped.join(','));
   check('繁中1920 首頁群組不收合（不擠成大按鈕）', m.collapsed === 0, m.collapsed + '/' + m.groups);
@@ -103,14 +103,14 @@ app.whenReady().then(async () => {
   }
   m = await at(1280);
   console.log('MEASURE zh 1280', JSON.stringify(m));
-  check('繁中1280 上方總高<=198（修前283）', m.total <= 198, Math.round(m.total));
+  check('繁中1280 上方總高<=180（#330）', m.total <= 180, Math.round(m.total));
   check('繁中1280 標籤不裁切、頁籤不重疊', m.clipped.length === 0 && m.tabOverlap === 0);
   m = await at(900);
   console.log('MEASURE zh 900', JSON.stringify(m));
   check('窄視窗900 群組收合接手（有收合群組）', m.collapsed > 0, m.collapsed + '/' + m.groups);
-  check('窄視窗900 上方總高<=215', m.total <= 215, Math.round(m.total));
+  check('窄視窗900 上方總高<=195（#330）', m.total <= 195, Math.round(m.total));
   /* 深色 + 英/俄：切 prefs 後重載 */
-  for (const [lang, dark, limit] of [['zh-Hant', true, 198], ['en', false, 200], ['ru', false, 215]]) {
+  for (const [lang, dark, limit] of [['zh-Hant', true, 180], ['en', false, 180], ['ru', false, 200]]) {
     prefs = { uiLanguage: lang, dark };
     await win.loadFile(path.join(ROOT, 'src/renderer/index.html'));
     await sleep(2200);
@@ -119,7 +119,7 @@ app.whenReady().then(async () => {
     check(lang + (dark ? ' 深色' : '') + ' 1920 上方總高<=' + limit,
       m.total <= limit && m.lang === lang && (!dark || m.dark), Math.round(m.total));
     if (lang !== 'ru') check(lang + ' 首頁標籤不裁切', m.clipped.length === 0, m.clipped.join(','));
-    else check('ru 首頁裁切不多於修前既有（<=3）', m.clipped.length <= 3, m.clipped.join(','));
+    else check('ru 首頁標籤不裁切（#330）', m.clipped.length === 0, m.clipped.join(','));
   }
   check('console error 0', errs.length === 0, errs.slice(0, 3).join(' | '));
   console.log(`\nui-compact-top-test: ${pass} passed, ${fail} failed`);

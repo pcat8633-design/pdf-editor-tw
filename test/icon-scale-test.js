@@ -140,7 +140,7 @@ function makeEnv(prefs, prefEls) {
   /* ---------- 預設與舊 prefs 相容 ---------- */
   let env = makeEnv({});
   let d = env.RD.get();
-  check('預設 medium 100/100（#321 緊湊基準 28/14/12）',
+  check('預設 medium 100/100（#330 全介面基準 24/12/11.5）',
     d.ribbonIconSize === 'medium' && d.ribbonIconScale === 100 && d.ribbonTextScale === 100,
     JSON.stringify(d));
   check('預設 CSS var 寫入 body inline',
@@ -158,7 +158,7 @@ function makeEnv(prefs, prefEls) {
     env.saved[env.saved.length - 1].prefs.ribbonTextScale === 112,
     JSON.stringify(env.saved));
 
-  /* #148 舊預設遷移：存了舊大 125/110 → 新大 133.3/112（約37/19/13.4px） */
+  /* #148 舊預設遷移：存了舊大 125/110 → 新大 133.3/112（約32/16/12.9px） */
   env = makeEnv({ ribbonIconSize: 'large', ribbonIconScale: 125, ribbonTextScale: 110 });
   env.RD.applyFromPrefs();
   d = env.RD.get();
@@ -196,7 +196,7 @@ function makeEnv(prefs, prefEls) {
   env = makeEnv({});
   env.RD.apply({ ribbonIconSize: 'xlarge' }, { persist: true });
   d = env.RD.get();
-  check('特大 = 150/120（54/27/15px）', d.ribbonIconScale === 150 && d.ribbonTextScale === 120, JSON.stringify(d));
+  check('特大 = 150/120（36/18/13.8px）', d.ribbonIconScale === 150 && d.ribbonTextScale === 120, JSON.stringify(d));
   check('特大 CSS var 1.5/1.2 + class + dataset',
     env.body.style['--rb-icon-scale'] === '1.5' &&
     env.body.style['--rb-text-scale'] === '1.2' &&
@@ -219,7 +219,7 @@ function makeEnv(prefs, prefEls) {
   check('非數字百分比忽略保留現值', env.RD.get().ribbonIconScale === 80);
   env.RD.apply({ ribbonIconScale: '133.3', ribbonTextScale: 112 });
   d = env.RD.get();
-  check('百分比剛好等於預設時名稱自動對應 large（約37/19/13.4px）',
+  check('百分比剛好等於預設時名稱自動對應 large（約32/16/12.9px）',
     d.ribbonIconSize === 'large' && d.ribbonIconScale === 133.3, JSON.stringify(d));
   check('normalize 壞值保留 prev',
     env.RD.normalize({ ribbonIconSize: 'bogus', ribbonLabelMode: 'bogus' },
@@ -317,10 +317,10 @@ function makeEnv(prefs, prefEls) {
     menu.hidden === true && env.RD.get().ribbonLabelMode === 'iconOnly');
 
   /* ---------- styles.css CSS var 套用 ---------- */
-  check('CSS 大/小圖示與標籤由百分比推導（#321 緊湊基準 28/14/12）',
-    css.includes('--rb-icon-lg:calc(28px*var(--rb-icon-scale))') &&
-    css.includes('--rb-icon-sm:calc(14px*var(--rb-icon-scale))') &&
-    css.includes('--rb-label-size:calc(12px*var(--rb-text-scale))'));
+  check('CSS 大/小圖示與標籤由百分比推導（#330 全介面基準 24/12/11.5）',
+    css.includes('--rb-icon-lg:calc(24px*var(--rb-icon-scale))') &&
+    css.includes('--rb-icon-sm:calc(12px*var(--rb-icon-scale))') &&
+    css.includes('--rb-label-size:calc(11.5px*var(--rb-text-scale))'));
   check('CSS 特大/大 class 備援 1.5/1.2 與 1.333/1.12',
     css.includes('body.ribbon-icon-xlarge{--rb-icon-scale:1.5;--rb-text-scale:1.2}') &&
     css.includes('body.ribbon-icon-large{--rb-icon-scale:1.333;--rb-text-scale:1.12}'));

@@ -24,7 +24,8 @@
 
 | 版本 | 說明 |
 | --- | --- |
-| **[v12.10.35（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.35)** | 本批完整版：v12.10.34 七件＋標題列與歡迎頁品牌圖示改與程式圖示一致（台灣形狀＋萬丹亮黃，#327）。詳見 [RELEASE-v12.10.35.md](RELEASE-v12.10.35.md) |
+| **[v12.10.36（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.36)** | 整合停住批次（#331、#336、#338、#339、#343、#344、#346、#348、#349）：全介面再縮小、頁籤收緊＋AI 面板浮動釘選、標題列只留 PWD-Editor、關於框加 GitHub 網址、無原生標題列三圖示移藍色列、標註箭頭圖框同色、總結／翻譯改名文字翻譯、視覺 mmproj 不再誤報、取消 AI Agent（翻譯取代保留）。詳見 [RELEASE-v12.10.36.md](RELEASE-v12.10.36.md) |
+| **[v12.10.35](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.35)** | 本批完整版：v12.10.34 七件＋標題列與歡迎頁品牌圖示改與程式圖示一致（台灣形狀＋萬丹亮黃，#327）。詳見 [RELEASE-v12.10.35.md](RELEASE-v12.10.35.md) |
 | **[v12.10.34](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.34)** | 整合停住批次（#312、#314、#316、#318、#322、#323、#324）：CAD 轉換遺失清單＋儲存 log 多語言、貼上剪貼簿原生讀取、首頁選單分類整理、下拉箭頭回主按鈕正下方、其他頁籤 3 問題修正、列印亂碼修正、上方空間緊湊化。詳見 [RELEASE-v12.10.34.md](RELEASE-v12.10.34.md) |
 | **[v12.10.33](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.33)** | 整合停住批次（#299、#301、#303、#305、#307、#309）：翻譯後快照含譯文＋斜字遮蔽沿角度、自訂功能區浮動視窗＋拖拉增刪、編輯文字表格逐格切分、ai.md 剩餘問題修正（藍底標題白字、Excel 順序、英俄字典去重）、前端體檢 5 項、CAD POINT 輸出與橢圓軸比修正。詳見 [RELEASE-v12.10.33.md](RELEASE-v12.10.33.md) |
 | **[v12.10.32](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.32)** | 整合停住批次（#286–#291、#294、#297）：註解頁籤瘦身＋Ribbon 群組收合、左側欄點開點關＋固定針浮動自動收合、屬性窗格浮動不擠壓不跳頁、DXF 幽靈圖塊/旋轉橢圓/比對標籤/XLSX 樣式修正、export 與表單公式/敏感設定修正、簽章回傳型別/檔名 $ 展開/分塊列印邊距修正。詳見 [RELEASE-v12.10.32.md](RELEASE-v12.10.32.md) |
@@ -88,7 +89,7 @@
 | **頁面組織** | 合併、分割、擷取、旋轉、裁切、浮水印、頁首頁尾／頁碼、書籤批次工具 |
 | **轉換** | OCR（繁中＋英文，開源 Tesseract）、匯出 DOCX／XLSX／PPTX／HTML／文字／圖片、文件比對、條碼／QR |
 | **保護** | AES-256／AES-128 加密與權限、遮蔽（真移除，未套用存檔會警告攔截）、數位簽章、時間戳記、文件清理 |
-| **AI** | 總結／翻譯／對話（OpenAI 相容 API、Ollama、內建 llama.cpp CPU＋GPU）；HuggingFace GGUF 模型搜尋／下載／續傳，依電腦規格推薦；視覺／加速輔助檔由使用者自行挑選、系統標註建議下載，電腦資訊只偵測一次；AI 智能書籤（大綱／+1／+2／+3 子層深度，先預覽再套用）；AI 上網搜尋附來源；AI Agent 操作 PDF 與翻譯取代原文 |
+| **AI** | 總結／翻譯／對話（OpenAI 相容 API、Ollama、內建 llama.cpp CPU＋GPU）；HuggingFace GGUF 模型搜尋／下載／續傳，依電腦規格推薦；視覺／加速輔助檔由使用者自行挑選、系統標註建議下載，電腦資訊只偵測一次；AI 智能書籤（大綱／+1／+2／+3 子層深度，先預覽再套用）；AI 上網搜尋附來源；翻譯取代原文 |
 | **列印與其他** | 程式內列印（選印表機／雙面／頁面範圍／縮放／小冊子／即時預覽）、偏好設定中心（介面語言繁中／英文／俄文、圖示與文字大小滑桿、預設檢視模式即時套用）、動作編輯器與批次套用、工作階段復原、多文件搜尋、自訂快捷鍵 |
 
 所有屬性隨選即時生效，不用按套用。功能逐項對照與誠實狀態見 [FEATURE_PARITY.md](FEATURE_PARITY.md) 與 [UI_PARITY.md](UI_PARITY.md)，使用說明見 [docs/使用說明.txt](docs/使用說明.txt)。
@@ -155,6 +156,6 @@ MIT，見 [LICENSE](LICENSE)。第三方套件授權見 [NOTICE.md](NOTICE.md)�
 
 <div align="center">
 
-關鍵字：屏東萬丹PDF編輯器 · PWD-Editor · PingtungWanDan PDF Editor · 免費開源 PDF 編輯器 · free open-source PDF editor · 繁體中文 Traditional Chinese · Tauri · Rust · LLM · AI Agent · Windows · 離線 offline
+關鍵字：屏東萬丹PDF編輯器 · PWD-Editor · PingtungWanDan PDF Editor · 免費開源 PDF 編輯器 · free open-source PDF editor · 繁體中文 Traditional Chinese · Tauri · Rust · LLM · Windows · 離線 offline
 
 </div>

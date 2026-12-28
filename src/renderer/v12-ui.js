@@ -2,10 +2,13 @@
    全域：圖示大小（小/中/大/特大快捷鈕 + 圖示 80–160% / 文字 80–140%
    雙滑桿）與文字顯示（圖示+文字/僅圖示/僅文字），偏好設定「工具列/版面」
    與 Ribbon 右鍵選單下半部共用同一套用函式，持久化到 store.prefs。
-   上方緊湊化（#321，wang 2026-12-28）：預設「中」基準大圖示 28px、
-   小圖示 14px、文字 12px（=100%/100%）；
-   「大」=133.3%/112%（約 37/19/13.4px，接近舊中），「特大」=150%/120%（42/21/14.4px），
-   「小」維持 80%/90%。舊版存的大 125/110、特大 140/115 會遷移到新預設。
+   上方緊湊化（#321，wang 2026-12-28）後，wang 再說其他 UI 也要改、
+   字型圖示再縮小些（#330）：預設「中」基準大圖示 24px、
+   小圖示 12px、文字 11.5px（=100%/100%）。
+   大/特大/滑桿百分比不變（大=133.3%/112% 約 32/16/12.9px、
+   特大=150%/120% 36/18/13.8px、滑桿上限 160% 約 38px 仍比舊大還大），
+   想放大的人照舊自行放大；逐顆大/特大絕對值保留（37/42px）。
+   舊版存的大 125/110、特大 140/115 會遷移到新預設。
    逐顆（#148 選項 C 混合式）：右鍵點功能區大/小按鈕（快速存取列不做），
    選單上半部可個別調該顆圖示/文字 px（雙滑桿分開、可連動、預設不連動）、
    小/中/大/特大快捷、跟隨全域、恢復這顆、套用到同群組全部。
@@ -28,21 +31,21 @@
     large: { ribbonIconScale: 125, ribbonTextScale: 110 },
     xlarge: { ribbonIconScale: 140, ribbonTextScale: 115 }
   };
-  /* 基準 px（中=100%，#321 緊湊化）：大按鈕圖示 28、小按鈕圖示 14、文字 12
+  /* 基準 px（中=100%，#330 全介面再縮小一階）：大按鈕圖示 24、小按鈕圖示 12、文字 11.5
      （小按鈕文字實際再 +0.5px，見 styles.css .rb-sm） */
-  var BASE_PX = { lgIcon: 28, smIcon: 14, label: 12 };
+  var BASE_PX = { lgIcon: 24, smIcon: 12, label: 11.5 };
   /* 逐顆範圍與快捷組合（絕對 px；上限大圖示 56、文字 18，wang 確認） */
   var BTN_RANGE = {
     lg: { icon: [20, 56], label: [10, 18] },
-    sm: { icon: [12, 32], label: [10, 18] }
+    sm: { icon: [10, 32], label: [10, 18] }
   };
   var BTN_PRESETS = {
     lg: {
-      small: { icon: 24, label: 11 }, medium: { icon: 28, label: 12 },
+      small: { icon: 20, label: 10.5 }, medium: { icon: 24, label: 11.5 },
       large: { icon: 37, label: 13.5 }, xlarge: { icon: 42, label: 14.5 }
     },
     sm: {
-      small: { icon: 12, label: 11.5 }, medium: { icon: 14, label: 12.5 },
+      small: { icon: 10, label: 11 }, medium: { icon: 12, label: 12 },
       large: { icon: 19, label: 13.5 }, xlarge: { icon: 21, label: 14.5 }
     }
   };
@@ -79,7 +82,7 @@
       var icon = parseFloat(v.icon), label = parseFloat(v.label);
       if (!isFinite(icon) || !isFinite(label)) return;
       out[k] = {
-        icon: Math.round(Math.min(56, Math.max(12, icon)) * 2) / 2,
+        icon: Math.round(Math.min(56, Math.max(10, icon)) * 2) / 2,
         label: Math.round(Math.min(18, Math.max(10, label)) * 2) / 2
       };
     });
