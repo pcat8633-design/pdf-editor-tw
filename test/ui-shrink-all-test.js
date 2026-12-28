@@ -5,8 +5,8 @@
 const fs = require('fs');
 const path = require('path');
 const ROOT = path.join(__dirname, '..');
-const css = fs.readFileSync(path.join(ROOT, 'src/renderer/styles.css'), 'utf8');
-const v12 = fs.readFileSync(path.join(ROOT, 'src/renderer/v12-ui.js'), 'utf8');
+const css = fs.readFileSync(path.join(ROOT, 'src/renderer/styles.css'), 'utf8').replace(/\r\n/g, '\n'); // Windows CI checkout CRLF 正規化
+const v12 = fs.readFileSync(path.join(ROOT, 'src/renderer/v12-ui.js'), 'utf8').replace(/\r\n/g, '\n');
 const block = css.slice(css.indexOf('全介面字型與圖示再縮小一階（#330'));
 let pass = 0, fail = 0;
 function check(name, ok, detail) {

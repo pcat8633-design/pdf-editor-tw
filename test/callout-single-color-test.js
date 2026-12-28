@@ -8,10 +8,10 @@ const ROOT = path.join(__dirname, '..');
 const fontBytes = fs.readFileSync(path.join(ROOT, 'assets/NotoSansTC-Regular.otf'));
 let pass = 0, fail = 0;
 const check = (n, ok, d) => { ok ? pass++ : fail++; console.log((ok ? 'PASS ' : 'FAIL ') + n + (d ? ' — ' + d : '')); };
-const app = fs.readFileSync(path.join(ROOT, 'src/renderer/app.js'), 'utf8');
-const app3 = fs.readFileSync(path.join(ROOT, 'src/renderer/app3.js'), 'utf8');
-const te = fs.readFileSync(path.join(ROOT, 'src/renderer/textedit.js'), 'utf8');
-const i18n = fs.readFileSync(path.join(ROOT, 'src/i18n-core.js'), 'utf8');
+const app = fs.readFileSync(path.join(ROOT, 'src/renderer/app.js'), 'utf8').replace(/\r\n/g, '\n'); // Windows CI CRLF 正規化
+const app3 = fs.readFileSync(path.join(ROOT, 'src/renderer/app3.js'), 'utf8').replace(/\r\n/g, '\n'); // Windows CI CRLF 正規化
+const te = fs.readFileSync(path.join(ROOT, 'src/renderer/textedit.js'), 'utf8').replace(/\r\n/g, '\n'); // Windows CI CRLF 正規化
+const i18n = fs.readFileSync(path.join(ROOT, 'src/i18n-core.js'), 'utf8').replace(/\r\n/g, '\n'); // Windows CI CRLF 正規化
 
 check('合一顏色選擇附共用說明', app.includes('箭頭、引線與圖框共用同一個顏色'));
 check('標註邊框列只留開關與同色註明、無第二個顏色選擇',
