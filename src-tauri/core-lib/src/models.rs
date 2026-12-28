@@ -645,6 +645,10 @@ pub fn aux_kind_from_header(h: &GgufHeader) -> &'static str {
     if arch.ends_with("mtp") || arch.contains("mtp-draft") || arch.contains("draft-mtp") {
         return "mtp";
     }
+    // Gemma 4 MTP 草稿架構名為 gemma4-assistant（草稿頭，不是主模型）
+    if arch.ends_with("-assistant") || arch.ends_with("_assistant") {
+        return "mtp";
+    }
     if !arch.is_empty() { return "main"; }
     "unknown"
 }
@@ -760,7 +764,7 @@ fn vocab_compat(main: &GgufHeader, aux: &GgufHeader) -> (String, String) {
 
 /// 下載前相容檢查（與 JS checkAuxCompat 同規格）。
 /// 回 (status, kind, reasons)，status: compatible/incompatible/unknown。
-pub fn check_aux_compat(
+fn check_aux_compat_header_info(
     main: &GgufHeader, aux: &GgufHeader, kind_hint: &str,
 ) -> (String, String, Vec<String>) {
     if !aux.ok && !aux.partial {
@@ -869,8 +873,23 @@ pub fn check_aux_compat(
             ("compatible".into(), kind, reasons)
         }
         "mtp" => {
-            reasons.push("檔頭確認為 MTP 草稿架構".into());
+            reasons.push(format!("檔頭確認為 MTP 草稿架構（{}）", aux_arch));
+            let fam = aux_arch.trim_end_matches("-assistant")
+                .trim_end_matches("_assistant").to_string();
+            let is_assistant = fam != aux_arch;
+            if is_assistant && !main_arch.is_empty() {
+                if main_arch != fam {
+                    reasons.push(format!(
+                        "MTP 草稿屬於 {} 家族，與主模型架構 {} 不同", fam, main_arch));
+                    return ("incompatible".into(), kind, reasons);
+                }
+                reasons.push(format!("與主模型同屬 {} 家族", fam));
+            }
             let (status, reason) = vocab_compat(main, aux);
+            if status == "unknown" && is_assistant && main_arch == fam {
+                reasons.push("可下載選用，實際載入以 llama.cpp 回報為準".into());
+                return ("compatible".into(), kind, reasons);
+            }
             reasons.push(reason);
             (status, kind, reasons)
         }
@@ -882,6 +901,18 @@ pub fn check_aux_compat(
         _ => ("unknown".into(), kind,
             vec!["檔頭無法判斷輔助檔種類，無法確認相容性".into()]),
     }
+}
+
+/// wang 2026-12-28 原則：以 llama.cpp 實際載入訊息為主，程式不預判。
+/// 下載前／啟動前一律只標未確認（unknown），檔頭資訊僅供參考，
+/// 不因此跳過使用者選的輔助檔；成功失敗由啟動後 llama.cpp
+/// log／/props／/slots／/lora-adapters 顯示。
+pub fn check_aux_compat(
+    main: &GgufHeader, aux: &GgufHeader, kind_hint: &str,
+) -> (String, String, Vec<String>) {
+    let (_, kind, mut reasons) = check_aux_compat_header_info(main, aux, kind_hint);
+    reasons.push("未確認：實際能否載入以 llama.cpp 啟動結果為準".into());
+    ("unknown".into(), kind, reasons)
 }
 
 /// 載入失敗依 llama.cpp 錯誤分類真因（與 JS 同規格）。
@@ -1066,9 +1097,8 @@ pub fn aux_llama_args(
             let compat = compat_of(mm, "mmproj");
             let header_mmproj = compat.as_ref()
                 .map(|(_, k, _)| k == "mmproj").unwrap_or(false);
-            if name.to_lowercase().ends_with(".gguf")
-                && (header_mmproj
-                    || compat.is_none() && name.to_lowercase().contains("mmproj")) {
+            let _ = header_mmproj;
+            if name.to_lowercase().ends_with(".gguf") { // 選了就交 llama.cpp，不預判
                 mm_name = name;
                 args.push("--mmproj".to_string());
                 args.push(mm.to_string());
@@ -1079,7 +1109,7 @@ pub fn aux_llama_args(
                 }
             } else {
                 notes.push(format!(
-                    "已略過挑選的視覺檔（不是 mmproj GGUF）：{}",
+                    "已略過挑選的視覺檔（不是 GGUF）：{}",
                     name
                 ));
             }
@@ -1109,53 +1139,13 @@ pub fn aux_llama_args(
                     || compat.is_none() && name.to_lowercase().contains("dflash");
                 let is_mtp = header_kind == "mtp"
                     || compat.is_none() && is_mtp_aux_name(&name);
-                let size = std::fs::metadata(draft).map(|m| m.len()).ok();
-                if let Some((status, kind, reasons)) = &compat {
-                    if (kind == "dflash" || kind == "mtp")
-                        && status == "incompatible" {
-                        notes.push(format!(
-                            "已略過不相容的加速檔 {}（{}），改為不用加速啟動",
-                            name, reasons.join("；")));
-                    } else if kind != "dflash" && kind != "mtp" && kind != "unknown" {
-                        notes.push(format!(
-                            "已略過挑選的加速檔 {}（檔頭顯示不是加速草稿：{}）",
-                            name, reasons.join("；")));
-                    } else if status == "unknown" {
-                        notes.push(format!(
-                            "加速檔 {} 相容性無法確認（{}），交由 llama.cpp 載入判斷",
-                            name, reasons.join("；")));
-                        draft_name = name.clone();
-                        args.push("--model-draft".to_string());
-                        args.push(draft.to_string());
-                        args.push("--spec-type".to_string());
-                        args.push(if is_mtp { "draft-mtp" } else { "draft-dflash" }.to_string());
-                        args.push("--spec-draft-n-max".to_string());
-                        args.push("15".to_string());
-                        args.push("--spec-draft-ngl".to_string());
-                        args.push(if gpu { "999".to_string() } else { "0".to_string() });
-                    } else {
-                        draft_name = name.clone();
-                        args.push("--model-draft".to_string());
-                        args.push(draft.to_string());
-                        args.push("--spec-type".to_string());
-                        args.push(if is_mtp { "draft-mtp" } else { "draft-dflash" }.to_string());
-                        args.push("--spec-draft-n-max".to_string());
-                        args.push("15".to_string());
-                        args.push("--spec-draft-ngl".to_string());
-                        args.push(if gpu { "999".to_string() } else { "0".to_string() });
-                    }
-                } else if (!is_dflash && !is_mtp) || !name.to_lowercase().ends_with(".gguf") {
+                // wang 原則：不預判跳過，選了就交 llama.cpp 實際載入，
+                // 成功失敗看 llama log；檔頭只決定 spec-type。
+                if name.to_lowercase().ends_with(".gguf") {
                     notes.push(format!(
-                        "已略過挑選的加速檔（不是 dflash/mtp GGUF）：{}",
-                        name
-                    ));
-                } else if let Err(reason) = aux_applicable(&name, &main_name, size) {
-                    notes.push(format!(
-                        "已略過不適用的加速檔 {}（{}），改為不用加速啟動",
-                        name, reason
-                    ));
-                } else {
-                    draft_name = name;
+                        "加速檔 {} 未確認，交由 llama.cpp 載入判斷（以 llama.cpp 訊息為準）",
+                        name));
+                    draft_name = name.clone();
                     args.push("--model-draft".to_string());
                     args.push(draft.to_string());
                     args.push("--spec-type".to_string());
@@ -1164,6 +1154,9 @@ pub fn aux_llama_args(
                     args.push("15".to_string());
                     args.push("--spec-draft-ngl".to_string());
                     args.push(if gpu { "999".to_string() } else { "0".to_string() });
+                } else {
+                    notes.push(format!(
+                        "已略過挑選的加速檔（不是 GGUF）：{}", name));
                 }
             }
             None => {}
@@ -1177,34 +1170,16 @@ pub fn aux_llama_args(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let compat = compat_of(lora, "lora");
-            if let Some((status, kind, reasons)) = &compat {
-                if kind == "lora" && status == "incompatible" {
-                    notes.push(format!(
-                        "已略過不相容的 LoRA 檔 {}（{}），改為不用 LoRA 啟動",
-                        name, reasons.join("；")));
-                } else if kind == "lora" && name.to_lowercase().ends_with(".gguf") {
-                    if status == "unknown" {
-                        notes.push(format!(
-                            "LoRA {} 相容性無法確認（{}），交由 llama.cpp 載入判斷",
-                            name, reasons.join("；")));
-                    }
-                    lora_name = name;
-                    args.push("--lora".to_string());
-                    args.push(lora.to_string());
-                } else {
-                    notes.push(format!(
-                        "已略過挑選的 LoRA 檔（不是 LoRA GGUF）：{}", name));
-                }
-            } else if is_lora_name(&name) && name.to_lowercase().ends_with(".gguf") {
+            if name.to_lowercase().ends_with(".gguf") {
+                notes.push(format!(
+                    "LoRA {} 未確認，交由 llama.cpp 載入判斷（以 llama.cpp 訊息為準）",
+                    name));
                 lora_name = name;
                 args.push("--lora".to_string());
                 args.push(lora.to_string());
             } else {
                 notes.push(format!(
-                    "已略過挑選的 LoRA 檔（不是 LoRA GGUF）：{}",
-                    name
-                ));
+                    "已略過挑選的 LoRA 檔（不是 GGUF）：{}", name));
             }
         }
     }
@@ -2953,19 +2928,19 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
             Err(e) => {
                 match aux_fallback_for(&e, no_dflash, no_mmproj, no_lora) {
                     Some(AuxFallback::Draft) => {
-                        notes.push(format!("加速輔助檔載入失敗（{}），已自動改為不用加速啟動（主模型正常使用）", classify_llama_aux_error(&e.message)));
+                        notes.push(format!("加速輔助檔載入失敗（{}；llama.cpp 錯誤訊息：{}），已自動改為不用加速啟動（主模型正常使用）", classify_llama_aux_error(&e.message), e.message.chars().take(400).collect::<String>()));
                         no_dflash = true;
                         cur["noDflash"] = json!(true);
                         continue;
                     }
                     Some(AuxFallback::Lora) => {
-                        notes.push(format!("LoRA 載入失敗（{}），已自動改為不用 LoRA 啟動（主模型正常使用）", classify_llama_aux_error(&e.message)));
+                        notes.push(format!("LoRA載入失敗（{}；llama.cpp 錯誤訊息：{}），已自動改為不用LoRA啟動（主模型正常使用）", classify_llama_aux_error(&e.message), e.message.chars().take(400).collect::<String>()));
                         no_lora = true;
                         cur["noLora"] = json!(true);
                         continue;
                     }
                     Some(AuxFallback::Mmproj) => {
-                        notes.push(format!("視覺 mmproj 載入失敗（{}），已自動改以純文字模式啟動（視覺功能不可用，請補下載相容的 mmproj）", classify_llama_aux_error(&e.message)));
+                        notes.push(format!("視覺 mmproj 載入失敗（{}；llama.cpp 錯誤訊息：{}），已自動改以純文字模式啟動（視覺功能不可用）", classify_llama_aux_error(&e.message), e.message.chars().take(400).collect::<String>()));
                         no_mmproj = true;
                         cur["noMmproj"] = json!(true);
                         continue;
@@ -3254,7 +3229,8 @@ fn start_llama_once(opts: &Value) -> Result<Value, LlamaStartError> {
                 bundled,
                 device: device.clone(), gpu_index, gpu_layers,
                 gpu_name: gpu_name.clone(),
-                device_note: format!("{}{}{}{}{}", device_note,
+                device_note: format!("llama.cpp 連接成功：主模型 {}；{}{}{}{}{}",
+                    model, device_note,
                     aux_state_note("視覺 mmproj", &aux_state["vision"]),
                     aux_state_note("加速模型", &aux_state["accel"]),
                     aux_state_note("LoRA", &aux_state["lora"]),
@@ -4140,13 +4116,13 @@ mod tests {
             && aux_dir.join("mmproj-m-Q4_K_M.gguf").exists());
         assert!(delete_model_files(&aux_dir, &aux_dir.join("m-Q4_K_M.gguf"), true).is_err());
         assert!(aux_dir.join("m-Q4_K_M.gguf").exists());
-        // 挑選異家族加速檔：略過並說明，不弄壞啟動
+        // wang 原則：挑選異家族加速檔也不預判跳過，交 llama.cpp 載入
         let bad_path = aux_dir.join("dflash-gemma4-E2B-Q4_K_M.gguf")
             .to_string_lossy().to_string();
         let (args2, _, draft2, _, notes2) = aux_llama_args(
             &main, None, Some(&bad_path), None, false, false, false, false);
-        assert!(draft2.is_empty() && !args2.join(" ").contains("--model-draft"));
-        assert!(notes2.join(" ").contains("已略過不適用的加速檔"), "{:?}", notes2);
+        assert!(!draft2.is_empty() && args2.join(" ").contains("--model-draft"));
+        assert!(notes2.join(" ").contains("交由 llama.cpp 載入判斷"), "{:?}", notes2);
         // wang 情境：主模型 UD-IQ2_XXS，未挑選不自動配 dflash；
         // 同家族 dflash（量化不同）挑選後可帶入，載入失敗由退回機制停用
         assert_eq!(aux_family_key("Muse-Glimmer-1.5-30B-UD-IQ2_XXS.gguf"),
@@ -4398,13 +4374,13 @@ HTTPServer(('127.0.0.1', port), H).serve_forever()
         ], &["blk.0.attn_q.weight.lora_a"]));
         assert_eq!(aux_kind_from_header(&lora), "lora");
         let (status, _, _) = check_aux_compat(&main, &lora, "lora");
-        assert_eq!(status, "compatible");
+        assert_eq!(status, "unknown"); // 下載前只標未確認
         let bad = parse_gguf_header(&gguf(&[
             ("general.architecture", json!("qwen2")),
             ("general.type", json!("adapter")),
             ("adapter.type", json!("lora")),
         ], &["blk.0.attn_q.weight.lora_a"]));
-        assert_eq!(check_aux_compat(&main, &bad, "lora").0, "incompatible");
+        assert_eq!(check_aux_compat(&main, &bad, "lora").0, "unknown");
         let dflash = parse_gguf_header(&gguf(&[
             ("general.architecture", json!("dflash")),
             ("dflash.target_layer_ids", json!([0, 8, 31])),
@@ -4413,7 +4389,23 @@ HTTPServer(('127.0.0.1', port), H).serve_forever()
             ("tokenizer.ggml.eos_token_id", json!(2)),
             ("tokenizer.ggml.tokens", Value::Array(tokens)),
         ], &[]));
-        assert_eq!(check_aux_compat(&main, &dflash, "dflash").0, "compatible");
+        assert_eq!(check_aux_compat(&main, &dflash, "dflash").0, "unknown");
+        // wang 2026-12-28：gemma4-assistant 是 MTP 草稿，不是主模型
+        let gemma_main = parse_gguf_header(&gguf(&[
+            ("general.architecture", json!("gemma4")),
+            ("tokenizer.ggml.bos_token_id", json!(2)),
+            ("tokenizer.ggml.eos_token_id", json!(1)),
+        ], &["blk.0.attn_q.weight"]));
+        let mtp_assistant = parse_gguf_header(&gguf(&[
+            ("general.architecture", json!("gemma4-assistant")),
+            ("tokenizer.ggml.bos_token_id", json!(2)),
+            ("tokenizer.ggml.eos_token_id", json!(1)),
+        ], &["nextn.pre_projection.weight"]));
+        assert_eq!(aux_kind_from_header(&mtp_assistant), "mtp");
+        assert_eq!(check_aux_compat(&gemma_main, &mtp_assistant, "mtp").0,
+            "unknown");
+        assert_eq!(check_aux_compat(&main, &mtp_assistant, "mtp").0,
+            "unknown");
         let unknown = parse_gguf_header(b"not a gguf file at all......");
         assert_eq!(check_aux_compat(&main, &unknown, "lora").0, "unknown");
         assert!(classify_llama_aux_error("unknown model architecture: x")

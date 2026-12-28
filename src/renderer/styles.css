@@ -2599,3 +2599,21 @@ body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
 .ai-tr-field[hidden]{display:none!important}
 .ai-tr-field select,.ai-tr-field input{height:36px;min-height:36px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--card,var(--panel));color:inherit;font:inherit;box-sizing:border-box;width:100%}
 .ai-tr-field>span{line-height:1.4}
+
+/* #377 調整頁面尺寸 */
+#modal{position:relative}
+.modal-win-btn{position:absolute;top:8px;z-index:6;width:34px;height:30px;border:0;background:transparent;color:var(--text);font-size:15px;cursor:pointer;border-radius:4px}
+.modal-win-btn:hover{background:var(--border)}
+.modal-win-max{right:44px}.modal-win-close{right:8px}
+#modal.modal-maximized{width:98vw!important;height:96vh!important;max-width:98vw;max-height:96vh}
+#modal.modal-maximized #modal-body{max-height:calc(96vh - 110px)}
+.resize-layout{display:flex;gap:16px;align-items:flex-start}
+.resize-settings{flex:1;min-width:0}
+.resize-preview{flex:0 0 300px;background:#6b7280;border-radius:8px;padding:12px;color:#fff;position:sticky;top:0}
+.resize-preview canvas{display:block;margin:0 auto;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.35);max-width:100%}
+.resize-preview .rp-cap{text-align:center;margin-top:10px;font-size:13px;line-height:1.5}
+.resize-layout fieldset{margin:0 0 12px;border:1px solid var(--border);border-radius:8px;padding:10px 12px}
+.resize-modes{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.resize-modes button{padding:6px 12px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text);cursor:pointer}
+.resize-modes button.on{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:700}
+@media (max-width:900px){.resize-layout{flex-direction:column}.resize-preview{flex:none;width:100%}}

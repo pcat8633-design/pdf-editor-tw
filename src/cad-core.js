@@ -336,11 +336,46 @@
     });
     return (v[0] << 16) | (v[1] << 8) | v[2];
   }
+  /* DXF 群碼 370 線寬只允許固定列舉值（1/100 mm），寫任意整數
+     （如 212/423）會被 CAD 軟體判定無效，必須吸附到最近的合法值。 */
+  var LINEWEIGHTS = [0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60,
+    70, 80, 90, 100, 106, 120, 140, 158, 200, 211];
+  function snapLineweight(v) {
+    var best = LINEWEIGHTS[0];
+    LINEWEIGHTS.forEach(function (w) {
+      if (Math.abs(w - v) < Math.abs(best - v)) best = w;
+    });
+    return best;
+  }
   function stylePairs(pair, e) {
     if (e.linetype && !/^continuous$/i.test(e.linetype)) pair(6, e.linetype);
     var tc = e.trueColor != null ? e.trueColor : rgbToTrueColor(e.color);
     if (tc != null) pair(420, tc);
-    if (e.lineweight != null && e.lineweight > 0) pair(370, Math.round(e.lineweight));
+    if (e.lineweight != null && e.lineweight > 0)
+      pair(370, snapLineweight(Math.round(e.lineweight)));
+  }
+  /* 圖元範圍（$EXTMIN/$EXTMAX 用）：缺這兩個 HEADER 變數時，
+     部分 CAD 檢視器（如 LibreOffice Draw）會直接拒絕載入整個 DXF。 */
+  function entitiesExtents(entities) {
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    function eat(x, y) {
+      if (!isFinite(x) || !isFinite(y)) return;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+    (entities || []).forEach(function (e) {
+      (e.points || []).forEach(function (p) { eat(p[0], p[1]); });
+      (e.controlPoints || []).forEach(function (p) { eat(p[0], p[1]); });
+      if (e.cx != null && e.cy != null) {
+        var r = Math.max(e.r || 0, e.rx || 0, e.ry || 0);
+        eat(e.cx - r, e.cy - r); eat(e.cx + r, e.cy + r);
+      }
+      if (e.x != null && e.y != null) eat(e.x, e.y);
+    });
+    if (!isFinite(minX)) return { minX: 0, minY: 0, maxX: 1, maxY: 1 };
+    if (maxX <= minX) maxX = minX + 1;
+    if (maxY <= minY) maxY = minY + 1;
+    return { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
   }
   /* ---------- DXF 寫出（標準結構） ---------- */
   function dxfDocument(entities, opts) {
@@ -356,10 +391,9 @@
     var layerSet = { '0': true };
     entities.forEach(function (e) { layerSet[e.layer || '0'] = true; });
     var insUnits = opts.insUnits || 4;
-    section('HEADER');
-    pair(9, '$ACADVER'); pair(1, 'AC1015');
-    pair(9, '$INSUNITS'); pair(70, insUnits);
-    endsec();
+    /* HEADER 最後組裝（$HANDSEED 要大於所有已用 handle）；
+       $EXTMIN/$EXTMAX 必填，缺了部分檢視器拒載整個檔案。 */
+    out = [];
     var layerStyle = {}, linetypes = { Continuous: null }, styles = {};
     entities.forEach(function (e) {
       var L = e.layer || '0';
@@ -368,28 +402,36 @@
       if (e.style || e.font) styles[e.style || e.font] = e.font || e.style;
     });
     section('TABLES');
-    pair(0, 'TABLE'); pair(2, 'LTYPE'); pair(70, Object.keys(linetypes).length);
+    /* 表頭要有自己的 handle（5）與 AcDbSymbolTable，記錄的 330 指向表頭；
+       缺表頭 handle 會被判定無效表格。 */
+    function tableHead(name, count) {
+      var th = H();
+      pair(0, 'TABLE'); pair(2, name); pair(5, th); pair(330, 0);
+      pair(100, 'AcDbSymbolTable'); pair(70, count);
+      return th;
+    }
+    var ltypeTable = tableHead('LTYPE', Object.keys(linetypes).length);
     Object.keys(linetypes).forEach(function (name) {
       var pat = linetypes[name] || [];
-      pair(0, 'LTYPE'); pair(5, H()); pair(330, 0);
+      pair(0, 'LTYPE'); pair(5, H()); pair(330, ltypeTable);
       pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbLinetypeTableRecord');
       pair(2, name); pair(70, 0); pair(3, name); pair(72, 65);
       pair(73, pat.length); pair(40, pat.reduce(function (a, b) { return a + Math.abs(b); }, 0));
       pat.forEach(function (d) { pair(49, d); pair(74, 0); });
     });
     pair(0, 'ENDTAB');
-    pair(0, 'TABLE'); pair(2, 'STYLE'); pair(70, Object.keys(styles).length + 1);
+    var styleTable = tableHead('STYLE', Object.keys(styles).length + 1);
     [['Standard', 'txt']].concat(Object.keys(styles).map(function (k) { return [k, styles[k]]; }))
       .forEach(function (st) {
-        pair(0, 'STYLE'); pair(5, H()); pair(330, 0);
+        pair(0, 'STYLE'); pair(5, H()); pair(330, styleTable);
         pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbTextStyleTableRecord');
         pair(2, st[0]); pair(70, 0); pair(40, 0); pair(41, 1); pair(50, 0);
         pair(71, 0); pair(42, 2.5); pair(3, st[1]); pair(4, '');
       });
     pair(0, 'ENDTAB');
-    pair(0, 'TABLE'); pair(2, 'LAYER'); pair(70, Object.keys(layerSet).length);
+    var layerTable = tableHead('LAYER', Object.keys(layerSet).length);
     Object.keys(layerSet).forEach(function (L) {
-      pair(0, 'LAYER'); pair(5, H()); pair(330, 0);
+      pair(0, 'LAYER'); pair(5, H()); pair(330, layerTable);
       pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbLayerTableRecord');
       pair(2, L); pair(70, 0); pair(62, LAYER_COLORS[L] || 7);
       var tc = rgbToTrueColor(layerStyle[L]); if (tc != null) pair(420, tc);
@@ -413,7 +455,22 @@
     });
     endsec();
     pair(0, 'EOF');
-    return out.join('\n') + '\n';
+    var ext = entitiesExtents(entities);
+    var header = [];
+    function hpair(c, v) {
+      header.push(String(c));
+      header.push(typeof v === 'number' ? String(+v.toFixed(6)) : String(v));
+    }
+    hpair(0, 'SECTION'); hpair(2, 'HEADER');
+    hpair(9, '$ACADVER'); hpair(1, 'AC1015');
+    hpair(9, '$EXTMIN'); hpair(10, ext.minX); hpair(20, ext.minY); hpair(30, 0);
+    hpair(9, '$EXTMAX'); hpair(10, ext.maxX); hpair(20, ext.maxY); hpair(30, 0);
+    hpair(9, '$LIMMIN'); hpair(10, ext.minX); hpair(20, ext.minY);
+    hpair(9, '$LIMMAX'); hpair(10, ext.maxX); hpair(20, ext.maxY);
+    hpair(9, '$HANDSEED'); hpair(5, handle.toString(16).toUpperCase());
+    hpair(9, '$INSUNITS'); hpair(70, insUnits);
+    hpair(0, 'ENDSEC');
+    return header.concat(out).join('\n') + '\n';
   }
 
   function writeEntity(pair, H, e) {
@@ -552,7 +609,8 @@
         ? sh.dash.array.map(function (d, i) { return (i % 2 ? -1 : 1) * Math.abs(d) * perPt; }) : null;
       var baseStyle = { layer: layer, layerColor: sh.stroke || sh.fill,
         color: isStroke ? sh.stroke : sh.fill,
-        lineweight: sh.lineWidth ? Math.max(0, Math.round(sh.lineWidth * perPt * 100)) : null,
+        /* 370 線寬固定以 1/100 mm 計，與座標輸出單位無關 */
+        lineweight: sh.lineWidth ? Math.max(0, Math.round(sh.lineWidth * 25.4 / 72 * 100)) : null,
         linetype: dashPat ? 'PDF-DASH-' + dashPat.map(function (d) { return Math.round(Math.abs(d) * 100); }).join('-') : null,
         dashPattern: dashPat };
       if (sh.clipRect && sh.bbox) {

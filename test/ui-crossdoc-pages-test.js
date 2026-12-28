@@ -121,9 +121,11 @@ app.whenReady().then(async () => {
   await js(`(()=>{const t=document.querySelectorAll('.thumb')[3];const r=t.getBoundingClientRect();
     t.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.left+10,clientY:r.top+10}));})()`);
   await sleep(300);
-  check('右鍵含複製所選頁面/複製到其他文件', await js(
-    `Array.from(document.querySelectorAll('.ux-menu-item')).filter(e=>e.textContent.includes('所選 1')).length>=2`));
-  await clickMenu('所選 1');
+  check('右鍵選單只要複製頁面/複製到其他文件', await js(
+    `(()=>{const t=Array.from(document.querySelectorAll('.ux-menu-item')).map(e=>e.childNodes[0].textContent);
+      return t.includes('複製頁面') && t.some(x=>x.startsWith('複製到其他文件')) && t.includes('刪除頁面') &&
+        !t.some(x=>x.includes('剪貼簿'));})()`));
+  await clickMenu('複製頁面');
   await sleep(300);
   check('頁面剪貼簿有1頁', await js(`window.AppBridge.pageClipboardCount===1`));
   await js(`(async()=>{await window.AppBridge.switchDoc(1);
@@ -146,6 +148,31 @@ app.whenReady().then(async () => {
   check('Ctrl+V跨分頁貼上頁面 B 3→4頁', await js(`window.AppBridge.pages.length===4`),
     await js(`String(window.AppBridge.pages.length)`));
 
+  /* 鍵盤多頁：A 單點第1頁、Shift點第3頁，Ctrl+C（事件在 document，
+     焦點不在縮圖元素）複製3頁；切B點縮圖後 Ctrl+V 貼上3頁 */
+  await js(`(async()=>{await window.AppBridge.switchDoc(0);
+    document.querySelectorAll('.side-pane').forEach(e=>e.classList.toggle('active',e.id==='side-thumbs'));
+    window.AppBridge.buildThumbs();})()`);
+  await sleep(600);
+  await js(`(()=>{const t=document.querySelectorAll('.thumb');
+    t[0].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+    t[2].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,shiftKey:true}));
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'c',ctrlKey:true,bubbles:true,cancelable:true}));})()`);
+  await sleep(400);
+  check('鍵盤Ctrl+C多選複製3頁', await js(`window.AppBridge.pageClipboardCount===3`),
+    await js(`String(window.AppBridge.pageClipboardCount)`));
+  await js(`(async()=>{await window.AppBridge.switchDoc(1);
+    document.querySelectorAll('.side-pane').forEach(e=>e.classList.toggle('active',e.id==='side-thumbs'));
+    window.AppBridge.buildThumbs();})()`);
+  await sleep(600);
+  const bBefore = await js(`window.AppBridge.pages.length`);
+  await js(`(()=>{const t=document.querySelectorAll('.thumb')[0];
+    t.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'v',ctrlKey:true,bubbles:true,cancelable:true}));})()`);
+  await sleep(800);
+  check('鍵盤Ctrl+V貼上多頁（+3）', await js('window.AppBridge.pages.length===' + (bBefore + 3)),
+    await js(`String(window.AppBridge.pages.length)`));
+
   /* 右鍵「複製到其他文件」子選單：B 第1頁複製到 A 文件最後 */
   await js(`(()=>{const t=document.querySelectorAll('.thumb')[0];const r=t.getBoundingClientRect();
     t.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.left+10,clientY:r.top+10}));})()`);
@@ -158,6 +185,101 @@ app.whenReady().then(async () => {
   await sleep(700);
   check('複製到其他文件子選單：A 4→5頁', await js(`window.AppBridge.docs[0].pages.length===5`),
     await js(`String(window.AppBridge.docs[0].pages.length)`));
+
+  /* 全域穩定：點回編輯區（縮圖焦點失效）後 Ctrl+C 仍複製目前頁、
+     切文件點編輯區 Ctrl+V 仍貼上頁面（間歇性回歸） */
+  await js(`(()=>{document.querySelector('#viewer').dispatchEvent(
+      new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0}));
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'c',ctrlKey:true,bubbles:true,cancelable:true}));})()`);
+  await sleep(400);
+  check('編輯區焦點Ctrl+C全域複製目前頁', await js(`window.AppBridge.pageClipboardCount===1`),
+    await js(`String(window.AppBridge.pageClipboardCount)`));
+  await js(`(async()=>{await window.AppBridge.switchDoc(1);})()`);
+  await sleep(500);
+  const bGlobal = await js(`window.AppBridge.pages.length`);
+  await js(`(()=>{document.querySelector('#viewer').dispatchEvent(
+      new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0}));
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'v',ctrlKey:true,bubbles:true,cancelable:true}));})()`);
+  await sleep(800);
+  check('編輯區焦點Ctrl+V全域貼上頁面', await js('window.AppBridge.pages.length===' + (bGlobal + 1)),
+    await js(`String(window.AppBridge.pages.length)`));
+
+  /* Delete鍵刪多頁：A 單點第4頁、Shift點第5頁，Delete 刪2頁，Ctrl+Z 復原 */
+  await js(`(async()=>{await window.AppBridge.switchDoc(0);
+    document.querySelectorAll('.side-pane').forEach(e=>e.classList.toggle('active',e.id==='side-thumbs'));
+    window.AppBridge.buildThumbs();})()`);
+  await sleep(600);
+  const aBefore = await js(`window.AppBridge.pages.length`);
+  await js(`(()=>{const t=document.querySelectorAll('.thumb');
+    t[3].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+    t[4].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,shiftKey:true}));
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true,cancelable:true}));})()`);
+  await sleep(700);
+  check('Delete鍵刪除多頁（-2）', await js('window.AppBridge.pages.length===' + (aBefore - 2)),
+    await js(`String(window.AppBridge.pages.length)`));
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true,cancelable:true}))`);
+  await sleep(700);
+  check('Ctrl+Z復原刪除多頁', await js('window.AppBridge.pages.length===' + aBefore),
+    await js(`String(window.AppBridge.pages.length)`));
+
+  /* 同文件縮圖拖曳重排：第1頁拖到第3頁下半放開，順序變 2,3,1 */
+  const orderBefore = await js(`window.AppBridge.pages.map(p=>p.srcIndex).join(',')`);
+  await js(`(()=>{const t=document.querySelectorAll('.thumb');
+    const r0=t[0].getBoundingClientRect(), r2=t[2].getBoundingClientRect();
+    const x0=r0.left+r0.width/2, y0=r0.top+20, x1=r2.left+r2.width/2, y1=r2.top+r2.height*0.75;
+    t[0].dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0,clientX:x0,clientY:y0}));
+    for(let k=1;k<=5;k++) document.dispatchEvent(new PointerEvent('pointermove',
+      {bubbles:true,cancelable:true,button:0,clientX:x0+(x1-x0)*k/5,clientY:y0+(y1-y0)*k/5}));
+    document.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,cancelable:true,button:0,clientX:x1,clientY:y1}));})()`);
+  await sleep(700);
+  const orderAfter = await js(`window.AppBridge.pages.map(p=>p.srcIndex).join(',')`);
+  check('同文件拖曳重排', orderAfter.startsWith('1,2,0'), orderBefore + ' -> ' + orderAfter);
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true,cancelable:true}))`);
+  await sleep(700);
+
+  /* 多頁拖曳變更排序：Ctrl 多選第1、2頁，拖到第3頁下半，
+     整批移到後面且多選狀態跟著新位置（#374） */
+  const multiBefore = await js(`window.AppBridge.pages.map(p=>p.srcIndex).join(',')`);
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
+  await sleep(200);
+  await js(`(()=>{const t=document.querySelectorAll('.thumb');
+    t[0].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));
+    t[1].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));})()`);
+  await sleep(300);
+  await js(`(()=>{const t=document.querySelectorAll('.thumb');
+    const r0=t[0].getBoundingClientRect(), r3=t[2].getBoundingClientRect();
+    const x0=r0.left+r0.width/2, y0=r0.top+20, x1=r3.left+r3.width/2, y1=r3.top+r3.height*0.75;
+    t[0].dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,button:0,clientX:x0,clientY:y0}));
+    for(let k=1;k<=5;k++) document.dispatchEvent(new PointerEvent('pointermove',
+      {bubbles:true,cancelable:true,button:0,clientX:x0+(x1-x0)*k/5,clientY:y0+(y1-y0)*k/5}));
+    document.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,cancelable:true,button:0,clientX:x1,clientY:y1}));})()`);
+  await sleep(700);
+  const multiAfter = await js(`window.AppBridge.pages.map(p=>p.srcIndex).join(',')`);
+  const multiSel = await js(`[...window.__thumbSel].sort((a,b)=>a-b).join(',')`);
+  check('多頁拖曳整批變更排序', multiAfter.startsWith('2,0,1,3'),
+    multiBefore + ' -> ' + multiAfter + ' status=' +
+    await js(`document.querySelector('#status-msg').textContent`));
+  check('多頁重排後多選跟著新位置', multiSel === '1,2', multiSel);
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true,cancelable:true}))`);
+  await sleep(700);
+
+  /* Esc 取消多選、點縮圖區空白取消多選 */
+  await js(`(()=>{const t=document.querySelectorAll('.thumb');
+    t[0].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));
+    t[1].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));})()`);
+  await sleep(200);
+  const selBeforeEsc = await js(`window.__thumbSel.size`);
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
+  await sleep(200);
+  check('Esc取消多選', selBeforeEsc === 2 && await js(`window.__thumbSel.size===0`),
+    String(selBeforeEsc));
+  await js(`(()=>{const t=document.querySelectorAll('.thumb');
+    t[0].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));
+    t[1].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));
+    document.querySelector('#side-thumbs').dispatchEvent(
+      new MouseEvent('click',{bubbles:true,cancelable:true}));})()`);
+  await sleep(200);
+  check('點縮圖區空白取消多選', await js(`window.__thumbSel.size===0`));
 
   check('無console錯誤', errs.length === 0, errs.slice(0, 3).join(' | '));
   console.log(results.filter(Boolean).length + '/' + results.length + ' PASS');

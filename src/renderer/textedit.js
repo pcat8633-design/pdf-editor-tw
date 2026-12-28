@@ -36,7 +36,8 @@ async function extractGridLines(pg) {
       }
     };
     (tree.shapes || []).forEach(shape => {
-      if (shape.hasClip) return; // 裁切邊界不是看得見的格線
+      /* #376 含裁切但有實際繪製的路徑（儲存格框常同時當裁切）仍是看得見的
+         格線；純裁切路徑 paint=n 已被解析器排除，不會進 shapes */
       let cur = null, start = null;
       (shape.segments || []).forEach(seg => {
         if (seg.op === 'm' && seg.pts[0]) { cur = seg.pts[0]; start = cur; }
@@ -752,6 +753,9 @@ document.addEventListener('click', (e) => {
   }
 }, true);
 document.addEventListener('pointerdown', (e) => {
+  /* #376 全域選色器彈窗掛在 body、不在工具列內：點色票不得當成點外面
+     結束編輯，否則工具列先被移除，顏色送到已移除的輸入框＝選了沒作用 */
+  if (e.target.closest && e.target.closest('.color-picker-pop')) return;
   if (editor && !editor.wrap.contains(e.target) && !editor.toolbar.contains(e.target)) {
     commitEditor(true);
   }

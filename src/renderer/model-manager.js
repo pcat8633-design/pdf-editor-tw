@@ -250,24 +250,18 @@ function auxPriorityNote(auxType, hasMtp) {
   return '自行決定是否下載';
 }
 
-/* #359 下載前相容標示：相容／不相容／無法確認＋原因。
-   無法確認不假裝相容；不相容不擋死，仍可自行勾選但標警告。 */
+/* wang 原則：下載前不預判相容／不相容，只標未確認；
+   實際能否載入以啟動後 llama.cpp 訊息為準。 */
 function compatLabel(compat) {
-  if (!compat) return '相容性無法確認';
-  if (compat.status === 'compatible') return '相容（下載前檢查）';
-  if (compat.status === 'incompatible') return '不相容（下載前檢查）';
-  return '相容性無法確認';
+  return '未確認（啟動後以 llama.cpp 為準）';
 }
 function compatText(compat) {
   if (!compat) return '相容性無法確認（尚未檢查或檔頭讀不到）';
   const reasons = (compat.reasons || []).join('；');
-  return compatLabel(compat) + (reasons ? '：' + reasons : '') +
-    (compat.status === 'incompatible' ? '。仍可自行勾選下載，但 llama.cpp 可能載入失敗' : '');
+  return compatLabel(compat) + (reasons ? '：' + reasons : '');
 }
 function compatBadgeHtml(compat) {
-  const cls = !compat ? 'aux-compat-unknown'
-    : compat.status === 'compatible' ? 'aux-compat-ok'
-    : compat.status === 'incompatible' ? 'aux-compat-bad' : 'aux-compat-unknown';
+  const cls = 'aux-compat-unknown';
   return '<span class="aux-compat-badge ' + cls + '">' +
     esc(compatLabel(compat)) + '</span>';
 }

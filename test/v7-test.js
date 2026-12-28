@@ -165,7 +165,7 @@ function check(name, ok, detail) {
   check('兩欄價格表偵測', qb.length === 1 && qb[0].type === 'table' && qb[0].rows.length === 4,
     JSON.stringify(qb.map(b => b.type)));
   check('價格表欄寬與靠右', qb[0].colWidths[0] > qb[0].colWidths[1] * 3 &&
-    qb[0].rowStyles[1][1].align === 'right' && qb[0].rowStyles[0][0].fill === 'F2F2F2');
+    qb[0].rowStyles[1][1].align === 'right' && !qb[0].rowStyles[0][0].fill /* #387 不編造底色 */);
   const qdocx = await V7.buildDocxLayout(JSZip, [[
     { type: 'heading', level: 1, text: '報價單 報價-2025-001',
       style: { align: 'center', color: 'FFFFFF', fill: '0E6B87', size: 20 } },

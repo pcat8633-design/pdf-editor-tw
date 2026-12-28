@@ -139,6 +139,9 @@
     if (arch === 'clip' || type === 'mmproj' || /mmproj/.test(type)) return 'mmproj';
     if (/(^|[-_])mtp$/.test(arch) || /mtp[-_]draft|draft[-_]mtp/.test(arch))
       return 'mtp';
+    /* Gemma 4 MTP 草稿架構名為 gemma4-assistant（assistant＝草稿頭，
+       不是主模型）；llama.cpp 以 --spec-type draft-mtp 載入。 */
+    if (/(^|[-_])assistant$/.test(arch)) return 'mtp';
     if (arch) return 'main';
     return 'unknown';
   }
@@ -227,7 +230,7 @@
   /* 下載前／選用前相容檢查。kindHint: lora|dflash|mtp|mmproj（檔名分類，
      僅作提示；檔頭種類優先）。回 {status, kind, reasons[]}，
      status: compatible | incompatible | unknown。 */
-  function checkAuxCompat(main, aux, kindHint) {
+  function checkAuxCompatHeaderInfo(main, aux, kindHint) {
     var reasons = [];
     if (!aux || (!aux.ok && !aux.partial))
       return { status: 'unknown', kind: kindHint || 'unknown',
@@ -318,8 +321,21 @@
     }
 
     if (kind === 'mtp') {
-      reasons.push('檔頭確認為 MTP 草稿架構');
+      reasons.push('檔頭確認為 MTP 草稿架構（' + auxArch + '）');
+      /* gemma4-assistant 專配 gemma4 主模型；家族對不上才是不相容，
+         對得上時詞彙資料不足也不誤標不相容（最終以 llama.cpp 載入為準）。 */
+      var fam = auxArch.replace(/[-_]assistant$/, '');
+      if (fam !== auxArch && mainArch) {
+        if (mainArch !== fam)
+          return { status: 'incompatible', kind: kind,
+            reasons: reasons.concat(['MTP 草稿屬於 ' + fam +
+              ' 家族，與主模型架構 ' + mainArch + ' 不同']) };
+        reasons.push('與主模型同屬 ' + fam + ' 家族');
+      }
       var vc2 = vocabCompat(main, aux);
+      if (vc2.status === 'unknown' && fam !== auxArch && mainArch === fam)
+        return { status: 'compatible', kind: kind,
+          reasons: reasons.concat(['可下載選用，實際載入以 llama.cpp 回報為準']) };
       return { status: vc2.status, kind: kind,
         reasons: reasons.concat([vc2.reason]) };
     }
@@ -338,6 +354,17 @@
           '），不是輔助檔'] };
     return { status: 'unknown', kind: kind,
       reasons: ['檔頭無法判斷輔助檔種類，無法確認相容性'] };
+  }
+
+  /* wang 2026-12-28 原則：以 llama.cpp 實際載入訊息為主，程式不預判。
+     下載前／啟動前一律只標「未確認」，檔頭資訊僅供參考（reasons），
+     不標相容／不相容、更不因此跳過使用者選的輔助檔；
+     成功失敗由啟動後 llama.cpp log／/props／/slots／/lora-adapters 顯示。 */
+  function checkAuxCompat(main, aux, kindHint) {
+    var info = checkAuxCompatHeaderInfo(main, aux, kindHint);
+    return { status: 'unknown', kind: info.kind,
+      reasons: (info.reasons || []).concat(
+        ['未確認：實際能否載入以 llama.cpp 啟動結果為準']) };
   }
 
   /* ---------- llama.cpp 實際載入判斷 ---------- */

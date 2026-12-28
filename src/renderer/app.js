@@ -363,6 +363,7 @@ async function loadSource(name, bytes, path) {
    （新 id），插入目標文件；原文件保留不刪。存檔走既有 buildOutput，
    目標文件 sources 加入來源參照，頁面內容存檔後還在。書籤不跟著複製。 */
 let pageClipboard = null; // {name, items:[{page, source, formVals}]}
+let pageClipboardMarkerOk = false; /* 系統剪貼簿標記是否寫入成功（間歇性貼上真因之一） */
 function pageItemsFromDoc(d, indices) {
   return indices.filter(i => d.pages[i]).map(i => {
     const pg = JSON.parse(JSON.stringify(d.pages[i]));
@@ -456,13 +457,16 @@ function copyPagesToClipboard(indices) {
   pageClipboard = { name: d.name, items };
   /* 系統剪貼簿寫標記：Ctrl+V 時辨認是頁面剪貼簿；使用者之後複製
      外部圖片/文字標記就被蓋掉，不會誤貼頁面。 */
+  pageClipboardMarkerOk = false;
   if (window.api.clipboardText)
-    window.api.clipboardText('PWD-Editor頁面剪貼簿:' + items.length + '頁').catch(() => {});
+    window.api.clipboardText('PWD-Editor頁面剪貼簿:' + items.length + '頁')
+      .then(() => { pageClipboardMarkerOk = true; })
+      .catch(() => { pageClipboardMarkerOk = false; });
   status('已複製 ' + items.length + ' 頁（完整頁面含註解），切到其他 PDF 按 Ctrl+V 貼上');
   return items.length;
 }
 async function pastePagesFromClipboard(at) {
-  if (!pageClipboard) { status('尚未複製頁面：先在縮圖右鍵「複製所選頁面」'); return 0; }
+  if (!pageClipboard) { status('尚未複製頁面'); return 0; }
   return insertPageItems(pageClipboard.items, activeDoc,
     at == null ? current + 1 : at);
 }
@@ -1000,9 +1004,11 @@ function distToSeg(px, py, x1, y1, x2, y2) {
   const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / len2));
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
-function shapeHitTest(sh, px, py, tol) {
+function shapeHitDistance(sh, px, py) {
   const [bx, by, bw, bh] = sh.bbox || [0, 0, 0, 0];
-  if (px < bx - tol || px > bx + bw + tol || py < by - tol || py > by + bh + tol) return false;
+  const bboxDist = Math.hypot(Math.max(bx - px, 0, px - (bx + bw)),
+    Math.max(by - py, 0, py - (by + bh)));
+  if (bboxDist > 60) return bboxDist;
   // 攤平路徑為折線點列（曲線取樣），同時收集封閉子路徑供填色判定
   const subpaths = [];
   let cur = null, start = null, pts = null;
@@ -1029,10 +1035,11 @@ function shapeHitTest(sh, px, py, tol) {
     } else if (seg.op === 'h' && pts && start) { pts.push(start); cur = start; }
   }
   // 描邊（含 fillStroke 的邊）：點到任一線段距離在容差內
+  let best = Infinity;
   if (sh.paint !== 'fill') {
     for (const sp of subpaths)
       for (let i = 1; i < sp.length; i++)
-        if (distToSeg(px, py, sp[i - 1][0], sp[i - 1][1], sp[i][0], sp[i][1]) <= tol) return true;
+        best = Math.min(best, distToSeg(px, py, sp[i - 1][0], sp[i - 1][1], sp[i][0], sp[i][1]));
   }
   // 填色：點在封閉子路徑內（ray casting），不用 bbox 誤判
   if (sh.paint && sh.paint !== 'stroke') {
@@ -1043,11 +1050,12 @@ function shapeHitTest(sh, px, py, tol) {
         const [xi, yi] = sp[i], [xj, yj] = sp[j];
         if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
       }
-      if (inside) return true;
+      if (inside) return 0;
     }
   }
-  return false;
+  return best;
 }
+function shapeHitTest(sh, px, py, tol) { return shapeHitDistance(sh, px, py) <= tol; }
 
 function vectorEditOf(pg, index) {
   return ((pg && pg.vectorEdits) || []).find(e => e.index === index) || {};
@@ -1068,17 +1076,34 @@ function applyVectorEdit(pageIdx, shape, patch) {
   markDirty();
   return next;
 }
-async function pickVectorAt(idx, px, py, scaleVal) {
+const vectorShapeCache = new Map();
+async function pickVectorNear(idx, px, py, scaleVal) {
   const pg = pages[idx];
   if (!pg || pg.blank || pg.imageDataUrl || !window.V8Layer || !window.V8Core) return null;
   const content = await window.V8Layer.pageContentString(pg);
-  const limit = ((store.prefs && store.prefs.contentStreamLimitMB) || 4) * 1024 * 1024;
-  const tree = window.V8Core.buildContentTree(content.slice(0, limit));
-  const tol = Math.max(2, 5 / Math.max(scaleVal || scale, 0.5));
-  const shapes = tree.shapes || [];
-  for (let i = shapes.length - 1; i >= 0; i--)
-    if (shapeHitTest(shapes[i], px, py, tol)) return shapes[i];
-  return null;
+  /* CAD 大圖內容串流常超過 4MB：舊版 slice 截斷後，後半段線條
+     根本不在解析結果裡，怎麼點都選不到（#378 真因之一）。
+     改解析完整串流並快取，避免每次點擊重解析。 */
+  const key = pg.src + ':' + pg.srcIndex + ':' + content.length;
+  let shapes = vectorShapeCache.get(key);
+  if (!shapes) {
+    shapes = window.V8Core.buildContentTree(content).shapes || [];
+    if (vectorShapeCache.size > 8) vectorShapeCache.clear();
+    vectorShapeCache.set(key, shapes);
+  }
+  /* 細線容差放大到螢幕 10px，且取距離最近的一條：
+     舊版 5px 且取最上層，CAD 細線/箭頭很容易點偏或被長線搶走。 */
+  const tol = Math.max(3, 10 / Math.max(scaleVal || scale, 0.2));
+  let best = null;
+  for (const sh of shapes) {
+    const d = shapeHitDistance(sh, px, py);
+    if (d <= tol && (!best || d < best.dist)) best = { shape: sh, dist: d, tol };
+  }
+  return best;
+}
+async function pickVectorAt(idx, px, py, scaleVal) {
+  const hit = await pickVectorNear(idx, px, py, scaleVal);
+  return hit ? hit.shape : null;
 }
 function selectVector(pageIdx, shape) {
   selectedVector = shape ? { pageIdx, shape } : null;
@@ -1092,7 +1117,13 @@ function drawVectorSelection(ctx) {
   const b = vectorBBox(sh, edit);
   const sx = edit.scaleX != null ? edit.scaleX : 1, sy = edit.scaleY != null ? edit.scaleY : 1;
   const ox = sh.bbox[0], oy = sh.bbox[1];
-  const xf = p => [ox + (p[0] - ox) * sx + (edit.dx || 0), oy + (p[1] - oy) * sy + (edit.dy || 0)];
+  let ptIdx = 0;
+  const xf = p => {
+    const q = (edit.points && ptIdx < edit.points.length) ? edit.points[ptIdx] : p;
+    ptIdx++;
+    if (edit.points) return [q[0] + (edit.dx || 0), q[1] + (edit.dy || 0)];
+    return [ox + (p[0] - ox) * sx + (edit.dx || 0), oy + (p[1] - oy) * sy + (edit.dy || 0)];
+  };
   ctx.save();
   // 預覽改寫後路徑（藍）；原圖形存檔改寫前仍在底層，刪除以紅叉標示
   ctx.strokeStyle = edit.delete ? '#d32f2f' : '#1565c0';
@@ -1132,6 +1163,19 @@ function drawVectorSelection(ctx) {
     ctx.fillStyle = '#fff'; ctx.strokeStyle = '#1565c0'; ctx.lineWidth = 1.5;
     ctx.fillRect(x - 5, y - 5, 10, 10); ctx.strokeRect(x - 5, y - 5, 10, 10);
   });
+  // 節點（m/l 端點）小圓點：可拖曳改端點，參考編輯內容操作
+  let nIdx = 0;
+  for (const seg of (sh.segments || [])) {
+    for (const p of (seg.pts || [])) {
+      const q = (edit.points && nIdx < edit.points.length) ? edit.points[nIdx] : p;
+      const isNode = seg.op === 'm' || seg.op === 'l';
+      nIdx++;
+      if (!isNode) continue;
+      const v = pdfToView(q[0] + (edit.dx || 0), q[1] + (edit.dy || 0));
+      ctx.fillStyle = '#fff'; ctx.strokeStyle = '#e65100'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(v[0], v[1], 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+  }
   ctx.restore();
 }
 async function smartEditObjectAt(idx, px, py, ctx) {
@@ -1145,6 +1189,27 @@ async function smartEditObjectAt(idx, px, py, ctx) {
     selectedId = annHit.id; multiSel.clear(); multiSel.add(annHit.id);
     status('已選取既有物件（' + (ANN_LABEL[annHit.type] || annHit.type) + '），可按住拖曳移動');
     return { kind: 'ann', ann: annHit, created: false };
+  }
+  // 2a. 線條正中點擊優先於文字區塊：CAD 線常穿過文字框，
+  // 舊版文字先搶命中，線永遠選不到（#378）。
+  let nearVector = null;
+  if (!pg.blank && !pg.imageDataUrl && window.V8Layer && window.V8Core) {
+    try { nearVector = await pickVectorNear(idx, px, py, ctx.scaleVal); } catch (e) {}
+    if (nearVector && nearVector.dist <= Math.max(1.5, 3 / Math.max(ctx.scaleVal || scale, 0.2))) {
+      const hitShape = nearVector.shape;
+      if (hitShape.hasClip) {
+        status('這條路徑含裁切效果，目前只能看不能改（避免改寫後裁切消失）');
+        return { kind: 'vector-clip', shape: hitShape };
+      }
+      selectVector(idx, hitShape);
+      showSide('content');
+      await window.V8Layer.buildContentTreePane(idx);
+      window.V8Layer.renderShapeEditor(pg, hitShape);
+      drawOverlay();
+      status('已選取向量線條／形狀 #' + (hitShape.index + 1) +
+        '：拖曳移動、拉控制點縮放、拖節點改端點、Delete 刪除，左側改色/線寬即時生效');
+      return { kind: 'vector', shape: hitShape };
+    }
   }
   // 2. 偵測原文件文字區塊 → 原地編輯（最小區塊優先，避免大框搶命中）
   if (!pg.blank && !pg.imageDataUrl && window.Core3) {
@@ -1163,7 +1228,7 @@ async function smartEditObjectAt(idx, px, py, ctx) {
   // 3. 偵測原文件向量線條／形狀 → 開啟左側內容窗格底層編輯器
   if (!pg.blank && !pg.imageDataUrl && window.V8Layer && window.V8Core) {
     try {
-      const hitShape = await pickVectorAt(idx, px, py, ctx.scaleVal);
+      const hitShape = nearVector ? nearVector.shape : await pickVectorAt(idx, px, py, ctx.scaleVal);
       if (hitShape) {
         if (hitShape.hasClip) {
           status('這條路徑含裁切效果，目前只能看不能改（避免改寫後裁切消失）');
@@ -2210,6 +2275,10 @@ function buildThumbs() {
       const sel = window.__thumbSel && window.__thumbSel.has(i)
         ? [...window.__thumbSel].sort((a, b) => a - b) : [i];
       const startX = e.clientX, startY = e.clientY;
+      /* 指標擷取：實機 WebView2 拖出縮圖範圍/原生拖曳介入時
+         pointermove/up 會遺失或 pointercancel，同文件重排就沒反應
+         （模擬事件測得過）。擷取後整個拖曳序列都收得到。 */
+      try { div.setPointerCapture(e.pointerId); } catch (err) {}
       let started = false, ghost = null, tabEl = null, thumbEl = null, after = false;
       const fromDoc = activeDoc; let hoverTab = -1, hoverTimer = null;
       const clearHi = () => {
@@ -2224,7 +2293,7 @@ function buildThumbs() {
           started = true;
           ghost = document.createElement('div');
           ghost.className = 'thumb-drag-ghost';
-          ghost.textContent = '複製 ' + sel.length + ' 頁到其他文件';
+          ghost.textContent = '拖曳 ' + sel.length + ' 頁';
           document.body.style.cursor = 'grabbing';
           document.body.appendChild(ghost);
           status('拖曳 ' + sel.length + ' 頁：放到其他文件分頁＝複製過去，放到縮圖之間＝改頁序');
@@ -2248,12 +2317,32 @@ function buildThumbs() {
           return;
         }
         hoverTab = -1; clearTimeout(hoverTimer);
+        /* 縮圖窗格邊緣自動捲動：拖到窗格上下緣可捲到遠處頁面 */
+        const pane = document.querySelector('#side-thumbs');
+        if (pane && under && under.closest && under.closest('#side-thumbs')) {
+          const pr = pane.getBoundingClientRect();
+          if (ev.clientY < pr.top + 40) pane.scrollTop -= 24;
+          else if (ev.clientY > pr.bottom - 40) pane.scrollTop += 24;
+        }
         thumbEl = under && under.closest ? under.closest('.thumb') : null;
-        if (thumbEl) {
+        if (!thumbEl && under && under.closest && under.closest('#side-thumbs')) {
+          /* 放在縮圖之間的空隙/最後一張下方也要能重排：以前只認
+             正好壓在縮圖上，空隙放開＝沒反應（實機回報真因之一）。
+             以最近縮圖中心判定插入位置。 */
+          const thumbs = [...document.querySelectorAll('.thumb')];
+          thumbEl = thumbs.find(t => {
+            const r = t.getBoundingClientRect();
+            return ev.clientY < r.top + r.height / 2;
+          }) || thumbs[thumbs.length - 1] || null;
+          if (thumbEl) {
+            const r = thumbEl.getBoundingClientRect();
+            after = ev.clientY > r.top + r.height / 2;
+          }
+        } else if (thumbEl) {
           const r = thumbEl.getBoundingClientRect();
           after = ev.clientY > r.top + r.height / 2;
-          thumbEl.classList.add(after ? 'drop-after' : 'drop-before');
         }
+        if (thumbEl) thumbEl.classList.add(after ? 'drop-after' : 'drop-before');
       };
       const onUp = async ev => {
         document.removeEventListener('pointermove', onMove, true);
@@ -2289,6 +2378,10 @@ function buildThumbs() {
           const at = Math.max(0, Math.min(pages.length, insertAt - before));
           pages.splice(at, 0, ...moved);
           current = at;
+          /* 多頁整批重排後，多選狀態跟著移到新位置，
+             否則選取框留在舊索引、指到別的頁（#374） */
+          if (window.__thumbSel) { window.__thumbSel.clear();
+            moved.forEach((_, k) => window.__thumbSel.add(at + k)); }
           refreshAll();
           status(moved.length > 1
             ? moved.length + ' 頁已移到第 ' + (at + 1) + ' 頁起'
@@ -2341,6 +2434,8 @@ function buildThumbs() {
       const at = Math.max(0, Math.min(pages.length, insertAt - before));
       pages.splice(at, 0, ...moved);
       current = at;
+      if (window.__thumbSel) { window.__thumbSel.clear();
+        moved.forEach((_, k) => window.__thumbSel.add(at + k)); }
       refreshAll();
       status(moved.length > 1
         ? moved.length + ' 頁已移到第 ' + (at + 1) + ' 頁起'
@@ -3383,6 +3478,23 @@ function showModalNow(title, bodyHTML, okText, opts) {
     if (opts && opts.resizable)
       cleanupResize = setupModalResize(modal, opts.resizable);
     $('#modal-title').textContent = title;
+    modal.querySelectorAll('.modal-win-btn').forEach(b => b.remove());
+    modal.classList.remove('modal-maximized');
+    if (opts && opts.windowControls) {
+      const mk = (cls, label, title2, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'modal-win-btn ' + cls;
+        b.textContent = label; b.title = title2; b.setAttribute('aria-label', title2);
+        b.onclick = e => { e.stopPropagation(); fn(b); };
+        modal.appendChild(b); return b;
+      };
+      mk('modal-win-max', '⧉', '還原／最大化', b => {
+        const max = modal.classList.toggle('modal-maximized');
+        b.textContent = max ? '🗗' : '⧉';
+        if (opts.onResize) opts.onResize();
+      });
+      mk('modal-win-close', '✕', '關閉', () => $('#modal-cancel').click());
+    }
     $('#modal-body').innerHTML = bodyHTML;
     $('#modal-ok').textContent = okText || '確定';
     $('#modal-back').hidden = false;
@@ -5832,15 +5944,102 @@ async function ocrItemsForExport(pg) {
   return items;
 }
 function blocksHaveContent(blocks) {
-  return (blocks || []).some(b => b && (b.text || (b.items && b.items.length) ||
+  return (blocks || []).some(b => b && (b.type === 'image' || b.text || (b.items && b.items.length) ||
     (b.rows && b.rows.some(r => r.some(c => String(c && c.text != null ? c.text : c || '').trim())))));
+}
+
+
+/* #387 第一期（不靠 AI）：匯出 Word/Excel 前量測格線/底色與內嵌圖片 */
+async function pageShapesForExport(pg) {
+  if (!pg || pg.blank || pg.imageDataUrl || !window.V8Layer || !window.V8Core) return [];
+  try {
+    const content = await window.V8Layer.pageContentString(pg);
+    return window.V8Core.buildContentTree(content).shapes || [];
+  } catch (e) { return []; }
+}
+async function pageImagesForExport(pg) {
+  if (!pg || pg.blank || pg.imageDataUrl || !sources[pg.src]) return [];
+  try {
+    const page = await sources[pg.src].doc.getPage(pg.srcIndex + 1);
+    const ops = await page.getOperatorList();
+    const OPS = pdfjsLib.OPS;
+    const paintFns = [OPS.paintImageXObject, OPS.paintInlineImageXObject,
+      OPS.paintImageXObjectRepeat].filter(fn => fn != null);
+    const mul = (m, n) => [m[0]*n[0]+m[2]*n[1], m[1]*n[0]+m[3]*n[1],
+      m[0]*n[2]+m[2]*n[3], m[1]*n[2]+m[3]*n[3],
+      m[0]*n[4]+m[2]*n[5]+m[4], m[1]*n[4]+m[3]*n[5]+m[5]];
+    let ctm = [1,0,0,1,0,0]; const stack = []; const placed = [];
+    ops.fnArray.forEach((fn, i) => {
+      const args = ops.argsArray[i] || [];
+      if (fn === OPS.save) stack.push(ctm.slice());
+      else if (fn === OPS.restore) ctm = stack.pop() || [1,0,0,1,0,0];
+      else if (fn === OPS.transform && args.length >= 6) ctm = mul(ctm, args.slice(0,6));
+      else if (paintFns.includes(fn) && args[0] != null) {
+        const corners = [[0,0],[1,0],[0,1],[1,1]].map(([x,y]) =>
+          [ctm[0]*x+ctm[2]*y+ctm[4], ctm[1]*x+ctm[3]*y+ctm[5]]);
+        const xs = corners.map(c=>c[0]), ys = corners.map(c=>c[1]);
+        placed.push({ ref: args[0], x: Math.min(...xs), y: Math.min(...ys),
+          w: Math.max(...xs)-Math.min(...xs), h: Math.max(...ys)-Math.min(...ys) });
+      }
+    });
+    const vs = pageViewSize(pg);
+    const out = [];
+    for (const pl of placed.slice(0, 20)) {
+      /* 略過小圖示與整頁掃描背景（避免與 OCR 文字重複整頁圖） */
+      if (pl.w < 24 || pl.h < 18) continue;
+      if (pl.w > vs.baseW * 0.92 && pl.h > vs.baseH * 0.92) continue;
+      const img = await new Promise(res => {
+        if (pl.ref && typeof pl.ref === 'object') return res(pl.ref);
+        let done = false;
+        const finish = v => { if (!done) { done = true; res(v || null); } };
+        setTimeout(() => finish(null), 4000);
+        try {
+          const store = (page.commonObjs && page.commonObjs.has(pl.ref))
+            ? page.commonObjs : page.objs;
+          store.get(pl.ref, finish);
+        } catch (e) { finish(null); }
+      });
+      if (!img || !img.width || !img.height) continue;
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width; canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      if (img.bitmap) ctx.drawImage(img.bitmap, 0, 0);
+      else if (img.data && img.data.length) {
+        const total = img.width * img.height;
+        const imageData = ctx.createImageData(img.width, img.height);
+        const ch = Math.max(1, Math.round(img.data.length / total));
+        for (let px = 0; px < total; px++) {
+          const si = px * ch, o = px * 4;
+          imageData.data[o] = img.data[si];
+          imageData.data[o+1] = ch > 1 ? img.data[si+1] : img.data[si];
+          imageData.data[o+2] = ch > 2 ? img.data[si+2] : img.data[si];
+          imageData.data[o+3] = ch > 3 ? img.data[si+3] : 255;
+        }
+        ctx.putImageData(imageData, 0, 0);
+      } else continue;
+      out.push({ type: 'image', dataUrl: canvas.toDataURL('image/png'),
+        w: pl.w, h: pl.h, y: pl.y + pl.h });
+    }
+    return out;
+  } catch (e) { return []; }
 }
 
 async function extractAllBlocks(indices) {
   const out = [];
   for (const i of indices) {
-    const { items } = await pageText(pages[i]);
-    out.push(window.V7Core ? window.V7Core.itemsToBlocks(items) : []);
+    const pg = pages[i];
+    const { items } = await pageText(pg);
+    const vs = pageViewSize(pg);
+    const shapes = await pageShapesForExport(pg);
+    let blocks = window.V7Core
+      ? window.V7Core.itemsToBlocks(items, { shapes, pageW: vs.baseW }) : [];
+    /* 內嵌圖片照頁面位置插入區塊順序（#387 Word 嵌圖） */
+    const imgs = await pageImagesForExport(pg);
+    if (imgs.length) {
+      blocks = blocks.concat(imgs)
+        .sort((a, b) => (b.y || 0) - (a.y || 0));
+    }
+    out.push(blocks);
   }
   return out;
 }
@@ -6326,8 +6525,11 @@ async function copySelectedImage() {
 async function pasteClipboardAt(pageIdx, px, py) {
   if (!pages.length) { status('請先開啟 PDF'); return null; }
   const clip = await window.api.clipboardRead().catch(() => null);
-  /* #353 Ctrl+V 跨分頁貼頁面：標記在或系統剪貼簿空且有頁面剪貼簿 */
-  if (pageClipboard && (!clip || (!clip.imageDataUrl &&
+  /* #353 Ctrl+V 跨分頁貼頁面全域穩定：標記在、系統剪貼簿空、
+     或標記當初寫入失敗（系統剪貼簿留著舊文字會誤判成外部複製，
+     間歇性貼不到頁面）都貼頁面。標記寫入成功後系統剪貼簿變成
+     其他圖片/文字＝使用者後來複製了外部內容，貼那個。 */
+  if (pageClipboard && (!pageClipboardMarkerOk || !clip || (!clip.imageDataUrl &&
       (!(clip.text || '').trim() || (clip.text || '').startsWith('PWD-Editor頁面剪貼簿:'))))) {
     return pastePagesFromClipboard(current + 1);
   }
@@ -6720,6 +6922,423 @@ const actions = {
     metadata.subject = $('#prop-subject').value;
     metadata.keywords = $('#prop-kw').value;
     status('文件屬性已更新，另存新檔時生效');
+  },
+  /* 頁面屬性（右鍵縮圖）：尺寸/方向/旋轉/頁面框/註解與表單數/真實預覽。
+     顯示在既有內建屬性面板（#props），不另開對話框；旋轉隨選即時套用。 */
+  pageProperties: async (idx) => {
+    if (!needDoc()) return;
+    const i = (idx == null || !pages[idx]) ? current : idx;
+    const pg = pages[i], vs = pageViewSize(pg);
+    const mm = v => (v * 25.4 / 72).toFixed(1);
+    const paper = [[210,297,'A4'],[297,420,'A3'],[148,210,'A5'],[216,279,'Letter'],[216,356,'Legal']]
+      .find(z => Math.abs(mm(vs.w)-z[0])<2 && Math.abs(mm(vs.h)-z[1])<2);
+    let boxes = null;
+    try {
+      if (!pg.blank && sources[pg.src]) {
+        const doc = await PDFLib.PDFDocument.load(sources[pg.src].bytes.slice(), { ignoreEncryption: true });
+        const page = doc.getPage(pg.srcIndex);
+        boxes = { MediaBox: page.getMediaBox(), CropBox: page.getCropBox(),
+          TrimBox: page.getTrimBox(), BleedBox: page.getBleedBox(), ArtBox: page.getArtBox() };
+      }
+    } catch (e) { boxes = null; }
+    if (!boxes) {
+      const b = { x: vs.ox || 0, y: vs.oy || 0, width: vs.baseW, height: vs.baseH };
+      boxes = { MediaBox: b, CropBox: b, TrimBox: b, BleedBox: b, ArtBox: b };
+    }
+    if (pg.crop) boxes.CropBox = { x: pg.crop.x, y: pg.crop.y, width: pg.crop.w, height: pg.crop.h };
+    const boxRow = name => {
+      const b = boxes[name], same = name !== 'CropBox' &&
+        ['x','y','width','height'].every(k => Math.abs(b[k]-boxes.CropBox[k]) < 0.5);
+      return '<div class="row"><label>' + name + '</label><span>' +
+        (same ? '同 CropBox' : mm(b.x) + ', ' + mm(b.y) + ' — ' + mm(b.width) + ' × ' + mm(b.height) + ' mm') +
+        '</span></div>';
+    };
+    const fieldCount = (!pg.blank && sources[pg.src] ? (sources[pg.src].fields || []) : [])
+      .filter(fl => (fl.widgets || []).some(w => w.pageIndex === pg.srcIndex)).length;
+    let preview = '';
+    try {
+      const { canvas } = await renderPageToCanvas(pg, Math.min(0.5, 260 / vs.w));
+      preview = canvas.toDataURL('image/png');
+    } catch (e) { preview = ''; }
+    const rotOpts = [0,90,180,270].map(r =>
+      '<option value="' + r + '"' + (vs.rot === r ? ' selected' : '') + '>' + r + '°</option>').join('');
+    /* wang 指定：用之前內建的屬性面板顯示，不另開對話框。 */
+    const panel = $('#props'), body = $('#props-body');
+    const badge = document.querySelector('.props-badge');
+    if (badge) badge.textContent = '頁面屬性 — 第 ' + (i + 1) + ' 頁';
+    body.innerHTML =
+      '<div class="props-sec">頁面</div>' +
+      '<div class="row"><label>頁面大小</label><span>' + mm(vs.w) + ' × ' + mm(vs.h) + ' mm' +
+        (paper ? '（' + paper[2] + '）' : '') + '</span></div>' +
+      '<div class="row"><label>點數尺寸</label><span>' + Math.round(vs.w) + ' × ' + Math.round(vs.h) + ' pt</span></div>' +
+      '<div class="row"><label>方向</label><span>' + (vs.w > vs.h ? '橫式' : '直式') + '</span></div>' +
+      '<div class="row"><label>旋轉角度</label><select id="pp-rot">' + rotOpts + '</select></div>' +
+      '<div class="row"><label>註解數量</label><span>' + (pg.anns || []).length + '</span></div>' +
+      '<div class="row"><label>表單欄位</label><span>' + fieldCount + '</span></div>' +
+      '<div class="props-sec">頁面框（mm）</div>' +
+      ['MediaBox','CropBox','TrimBox','BleedBox','ArtBox'].map(boxRow).join('') +
+      (pg.crop || pg.margins ? '<p class="hint">含尚未另存的裁切設定，另存時生效。</p>' : '') +
+      (preview ? '<div class="props-sec">真實頁面預覽</div><img alt="真實頁面預覽" src="' + preview + '" style="max-width:100%;border:1px solid #c9d3e0">' : '') +
+      '<div class="row"><button id="pp-crop" type="button">裁切頁面…</button>' +
+      '<button id="pp-resize" type="button">調整頁面尺寸…</button></div>';
+    panel.hidden = false;
+    $('#pp-rot').addEventListener('change', e => {
+      const sel = parseInt(e.target.value, 10);
+      if (!isNaN(sel) && sel !== vs.rot) {
+        const baseRot = ((vs.rot - (pg.rot || 0)) % 360 + 360) % 360;
+        pageOp(() => { pg.rot = ((sel - baseRot) % 360 + 360) % 360; },
+          '第 ' + (i + 1) + ' 頁旋轉角度已改為 ' + sel + '°');
+        actions.pageProperties(i);
+      }
+    });
+    $('#pp-crop').onclick = () => { goPage(i); actions.cropSplit('crop'); };
+    $('#pp-resize').onclick = () => { goPage(i); if (actions.v6Normalize) actions.v6Normalize(); };
+  },
+  /* 裁切／分割頁面（#381，設計 v5）：同一對話框兩分頁。
+     邊距裁切：手動邊距／去白邊、套用到頁面框、真實預覽拖框。
+     X/Y 線分割：快速切塊、切一半可疊加、按鈕新增線（各最多 10 條）、
+     線條可拖拉、右鍵線條刪除；每塊變一頁、保持原尺寸不縮放。 */
+  cropSplit: async (startTab) => {
+    if (!needDoc()) return;
+    const C = window.CropSplitCore;
+    if (!C) { status('裁切／分割核心未載入'); return; }
+    const pg = curPage(), vs = pageViewSize(pg);
+    const mmOf = pt => pt * 25.4 / 72, ptOf = mm => mm * 72 / 25.4;
+    let preview = '', scanCanvas = null;
+    try {
+      const r = await renderPageToCanvas(pg, Math.min(1.2, 560 / vs.w));
+      scanCanvas = r.canvas;
+      preview = scanCanvas.toDataURL('image/png');
+    } catch (e) { preview = ''; }
+    const st = { tab: startTab === 'split' ? 'split' : 'crop',
+      mg: { left: 10, right: 10, top: 10, bottom: 10 },
+      x: [0.5], y: [0.5] };
+    const num = (id, label, v) =>
+      '<div class="row"><label>' + label + '</label>' +
+      '<input id="' + id + '" type="number" min="0" step="0.5" value="' + v + '" style="width:80px"> mm</div>';
+    const body =
+      '<div style="display:flex;justify-content:flex-end;gap:6px;margin-bottom:6px">' +
+      '<button id="cs-max" type="button" title="還原／最大化">☐</button>' +
+      '<button id="cs-close" type="button" title="關閉">✕</button></div>' +
+      '<div style="display:flex;gap:18px;align-items:flex-start">' +
+      '<div style="flex:1;min-width:300px">' +
+      '<div class="row seg" id="cs-tabs">' +
+      '<button type="button" data-tab="crop">邊距裁切</button>' +
+      '<button type="button" data-tab="split">X／Y 線分割</button></div>' +
+      '<div id="cs-pane-crop">' +
+      '<div class="row"><label>裁切方式</label><select id="cs-mode">' +
+      '<option value="manual">手動邊距</option><option value="white">去白邊</option></select></div>' +
+      num('cs-mg-l', '左邊距', 10) + num('cs-mg-r', '右邊距', 10) +
+      num('cs-mg-t', '上邊距', 10) + num('cs-mg-b', '下邊距', 10) +
+      '<div class="row"><label>套用到框</label><select id="cs-box">' +
+      ['CropBox', 'MediaBox', 'TrimBox', 'BleedBox', 'ArtBox']
+        .map(b => '<option value="' + b + '">' + b + '</option>').join('') + '</select></div>' +
+      '<label class="chk"><input id="cs-showboxes" type="checkbox"> 顯示所有頁面框</label> ' +
+      '<label class="chk"><input id="cs-ratio" type="checkbox"> 保持比例</label><br>' +
+      '<label class="chk"><input id="cs-remove" type="checkbox"> 移除框外內容</label> ' +
+      '<label class="chk"><input id="cs-fitsize" type="checkbox"> 頁面大小配合裁切</label><br>' +
+      '<label class="chk"><input id="cs-zero" type="checkbox"> MediaBox 原點歸零</label>' +
+      '<div class="row" style="margin-top:8px">' +
+      '<button id="cs-mg-zero" type="button">邊距歸零</button>' +
+      '<button id="cs-mg-restore" type="button">還原</button>' +
+      '<button id="cs-mg-white" type="button">設為白邊</button></div>' +
+      '<p class="hint">預覽框可拖拉四邊調整；移除框外內容為視覺蓋除，機密內容請用遮蔽。</p>' +
+      '</div>' +
+      '<div id="cs-pane-split" hidden>' +
+      '<p><b>快速切塊</b></p><div class="row" id="cs-quick">' +
+      [2, 4, 6, 9].map(n => '<button type="button" data-n="' + n + '">' + n + ' 塊</button>').join('') +
+      '<button type="button" data-n="0">自訂</button></div>' +
+      '<p><b>切中間一半（可疊加）</b></p><div class="row">' +
+      '<button id="cs-half-x" type="button">X 軸切一半</button>' +
+      '<button id="cs-half-y" type="button">Y 軸切一半</button></div>' +
+      '<p class="hint">X：左右分一半　Y：上下分一半；兩個一起按 → 十字切成 4 塊</p>' +
+      '<p><b>新增線條（按鈕）</b></p><div class="row">' +
+      '<button id="cs-add-x" type="button">＋ 新增垂直線 (X)</button>' +
+      '<button id="cs-add-y" type="button">＋ 新增水平線 (Y)</button></div>' +
+      '<p class="hint">X、Y 各最多 10 條；新增後拖拉移動位置<br>' +
+      '刪除線條：在該線條上按右鍵 → 刪除線條</p>' +
+      '<div class="row"><button id="cs-dist" type="button">平均分配</button>' +
+      '<button id="cs-clear" type="button">清除全部線條</button></div>' +
+      '<p id="cs-result" style="font-weight:bold"></p>' +
+      '<p class="hint">切完後：每塊變成一頁 PDF，保持原尺寸、不放大也不縮小；' +
+      '要改尺寸，請再用「調整頁面尺寸」功能自己調整。</p>' +
+      '</div>' +
+      '<fieldset style="margin-top:10px"><legend>頁面範圍</legend>' +
+      '<div class="row"><label>範圍</label><select id="cs-range-kind">' +
+      '<option value="current">目前頁面</option><option value="all">全部頁面</option>' +
+      '<option value="custom">自訂</option></select>' +
+      '<input id="cs-range" type="text" placeholder="如 1-3,5" style="width:110px"></div>' +
+      '<div class="row"><label>子集</label><select id="cs-subset">' +
+      '<option value="all">全部</option><option value="odd">奇數頁</option>' +
+      '<option value="even">偶數頁</option></select></div></fieldset>' +
+      '</div>' +
+      '<div style="flex:1;min-width:300px;text-align:center">' +
+      '<p><b>真實 PDF 即時預覽</b>（第 ' + (current + 1) + ' 頁）</p>' +
+      '<div id="cs-preview" style="position:relative;display:inline-block;max-width:100%;' +
+      'border:1px solid #8aa;touch-action:none;user-select:none">' +
+      (preview ? '<img id="cs-img" alt="真實頁面預覽" src="' + preview +
+        '" style="display:block;max-width:100%;max-height:62vh" draggable="false">' : '') +
+      '<div id="cs-overlay" style="position:absolute;inset:0"></div></div>' +
+      '<p class="hint" id="cs-preview-hint"></p></div></div>';
+    let maximized = false;
+    const ok = await showModal('裁切／分割頁面', body, '確定',
+      { wide: true,
+        resizable: { storageKey: 'cropSplitModalSize', minW: 820, minH: 560,
+          defaultW: 1040, defaultH: 720 },
+        onShow: () => {
+          const $id = id => document.getElementById(id);
+          const overlay = $id('cs-overlay'), wrap = $id('cs-preview');
+          const readMg = () => {
+            st.mg = { left: +$id('cs-mg-l').value || 0, right: +$id('cs-mg-r').value || 0,
+              top: +$id('cs-mg-t').value || 0, bottom: +$id('cs-mg-b').value || 0 };
+          };
+          const writeMg = () => {
+            $id('cs-mg-l').value = st.mg.left.toFixed(1);
+            $id('cs-mg-r').value = st.mg.right.toFixed(1);
+            $id('cs-mg-t').value = st.mg.top.toFixed(1);
+            $id('cs-mg-b').value = st.mg.bottom.toFixed(1);
+          };
+          const draw = () => {
+            overlay.innerHTML = '';
+            document.querySelectorAll('#cs-tabs button').forEach(b =>
+              b.classList.toggle('on', b.dataset.tab === st.tab));
+            $id('cs-pane-crop').hidden = st.tab !== 'crop';
+            $id('cs-pane-split').hidden = st.tab !== 'split';
+            if (st.tab === 'crop') {
+              readMg();
+              const l = ptOf(st.mg.left) / vs.w * 100, r = ptOf(st.mg.right) / vs.w * 100;
+              const t = ptOf(st.mg.top) / vs.h * 100, b = ptOf(st.mg.bottom) / vs.h * 100;
+              const frame = document.createElement('div');
+              frame.style.cssText = 'position:absolute;border:2px solid #e65100;' +
+                'background:rgba(230,81,0,.08);left:' + l + '%;right:' + r +
+                '%;top:' + t + '%;bottom:' + b + '%';
+              overlay.appendChild(frame);
+              if ($id('cs-showboxes').checked) {
+                ['MediaBox', 'CropBox', 'TrimBox', 'BleedBox', 'ArtBox'].forEach((bn, i) => {
+                  const bx = document.createElement('div');
+                  const inset = i * 1.2;
+                  bx.style.cssText = 'position:absolute;pointer-events:none;' +
+                    'border:1px dashed ' + ['#888', '#e65100', '#2f6fed', '#0a0', '#a0a'][i] +
+                    ';left:' + inset + '%;right:' + inset + '%;top:' + inset +
+                    '%;bottom:' + inset + '%';
+                  bx.innerHTML = '<span style="font-size:10px;background:#fff">' + bn + '</span>';
+                  overlay.appendChild(bx);
+                });
+              }
+              [['left', l], ['right', 100 - r], ['top', t], ['bottom', 100 - b]]
+                .forEach(([side, pos]) => {
+                  const hnd = document.createElement('div');
+                  const vert = side === 'left' || side === 'right';
+                  hnd.title = '拖拉調整邊距';
+                  hnd.style.cssText = 'position:absolute;background:#e65100;z-index:3;' +
+                    (vert ? 'top:0;bottom:0;width:8px;margin-left:-4px;left:' + pos + '%;cursor:ew-resize'
+                          : 'left:0;right:0;height:8px;margin-top:-4px;top:' + pos + '%;cursor:ns-resize');
+                  hnd.addEventListener('pointerdown', e => {
+                    e.preventDefault(); hnd.setPointerCapture(e.pointerId);
+                    const rect = wrap.getBoundingClientRect();
+                    const move = ev => {
+                      const fx = (ev.clientX - rect.left) / rect.width;
+                      const fy = (ev.clientY - rect.top) / rect.height;
+                      const old = Object.assign({}, st.mg);
+                      if (side === 'left') st.mg.left = Math.max(0, mmOf(fx * vs.w));
+                      if (side === 'right') st.mg.right = Math.max(0, mmOf((1 - fx) * vs.w));
+                      if (side === 'top') st.mg.top = Math.max(0, mmOf(fy * vs.h));
+                      if (side === 'bottom') st.mg.bottom = Math.max(0, mmOf((1 - fy) * vs.h));
+                      if ($id('cs-ratio').checked && old[side] > 0) {
+                        const k = st.mg[side] / old[side];
+                        ['left', 'right', 'top', 'bottom'].forEach(s2 => {
+                          if (s2 !== side) st.mg[s2] = old[s2] * k;
+                        });
+                      }
+                      writeMg(); draw();
+                    };
+                    const up = () => {
+                      hnd.removeEventListener('pointermove', move);
+                      hnd.removeEventListener('pointerup', up);
+                    };
+                    hnd.addEventListener('pointermove', move);
+                    hnd.addEventListener('pointerup', up);
+                  });
+                  overlay.appendChild(hnd);
+                });
+              $id('cs-preview-hint').textContent = '拖拉橘框四邊調整裁切範圍';
+            } else {
+              const cs = C.cells(st.x, st.y);
+              cs.forEach(cell => {
+                const badge = document.createElement('div');
+                badge.textContent = cell.n;
+                badge.style.cssText = 'position:absolute;width:22px;height:22px;' +
+                  'border-radius:50%;background:#14549e;color:#fff;font-weight:bold;' +
+                  'display:flex;align-items:center;justify-content:center;pointer-events:none;' +
+                  'left:calc(' + (cell.x0 * 100) + '% + 6px);top:calc(' + (cell.y0 * 100) + '% + 6px)';
+                overlay.appendChild(badge);
+              });
+              const lineEl = (axis, frac, idx) => {
+                const el = document.createElement('div');
+                el.title = (axis === 'x' ? 'X ' : 'Y ') + Math.round(frac * 100) +
+                  '%（拖拉移動，右鍵刪除線條）';
+                el.style.cssText = 'position:absolute;background:#f60;z-index:3;' +
+                  (axis === 'x'
+                    ? 'top:0;bottom:0;width:6px;margin-left:-3px;left:' + (frac * 100) + '%;cursor:ew-resize'
+                    : 'left:0;right:0;height:6px;margin-top:-3px;top:' + (frac * 100) + '%;cursor:ns-resize');
+                const tag = document.createElement('span');
+                tag.textContent = (axis === 'x' ? 'X ' : 'Y ') + Math.round(frac * 100) + '%';
+                tag.style.cssText = 'position:absolute;background:#fff;border:1px solid #f60;' +
+                  'color:#c40;font-size:11px;padding:0 4px;border-radius:8px;white-space:nowrap;' +
+                  (axis === 'x' ? 'top:6px;left:6px' : 'right:6px;top:-22px');
+                el.appendChild(tag);
+                el.addEventListener('contextmenu', e => {
+                  e.preventDefault(); e.stopPropagation();
+                  st[axis] = C.removeLine(st[axis], idx);
+                  status('已刪除線條');
+                  draw();
+                });
+                el.addEventListener('pointerdown', e => {
+                  if (e.button !== 0) return;
+                  e.preventDefault(); el.setPointerCapture(e.pointerId);
+                  const rect = wrap.getBoundingClientRect();
+                  const move = ev => {
+                    const f = axis === 'x'
+                      ? (ev.clientX - rect.left) / rect.width
+                      : (ev.clientY - rect.top) / rect.height;
+                    st[axis][idx] = Math.max(0.01, Math.min(0.99, f));
+                    st[axis] = C.sortLines(st[axis]);
+                    draw();
+                  };
+                  const up = () => {
+                    el.removeEventListener('pointermove', move);
+                    el.removeEventListener('pointerup', up);
+                  };
+                  el.addEventListener('pointermove', move);
+                  el.addEventListener('pointerup', up);
+                });
+                overlay.appendChild(el);
+              };
+              st.x.forEach((f, i) => lineEl('x', f, i));
+              st.y.forEach((f, i) => lineEl('y', f, i));
+              $id('cs-half-x').textContent = (C.hasHalf(st.x) ? '✓ ' : '') + 'X 軸切一半';
+              $id('cs-half-y').textContent = (C.hasHalf(st.y) ? '✓ ' : '') + 'Y 軸切一半';
+              $id('cs-result').textContent = '結果：' + (st.x.length + 1) + ' × ' +
+                (st.y.length + 1) + '，共 ' + cs.length + ' 塊（每塊變一頁）';
+              $id('cs-preview-hint').textContent = '線條可拖拉微調；右鍵線條可刪除';
+            }
+          };
+          document.querySelectorAll('#cs-tabs button').forEach(b =>
+            b.onclick = () => { st.tab = b.dataset.tab; draw(); });
+          ['cs-mg-l', 'cs-mg-r', 'cs-mg-t', 'cs-mg-b', 'cs-showboxes']
+            .forEach(id => $id(id).addEventListener('input', draw));
+          const setWhite = () => {
+            if (!scanCanvas) { status('預覽未就緒，無法去白邊'); return; }
+            const ctx = scanCanvas.getContext('2d');
+            const data = ctx.getImageData(0, 0, scanCanvas.width, scanCanvas.height).data;
+            const wm = C.whiteMargins(data, scanCanvas.width, scanCanvas.height);
+            if (!wm) { status('本頁找不到內容，白邊未套用'); return; }
+            st.mg = { left: mmOf(wm.left * vs.w), right: mmOf(wm.right * vs.w),
+              top: mmOf(wm.top * vs.h), bottom: mmOf(wm.bottom * vs.h) };
+            writeMg(); draw();
+          };
+          $id('cs-mode').onchange = e => { if (e.target.value === 'white') setWhite(); };
+          $id('cs-mg-white').onclick = setWhite;
+          $id('cs-mg-zero').onclick = () => {
+            st.mg = { left: 0, right: 0, top: 0, bottom: 0 }; writeMg(); draw();
+          };
+          $id('cs-mg-restore').onclick = () => {
+            st.mg = { left: 10, right: 10, top: 10, bottom: 10 }; writeMg(); draw();
+          };
+          document.querySelectorAll('#cs-quick button').forEach(b =>
+            b.onclick = () => {
+              const q = C.quickBlocks(+b.dataset.n);
+              if (q) { st.x = q.x; st.y = q.y; }
+              draw();
+            });
+          $id('cs-half-x').onclick = () => { st.x = C.toggleHalf(st.x).lines; draw(); };
+          $id('cs-half-y').onclick = () => { st.y = C.toggleHalf(st.y).lines; draw(); };
+          $id('cs-add-x').onclick = () => {
+            const r = C.addLine(st.x);
+            if (!r) { status('X 線條已達最多 10 條'); return; }
+            st.x = r; draw();
+          };
+          $id('cs-add-y').onclick = () => {
+            const r = C.addLine(st.y);
+            if (!r) { status('Y 線條已達最多 10 條'); return; }
+            st.y = r; draw();
+          };
+          $id('cs-dist').onclick = () => {
+            st.x = C.distribute(st.x); st.y = C.distribute(st.y); draw();
+          };
+          $id('cs-clear').onclick = () => { st.x = []; st.y = []; draw(); };
+          $id('cs-close').onclick = () => $('#modal-cancel').click();
+          $id('cs-max').onclick = () => {
+            const modal = $('#modal');
+            maximized = !maximized;
+            modal.style.width = maximized ? '98vw' : '';
+            modal.style.height = maximized ? '96vh' : '';
+            draw();
+          };
+          draw();
+        } });
+    if (!ok) return;
+    const $id = id => document.getElementById(id);
+    const kind = $id('cs-range-kind').value;
+    const idx = C.rangeIndices(kind === 'custom' ? $id('cs-range').value : kind,
+      pages.length, $id('cs-subset').value, current);
+    if (!idx.length) { status('頁面範圍沒有頁面，未套用'); return; }
+    if (st.tab === 'crop') {
+      const mgPt = { left: ptOf(st.mg.left), right: ptOf(st.mg.right),
+        top: ptOf(st.mg.top), bottom: ptOf(st.mg.bottom) };
+      const box = $id('cs-box').value;
+      pushHistory();
+      idx.forEach(i => {
+        const p = pages[i];
+        p.crop = C.marginsToCrop(mgPt, pageViewSize(p));
+        p.cropBoxes = [box];
+        p.cropRemoveOutside = $id('cs-remove').checked;
+        p.cropFitSize = $id('cs-fitsize').checked;
+        p.cropZeroOrigin = $id('cs-zero').checked;
+        delete p.margins;
+      });
+      refreshAll();
+      status('裁切已套用到 ' + idx.length + ' 頁（' + box + '），另存時生效');
+      return;
+    }
+    const cs = C.cells(st.x, st.y);
+    if (cs.length < 2) { status('至少要一條線才能分割'); return; }
+    const skipped = idx.filter(i => pages[i].imageDataUrl).length;
+    const targetIdx = idx.filter(i => !pages[i].imageDataUrl);
+    if (!targetIdx.length) { status('所選頁面為圖片頁，無法分割'); return; }
+    pushHistory();
+    const r = C.splitPageList(pages, targetIdx, st.x, st.y,
+      p => pageViewSize(p),
+      (p, cell, v) => {
+        const np = JSON.parse(JSON.stringify(p));
+        np.id = uid++;
+        const crop = C.viewRectToPdfCrop(cell, v);
+        np.crop = crop;
+        np.cropBoxes = ['CropBox', 'MediaBox', 'TrimBox', 'BleedBox', 'ArtBox'];
+        delete np.margins; delete np.targetSize; delete np.pageScale;
+        delete np.cropRemoveOutside; delete np.cropFitSize; delete np.cropZeroOrigin;
+        if (np.blank) {
+          np.w = (cell.x1 - cell.x0) * v.w;
+          np.h = (cell.y1 - cell.y0) * v.h;
+          np.crop = { x: 0, y: 0, w: np.w, h: np.h };
+          np.anns = (np.anns || []).map(a => Object.assign({}, a,
+            { id: uid++, x: (a.x || 0) - crop.x, y: (a.y || 0) - crop.y }));
+        } else {
+          np.anns = (np.anns || [])
+            .filter(a => a.x == null ||
+              (a.x + (a.w || 0) > crop.x && a.x < crop.x + crop.w &&
+               a.y + (a.h || 0) > crop.y && a.y < crop.y + crop.h))
+            .map(a => Object.assign({}, a, { id: uid++ }));
+        }
+        return np;
+      });
+    pages = r.pages;
+    if (extras.bookmarks && extras.bookmarks.length)
+      extras.bookmarks = C.bookmarkShift(extras.bookmarks, targetIdx, cs.length);
+    refreshAll(); buildAnnotList(); renderOutline(); updateProps();
+    status('已分割 ' + targetIdx.length + ' 頁，每頁 ' + cs.length +
+      ' 塊，共 ' + pages.length + ' 頁（每塊保持原尺寸）' +
+      (skipped ? '；圖片頁略過 ' + skipped + ' 頁' : ''));
   },
   createBlank: createBlankDocument,
   createImages: createFromImages,
@@ -7420,6 +8039,20 @@ Object.assign(actions, {
   copyPagesToDoc: (indices, toIdx, insertAt) =>
     copyPagesToDoc(activeDoc, indices && indices.length ? indices : [current], toIdx, insertAt),
   hasPageClipboard: () => !!pageClipboard,
+  /* 刪除多頁（縮圖多選＋右鍵/Delete鍵）：至少保留一頁，可 Ctrl+Z 復原 */
+  deletePages: (indices) => {
+    const sel = [...new Set(indices && indices.length ? indices : [current])]
+      .filter(i => pages[i]).sort((a, b) => a - b);
+    if (!sel.length) return 0;
+    if (sel.length >= pages.length) { status('不能刪除全部頁面，至少保留一頁'); return 0; }
+    pushHistory();
+    sel.slice().reverse().forEach(i => pages.splice(i, 1));
+    current = Math.max(0, Math.min(pages.length - 1, sel[0]));
+    selectedId = null; multiSel.clear(); selection = null;
+    markDirty(); refreshAll(); buildFormPanel(); buildAnnotList(); updateProps();
+    status('已刪除 ' + sel.length + ' 頁，目前共 ' + pages.length + ' 頁（可 Ctrl+Z 復原）');
+    return sel.length;
+  },
   delpage: () => {
     if (pages.length <= 1) { status('只剩一頁，不能再刪'); return; }
     pageOp(() => pages.splice(current, 1), '已刪除本頁');
@@ -8126,95 +8759,125 @@ Object.assign(actions, {
     }
   },
   pdfToCad: async () => {
-    if (!needDoc()) return;
-    const pg = curPage();
+    if (!pages.length) return;
     const prefs = store.prefs || {};
     try {
-      let shapes = [], texts = [], pageImages = 0, pageClips = 0, truncated = false;
-      if (!pg.blank && !pg.imageDataUrl && window.V8Layer && window.V8Core) {
-        const content = await window.V8Layer.pageContentString(pg);
-        const limit = (prefs.contentStreamLimitMB || 4) * 1024 * 1024;
-        truncated = content.length > limit;
-        const tree = window.V8Core.buildContentTree(content.slice(0, limit));
-        shapes = tree.shapes || [];
-        pageImages = (tree.images || []).length;
-        pageClips = tree.clips || 0;
-        const { items } = await pageText(pg);
-        texts = items.filter(it => it.str && it.str.trim()).map(it => ({
-          text: it.str, x: it.transform[4], y: it.transform[5],
-          fontName: it.fontName || '',
-          rotation: Math.atan2(it.transform[1], it.transform[0]) * 180 / Math.PI,
-          height: Math.abs(it.transform[3]) || it.height || 10 }));
-      }
-      if (!shapes.length && !texts.length) {
-        const ok = await showModal('掃描檔警告',
-          '<p>本頁沒有向量路徑與文字層，掃描檔僅能輪廓描圖，非精確工程圖。</p>' +
-          '<p class="hint">按確定改走「圖片轉 DXF/DWG」描圖管線（需另選圖片檔），取消則不轉換。</p>');
-        if (ok) return actions.imageToCadBlock();
-        status('PDF 轉 CAD：已取消（掃描頁）');
-        return;
-      }
+      /* #384 頁面範圍：目前頁／全部／自訂（1,3-5），每頁各輸出一個檔案 */
       const ok = await showModal('PDF 轉 DWG/DXF',
+        '<div class="row"><label>頁面範圍</label><select id="cad-range-mode">' +
+        '<option value="current" selected>目前頁面（第 ' + (current + 1) + ' 頁）</option>' +
+        '<option value="all">全部頁面（共 ' + pages.length + ' 頁）</option>' +
+        '<option value="custom">自訂頁面</option></select></div>' +
+        '<div class="row"><label>自訂頁碼</label><input id="cad-range" type="text" value="' +
+        (current + 1) + '" placeholder="例如 1,3-5" disabled></div>' +
         '<div class="row"><label>輸出格式</label><select id="cad-out">' +
         '<option value="dxf" selected>DXF</option><option value="dwg">DWG（需自行安裝 ODA File Converter，非商業用途免費）</option></select></div>' +
         '<div class="row"><label>座標單位</label><select id="cad-unit">' +
         ['mm', 'cm', 'm'].map(u => '<option value="' + u + '"' +
           ((prefs.cadScaleUnit || 'mm') === u ? ' selected' : '') + '>' + u + '</option>').join('') +
         '</select></div>' +
-        '<p class="hint">本頁向量形狀 ' + shapes.length + ' 個、文字 ' + texts.length +
-        ' 段，照 PDF 座標轉換（顏色線寬圖層、真曲線 SPLINE、填色 HATCH、文字樣式保留）。' +
-        '原 PDF 不會刪除或覆寫；同名輸出自動改新檔名。</p>');
+        '<p class="hint">每頁各輸出一個檔案（檔名加 -p頁碼），照 PDF 座標轉換' +
+        '（顏色線寬圖層、真曲線 SPLINE、填色 HATCH、文字樣式保留）。' +
+        '原 PDF 不會刪除或覆寫；同名輸出自動改新檔名。掃描頁（無向量與文字層）會跳過並彙報。</p>',
+        '確定', { onShow: () => {
+          const mode = $('#cad-range-mode'), input = $('#cad-range');
+          mode.onchange = () => { input.disabled = mode.value !== 'custom';
+            if (!input.disabled) input.focus(); };
+        } });
       if (!ok) return;
+      const mode = $('#cad-range-mode').value;
+      let idx = mode === 'all' ? pages.map((_, i) => i)
+        : mode === 'custom' ? [...new Set(Core2.parsePageRange($('#cad-range').value, pages.length))]
+        : [current];
+      if (!idx.length) { status('PDF 轉 CAD：頁面範圍無效，請輸入例如 1,3-5'); return; }
       const unit = $('#cad-unit').value || 'mm';
       const wantDwg = $('#cad-out').value === 'dwg';
-      const r = window.CadCore.pdfVectorToDxf(shapes, texts, { unit });
-      const baseName = (sources[0] ? sources[0].name.replace(/\.[^.]+$/, '') : 'drawing') +
-        '-p' + (current + 1);
       const protect = [sources[0] && sources[0].path].filter(Boolean);
-      let saved = null, note = '已用內建向量轉換輸出 DXF。';
-      if (wantDwg) {
-        const pack = await window.api.cadDxfToDwg(baseName, r.dxf, prefs);
-        note = pack.note || note;
-        if (pack.ext === 'dwg' && pack.base64) {
-          const dwgBytes = Uint8Array.from(atob(pack.base64), c => c.charCodeAt(0));
-          saved = await window.api.saveFile(dwgBytes, baseName + '.dwg',
-            { noOverwrite: true, protectPaths: protect });
-        }
-      }
-      if (!saved)
-        saved = await window.api.saveFile(new TextEncoder().encode(r.dxf), baseName + '.dxf',
-          { noOverwrite: true, protectPaths: protect });
-      if (!saved) { status('PDF 轉 CAD：已取消存檔'); return; }
-      status('PDF 轉 CAD 完成：' + saved);
       const diag = window.CadCore.createDiagnostics();
-      (r.diagnostics || []).forEach(d => diag.add(d.kind, d.code, d.title, d.detail,
-        { count: d.count, layer: d.layer, entityType: d.entityType }));
-      if (pageImages)
-        diag.add('skipped', 'page-images', '頁面圖片未轉換',
-          'PDF 頁面內的圖片（XObject）不轉成 CAD 圖元；需要時請用圖片轉 CAD 圖塊。',
-          { count: pageImages });
-      if (pageClips)
-        diag.add('approx', 'page-clips', '頁面裁切範圍未保留',
-          '頁面裁切路徑不寫入 DXF，被裁掉的部分可能完整出現。', { count: pageClips });
-      if (truncated)
-        diag.add('skipped', 'content-truncated', '內容串流過大，後段未讀取',
-          '本頁內容串流超過讀取上限，超過部分的形狀與文字沒有轉換；可在偏好設定調高上限後重轉。');
-      if (wantDwg && !saved.endsWith('.dwg'))
+      const savedList = [], skipped = [];
+      let totalShapes = 0, totalTexts = 0, note = '已用內建向量轉換輸出 DXF。';
+      for (const pi of idx) {
+        const pg = pages[pi];
+        let shapes = [], texts = [], pageImages = 0, pageClips = 0, truncated = false;
+        if (pg && !pg.blank && !pg.imageDataUrl && window.V8Layer && window.V8Core) {
+          const content = await window.V8Layer.pageContentString(pg);
+          const limit = (prefs.contentStreamLimitMB || 4) * 1024 * 1024;
+          truncated = content.length > limit;
+          const tree = window.V8Core.buildContentTree(content.slice(0, limit));
+          shapes = tree.shapes || [];
+          pageImages = (tree.images || []).length;
+          pageClips = tree.clips || 0;
+          const { items } = await pageText(pg);
+          texts = items.filter(it => it.str && it.str.trim()).map(it => ({
+            text: it.str, x: it.transform[4], y: it.transform[5],
+            fontName: it.fontName || '',
+            rotation: Math.atan2(it.transform[1], it.transform[0]) * 180 / Math.PI,
+            height: Math.abs(it.transform[3]) || it.height || 10 }));
+        }
+        if (!shapes.length && !texts.length) { skipped.push(pi + 1); continue; }
+        totalShapes += shapes.length; totalTexts += texts.length;
+        const r = window.CadCore.pdfVectorToDxf(shapes, texts, { unit });
+        const baseName = (sources[0] ? sources[0].name.replace(/\.[^.]+$/, '') : 'drawing') +
+          '-p' + (pi + 1);
+        let saved = null;
+        if (wantDwg) {
+          const pack = await window.api.cadDxfToDwg(baseName, r.dxf, prefs);
+          note = pack.note || note;
+          if (pack.ext === 'dwg' && pack.base64) {
+            const dwgBytes = Uint8Array.from(atob(pack.base64), c => c.charCodeAt(0));
+            saved = await window.api.saveFile(dwgBytes, baseName + '.dwg',
+              { noOverwrite: true, protectPaths: protect });
+          }
+        }
+        if (!saved)
+          saved = await window.api.saveFile(new TextEncoder().encode(r.dxf), baseName + '.dxf',
+            { noOverwrite: true, protectPaths: protect });
+        if (!saved) { status('PDF 轉 CAD：已取消存檔'); return; }
+        savedList.push(saved);
+        (r.diagnostics || []).forEach(d => diag.add(d.kind, d.code, d.title, d.detail,
+          { count: d.count, layer: d.layer, entityType: d.entityType }));
+        if (pageImages)
+          diag.add('skipped', 'page-images', '頁面圖片未轉換',
+            'PDF 頁面內的圖片（XObject）不轉成 CAD 圖元；需要時請用圖片轉 CAD 圖塊。',
+            { count: pageImages });
+        if (pageClips)
+          diag.add('approx', 'page-clips', '頁面裁切範圍未保留',
+            '頁面裁切路徑不寫入 DXF，被裁掉的部分可能完整出現。', { count: pageClips });
+        if (truncated)
+          diag.add('skipped', 'content-truncated', '內容串流過大，後段未讀取',
+            '內容串流超過讀取上限，超過部分的形狀與文字沒有轉換；可在偏好設定調高上限後重轉。');
+      }
+      if (!savedList.length) {
+        const goImage = await showModal('掃描檔警告',
+          '<p>所選頁面都沒有向量路徑與文字層，掃描檔僅能輪廓描圖，非精確工程圖。</p>' +
+          '<p class="hint">按確定改走「圖片轉 DXF/DWG」描圖管線（需另選圖片檔），取消則不轉換。</p>');
+        if (goImage) return actions.imageToCadBlock();
+        status('PDF 轉 CAD：已取消（掃描頁）');
+        return;
+      }
+      if (skipped.length)
+        diag.add('skipped', 'scan-pages', '掃描頁已跳過',
+          '第 ' + skipped.join('、') + ' 頁無向量與文字層，未輸出；需要時請用圖片轉 CAD 圖塊。',
+          { count: skipped.length });
+      if (wantDwg && !savedList.some(f => f.endsWith('.dwg')))
         diag.add('normalized', 'dwg-fallback-dxf', 'DWG 改存 DXF',
           '沒有可用的 ODA File Converter 封裝 DWG，已誠實改存 DXF，內容相同。ODA 非會員僅供非商業用途，商業使用需其授權。');
+      status('PDF 轉 CAD 完成：' + savedList.length + ' 個檔案');
+      const baseName = (sources[0] ? sources[0].name.replace(/\.[^.]+$/, '') : 'drawing');
       await showModal('PDF 轉 DWG/DXF 完成',
-        '<p>檔案已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
+        '<p>檔案已儲存到：</p>' + savedList.map(f =>
+          '<p style="word-break:break-all"><b>' + esc(f) + '</b></p>').join('') +
         '<p class="hint">' + esc(note) + '</p>' + conversionLossHtml(diag.list(), {
           type: 'PDF 轉 DWG/DXF', fileBase: baseName,
-          protectPaths: protect.concat(saved),
+          protectPaths: protect.concat(savedList),
           lines: [
             { label: '來源檔案', value: (sources[0] && (sources[0].path || sources[0].name)) || '' },
-            { label: '輸出檔案', value: saved },
-            { label: '轉換頁面', value: current + 1 },
-            { label: '輸出格式', value: saved.endsWith('.dwg') ? 'DWG' : 'DXF' },
+            { label: '輸出檔案', value: savedList.join('；') },
+            { label: '轉換頁面', value: idx.map(i => i + 1).join('、') },
+            { label: '輸出格式', value: savedList[0].endsWith('.dwg') ? 'DWG' : 'DXF' },
             { label: '座標單位', value: unit },
-            { label: '向量形狀數', value: shapes.length },
-            { label: '文字段數', value: texts.length },
+            { label: '向量形狀數', value: totalShapes },
+            { label: '文字段數', value: totalTexts },
             { label: '備註', value: note, translateValue: true }
           ] }),
         '完成', { onShow: bindConversionLossActions });
@@ -8507,7 +9170,10 @@ Object.assign(actions, {
       status('Word 匯出失敗：這份 PDF 沒有文字層，AI/OCR 也辨識不到內容，未產生空檔。請啟動視覺模型後再試。');
       return;
     }
-    const bytes = await window.V7Core.buildDocxLayout(window.JSZip, blocks, metadata.title || '文件');
+    const pageSizes = sel.idx.map(i => { const vs = pageViewSize(pages[i]);
+      return { w: vs.baseW, h: vs.baseH }; });
+    const bytes = await window.V7Core.buildDocxLayout(window.JSZip, blocks,
+      metadata.title || '文件', { pageSizes });
     const saved = await window.api.saveFile(bytes, defaultSaveName('').replace(/\.pdf$/, '.docx'));
     status(saved ? 'Word 已匯出' + aiNote + '：' + saved : '已取消');
   },
@@ -8524,7 +9190,8 @@ Object.assign(actions, {
       const vs = pageViewSize(pg);
       const { items } = await pageText(pg);
       const C = window.AiConvertCore;
-      let sheet = C ? C.itemsToSheet(items, { pageW: vs.baseW }) : null;
+      const shapes = await pageShapesForExport(pg);
+      let sheet = C ? C.itemsToSheet(items, { pageW: vs.baseW, shapes }) : null;
       if (!sheet || !sheet.plainRows.some(r => r.some(c => c))) sheet = null;
       if (sel.useAi) {
         status('AI 辨識版面中（第 ' + (i + 1) + ' 頁）…');
@@ -8784,7 +9451,7 @@ Object.assign(actions, {
     /* wang 2026-12-28：關於框加上 GitHub repo 網址（#335）。
        點選走既有 openExternal 用系統瀏覽器開啟，不在 WebView 內導航。 */
     const repoUrl = 'https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor';
-    await showModal('關於 PWD-Editor v12.10.38',
+    await showModal('關於 PWD-Editor v12.10.39',
       '<p>PWD-Editor（PingtungWanDan PDF Editor），原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p>GitHub 專案網址：<a href="#" id="about-repo-link" class="about-repo-link">' + repoUrl + '</a></p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +
@@ -8941,6 +9608,7 @@ function bindUI() {
       if (k === 'o') { e.preventDefault(); openFlow(false); }
       else if (k === 's') { e.preventDefault(); if (e.shiftKey) actions.saveAs(); else actions.save(); }
       else if (k === 'f') { e.preventDefault(); showSide('search'); $('#search-input').focus(); }
+      else if (k === 't' && e.shiftKey) { e.preventDefault(); actions.cropSplit('crop'); }
       else if (k === 'z') { e.preventDefault(); undo(); }
       else if (k === 'y') { e.preventDefault(); redo(); }
       else if (k === 'c' && selection) { e.preventDefault(); actions.copySel(); }
@@ -9074,7 +9742,7 @@ window.AppBridge = {
   get selectedId() { return selectedId; },
   get selectedVector() { return selectedVector; },
   set selectedVector(v) { selectedVector = v; },
-  vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, selectVector,
+  vectorEditOf, vectorBBox, applyVectorEdit, pickVectorAt, pickVectorNear, selectVector,
   set selectedId(v) { selectedId = v; },
   get multiSel() { return multiSel; },
   get undoStack() { return undoStack; },

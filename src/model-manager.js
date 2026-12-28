@@ -898,46 +898,29 @@ function buildLlamaArgsWithNotes(modelPath, port, mmprojPath, deviceOpts, draftP
   if (mm && !isAuxModel(modelPath)) {
     const compat = compatOf(mm, 'mmproj');
     const headerKind = compat ? compat.kind : 'unknown';
-    if (/\.gguf$/i.test(mm) &&
-        (headerKind === 'mmproj' || (!compat && isMmproj(mm)))) {
+    if (/\.gguf$/i.test(mm)) { /* 使用者選了就交 llama.cpp 載，不預判跳過 */
       args.push('--mmproj', String(mm));
       /* Muse-Glimmer 官方說明：看圖需 --image-max-tokens 4096（#347） */
       if (/glimmer/i.test(path.basename(String(modelPath))))
         args.push('--image-max-tokens', '4096');
     }
-    else notes.push('已略過挑選的視覺檔（不是 mmproj GGUF）：' + path.basename(mm));
+    else notes.push('已略過挑選的視覺檔（不是 GGUF）：' + path.basename(mm));
   }
   /* draftPath=false 明確停用（啟動失敗退回時用）。 */
   let draft = (typeof draftPath === 'string' && draftPath && draftPath !== '__builtin__') ? draftPath : '';
   let draftIsMtp = draft ? isMtpAux(draft) : false;
   if (draft && !isAuxModel(modelPath)) {
     const compat = compatOf(draft, isMtpAux(draft) ? 'mtp' : 'dflash');
-    if (compat && (compat.kind === 'dflash' || compat.kind === 'mtp')) {
+    /* wang 原則：程式不預判跳過。使用者選的加速檔一律交 llama.cpp
+       實際載入，成功失敗看 llama log；檔頭只用來決定 spec-type。 */
+    if (compat && (compat.kind === 'dflash' || compat.kind === 'mtp'))
       draftIsMtp = compat.kind === 'mtp';
-      if (compat.status === 'incompatible') {
-        notes.push('已略過不相容的加速檔 ' + path.basename(draft) +
-          '（' + compat.reasons.join('；') + '），改為不用加速啟動');
-        draft = '';
-      } else if (compat.status === 'unknown') {
-        notes.push('加速檔 ' + path.basename(draft) +
-          ' 相容性無法確認（' + compat.reasons.join('；') +
-          '），交由 llama.cpp 載入判斷');
-      }
-    } else if (compat && compat.kind !== 'unknown') {
-      notes.push('已略過挑選的加速檔 ' + path.basename(draft) +
-        '（檔頭顯示不是加速草稿：' + compat.reasons.join('；') + '）');
+    if (/\.gguf$/i.test(draft))
+      notes.push('加速檔 ' + path.basename(draft) +
+        ' 未確認，交由 llama.cpp 載入判斷（以 llama.cpp 訊息為準）');
+    else {
+      notes.push('已略過挑選的加速檔（不是 GGUF）：' + path.basename(draft));
       draft = '';
-    } else {
-      /* 檔頭讀不到：退回既有檔名家族/大小備援檢查（#138） */
-      const size = (() => { try { return fs.statSync(draft).size; } catch (e) { return null; } })();
-      const applicable = (isDflash(draft) || isMtpAux(draft)) && /\.gguf$/i.test(draft)
-        ? auxApplicable(path.basename(draft), path.basename(String(modelPath)), size)
-        : { ok: false, reason: '不是 dflash/mtp GGUF' };
-      if (!applicable.ok) {
-        notes.push('已略過不適用的加速檔 ' + path.basename(draft) +
-          '（' + applicable.reason + '），改為不用加速啟動');
-        draft = '';
-      }
     }
   }
   if (!isAuxModel(modelPath) && draft) {
@@ -954,18 +937,12 @@ function buildLlamaArgsWithNotes(modelPath, port, mmprojPath, deviceOpts, draftP
      並明說；無法確認交由 llama.cpp 載入判斷，失敗退回不用 LoRA。 */
   const lora = (typeof loraPath === 'string' && loraPath) ? loraPath : '';
   if (lora && !isAuxModel(modelPath)) {
-    const compat = compatOf(lora, 'lora');
-    if (compat && compat.kind === 'lora' && compat.status === 'incompatible') {
-      notes.push('已略過不相容的 LoRA 檔 ' + path.basename(lora) +
-        '（' + compat.reasons.join('；') + '），改為不用 LoRA 啟動');
-    } else if (/\.gguf$/i.test(lora) &&
-        ((compat && compat.kind === 'lora') || (!compat && isLora(lora)))) {
+    if (/\.gguf$/i.test(lora)) {
       args.push('--lora', String(lora));
-      if (compat && compat.status === 'unknown')
-        notes.push('LoRA ' + path.basename(lora) + ' 相容性無法確認（' +
-          compat.reasons.join('；') + '），交由 llama.cpp 載入判斷');
+      notes.push('LoRA ' + path.basename(lora) +
+        ' 未確認，交由 llama.cpp 載入判斷（以 llama.cpp 訊息為準）');
     }
-    else notes.push('已略過挑選的 LoRA 檔（不是 LoRA GGUF）：' + path.basename(lora));
+    else notes.push('已略過挑選的 LoRA 檔（不是 GGUF）：' + path.basename(lora));
   }
   const d = deviceOpts || {};
   if (d.device === 'gpu') {
@@ -1892,7 +1869,8 @@ function createInferenceManager(deps) {
           bundled: !!detected.bundled && serverPath === detected.path,
           device: dev.device, gpuIndex: dev.gpuIndex,
           gpuLayers: dev.gpuLayers, gpuName: dev.gpuName,
-          deviceNote: dev.note +
+          deviceNote: 'llama.cpp 連接成功：主模型 ' + path.basename(modelPath) +
+            '；' + dev.note +
             auxNote('視覺 mmproj', auxState.vision) +
             auxNote('加速模型', auxState.accel) +
             auxNote('LoRA', auxState.lora) +
@@ -1975,6 +1953,7 @@ function createInferenceManager(deps) {
           const cls = AuxCompat.classifyLlamaAuxError(
             (e.logTail || '') + ' ' + text);
           notes.push('加速輔助檔載入失敗（' + cls.reason +
+            '；llama.cpp 錯誤訊息：' + text.slice(0, 400) +
             '），已自動改為不用加速啟動（主模型正常使用）');
           cur = Object.assign({}, cur, { noDflash: true });
           continue;
@@ -1983,6 +1962,7 @@ function createInferenceManager(deps) {
           const cls = AuxCompat.classifyLlamaAuxError(
             (e.logTail || '') + ' ' + text);
           notes.push('LoRA 載入失敗（' + cls.reason +
+            '；llama.cpp 錯誤訊息：' + text.slice(0, 400) +
             '），已自動改為不用 LoRA 啟動（主模型正常使用）');
           cur = Object.assign({}, cur, { noLora: true });
           continue;
@@ -1991,7 +1971,8 @@ function createInferenceManager(deps) {
           const cls = AuxCompat.classifyLlamaAuxError(
             (e.logTail || '') + ' ' + text);
           notes.push('視覺 mmproj 載入失敗（' + cls.reason +
-            '），已自動改以純文字模式啟動（視覺功能不可用，請補下載相容的 mmproj）');
+            '；llama.cpp 錯誤訊息：' + text.slice(0, 400) +
+            '），已自動改以純文字模式啟動（視覺功能不可用）');
           cur = Object.assign({}, cur, { noMmproj: true });
           continue;
         }

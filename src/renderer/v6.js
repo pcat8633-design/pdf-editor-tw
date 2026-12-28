@@ -273,24 +273,167 @@ const v6actions = {
   },
   v6Normalize: async () => {
     if (!B.needDoc()) return;
-    const ok = await B.showModal('正規化頁面尺寸',
-      '<div class="row"><label>目標尺寸</label><select id="v6-norm-size">' +
-      Object.entries(V6.PAGE_SIZES).map(([k, v]) =>
-        '<option value="' + k + '"' + (k === 'a4' ? ' selected' : '') + '>' + v.label + '（' + v.w + '×' + v.h + ' pt）</option>').join('') +
-      '</select></div>' +
-      '<div class="row"><label>套用範圍</label><input id="v6-norm-range" type="text" value="1-' + B.pages.length + '"></div>' +
-      '<p class="hint">內容等比縮放並置中到目標尺寸，另存時生效；橫式頁面自動用橫式尺寸。</p>');
+    const MM = 72 / 25.4;
+    const paperOpts = Object.entries(V6.PAGE_SIZES).map(([k, v]) =>
+      '<option value="' + k + '"' + (k === 'a4' ? ' selected' : '') + '>' +
+      v.label + '（' + Math.round(v.w / MM) + ' × ' + Math.round(v.h / MM) + ' mm）</option>').join('');
+    const body =
+      '<div class="resize-layout"><div class="resize-settings">' +
+      '<fieldset><legend>頁面範圍</legend>' +
+      '<div class="row"><label><input type="radio" name="rz-range" value="all" checked> 全部</label>' +
+      '<label><input type="radio" name="rz-range" value="current"> 目前頁面</label>' +
+      '<label><input type="radio" name="rz-range" value="custom"> 自訂</label>' +
+      '<input id="rz-custom" type="text" value="1-' + B.pages.length + '" placeholder="1-3,5"></div>' +
+      '<div class="row"><label>子集</label>' +
+      '<label><input type="radio" name="rz-subset" value="all" checked> 全部</label>' +
+      '<label><input type="radio" name="rz-subset" value="odd"> 奇數頁</label>' +
+      '<label><input type="radio" name="rz-subset" value="even"> 偶數頁</label></div></fieldset>' +
+      '<fieldset><legend>紙張尺寸</legend>' +
+      '<div class="resize-modes" id="rz-modes">' +
+      [['existing', '依現有頁面'], ['standard', '標準尺寸'], ['scale', '比例縮放'],
+       ['delta', '增減尺寸'], ['custom', '自訂尺寸']].map(([v, l]) =>
+        '<button type="button" data-v="' + v + '"' + (v === 'standard' ? ' class="on"' : '') + '>' + l + '</button>').join('') +
+      '</div>' +
+      '<div class="row"><label>紙張</label><select id="rz-paper">' + paperOpts + '</select>' +
+      '<label>方向</label><select id="rz-orient"><option value="auto">自動</option>' +
+      '<option value="portrait">直式</option><option value="landscape">橫式</option></select></div>' +
+      '<div class="row"><label>寬度 mm</label><input id="rz-w" type="number" value="210" min="10" step="1">' +
+      '<label>高度 mm</label><input id="rz-h" type="number" value="297" min="10" step="1"></div>' +
+      '<div class="row"><label>比例 %</label><input id="rz-scale" type="number" value="100" min="10" max="400">' +
+      '<label>增減寬 mm</label><input id="rz-dw" type="number" value="0" step="1">' +
+      '<label>增減高 mm</label><input id="rz-dh" type="number" value="0" step="1"></div>' +
+      '<div class="row"><label>略過頁面</label><input id="rz-skip" type="text" placeholder="例如 2,5">' +
+      '<label><input id="rz-zero" type="checkbox" checked> MediaBox 原點歸零</label></div></fieldset>' +
+      '<fieldset><legend>內容選項</legend>' +
+      '<div class="row"><label><input id="rz-scale-content" type="checkbox" checked> 依新頁面尺寸縮放內容</label>' +
+      '<label><input id="rz-keep-ratio" type="checkbox" checked> 保持內容長寬比</label></div>' +
+      '<div class="row"><label><input id="rz-scale-anns" type="checkbox" checked> 縮放註解與表單欄位</label>' +
+      '<label><input id="rz-scale-ann-text" type="checkbox"> 縮放註解／表單文字</label></div>' +
+      '<div class="row"><label>水平偏移 mm</label><input id="rz-ox" type="number" value="0" step="1">' +
+      '<label>垂直偏移 mm</label><input id="rz-oy" type="number" value="0" step="1"></div></fieldset>' +
+      '<div class="row"><label>設定檔</label><select id="rz-preset"><option value="">（選擇已存設定）</option></select>' +
+      '<button type="button" id="rz-preset-save">儲存設定</button>' +
+      '<button type="button" id="rz-preset-del">刪除設定</button></div>' +
+      '<p class="hint">確定後立即套用，可復原；另存時寫入 PDF。</p></div>' +
+      '<div class="resize-preview"><div>預覽</div><canvas id="rz-canvas" width="260" height="340"></canvas>' +
+      '<div class="rp-cap" id="rz-cap"></div></div></div>';
+    let mode = 'standard', previewImg = null, previewVs = null;
+    const num = id => parseFloat($(id).value) || 0;
+    const collect = () => {
+      const paper = V6.PAGE_SIZES[$('#rz-paper').value] || V6.PAGE_SIZES.a4;
+      return { mode, orient: $('#rz-orient').value,
+        baseW: mode === 'custom' ? num('#rz-w') * MM : paper.w,
+        baseH: mode === 'custom' ? num('#rz-h') * MM : paper.h,
+        scalePct: num('#rz-scale') || 100,
+        deltaW: num('#rz-dw') * MM, deltaH: num('#rz-dh') * MM,
+        scaleContent: $('#rz-scale-content').checked,
+        keepRatio: $('#rz-keep-ratio').checked,
+        offsetX: num('#rz-ox') * MM, offsetY: num('#rz-oy') * MM };
+    };
+    const drawPreview = () => {
+      const cv = $('#rz-canvas'); if (!cv || !previewVs) return;
+      const plan = V6.resizePlan({ w: previewVs.w, h: previewVs.h }, collect());
+      const boxW = Math.max(180, cv.parentElement.clientWidth - 24), boxH = 420;
+      const s = Math.min(boxW / plan.w, boxH / plan.h);
+      cv.width = Math.max(40, Math.round(plan.w * s));
+      cv.height = Math.max(40, Math.round(plan.h * s));
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+      if (previewImg) ctx.drawImage(previewImg,
+        plan.tx * s, (plan.h - plan.ty - previewVs.h * plan.sy) * s,
+        previewVs.w * plan.sx * s, previewVs.h * plan.sy * s);
+      ctx.strokeStyle = '#9ca3af'; ctx.strokeRect(0.5, 0.5, cv.width - 1, cv.height - 1);
+      $('#rz-cap').textContent = '第 ' + (B.current + 1) + ' 頁：' +
+        Math.round(previewVs.w / MM) + '×' + Math.round(previewVs.h / MM) + ' mm → ' +
+        Math.round(plan.w / MM) + '×' + Math.round(plan.h / MM) + ' mm' +
+        ($('#rz-scale-content').checked ? '，內容' + ($('#rz-keep-ratio').checked ? '等比縮放置中' : '縮放填滿') : '，內容不縮放');
+    };
+    const presets = () => { try { return JSON.parse(localStorage.getItem('resizePresets') || '{}'); } catch (e) { return {}; } };
+    const refreshPresets = () => {
+      $('#rz-preset').innerHTML = '<option value="">（選擇已存設定）</option>' +
+        Object.keys(presets()).map(n => '<option>' + esc(n) + '</option>').join('');
+    };
+    const ok = await B.showModal('調整頁面尺寸', body, '確定', {
+      wide: true, windowControls: true,
+      resizable: { storageKey: 'resizeModalSize', minW: 860, minH: 560, defaultW: 1060, defaultH: 720 },
+      onResize: drawPreview,
+      onShow: async () => {
+        refreshPresets();
+        $('#rz-modes').addEventListener('click', e => {
+          const b = e.target.closest('button[data-v]'); if (!b) return;
+          mode = b.dataset.v;
+          $('#rz-modes').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+          drawPreview();
+        });
+        $('#rz-paper').addEventListener('change', () => {
+          const p = V6.PAGE_SIZES[$('#rz-paper').value];
+          if (p) { $('#rz-w').value = Math.round(p.w / MM); $('#rz-h').value = Math.round(p.h / MM); }
+          drawPreview();
+        });
+        document.querySelectorAll('#modal-body input, #modal-body select').forEach(el =>
+          el.addEventListener('input', drawPreview));
+        $('#rz-preset-save').onclick = () => {
+          const name = prompt('設定檔名稱'); if (!name) return;
+          const all = presets(); all[name] = Object.assign(collect(), { mode });
+          localStorage.setItem('resizePresets', JSON.stringify(all)); refreshPresets();
+          B.status('已儲存設定檔「' + name + '」');
+        };
+        $('#rz-preset-del').onclick = () => {
+          const name = $('#rz-preset').value; if (!name) return;
+          const all = presets(); delete all[name];
+          localStorage.setItem('resizePresets', JSON.stringify(all)); refreshPresets();
+        };
+        $('#rz-preset').addEventListener('change', () => {
+          const p = presets()[$('#rz-preset').value]; if (!p) return;
+          mode = p.mode || 'standard';
+          $('#rz-modes').querySelectorAll('button').forEach(x =>
+            x.classList.toggle('on', x.dataset.v === mode));
+          $('#rz-orient').value = p.orient || 'auto';
+          $('#rz-w').value = Math.round((p.baseW || 595) / MM);
+          $('#rz-h').value = Math.round((p.baseH || 842) / MM);
+          $('#rz-scale').value = p.scalePct || 100;
+          $('#rz-dw').value = Math.round((p.deltaW || 0) / MM);
+          $('#rz-dh').value = Math.round((p.deltaH || 0) / MM);
+          $('#rz-scale-content').checked = p.scaleContent !== false;
+          $('#rz-keep-ratio').checked = p.keepRatio !== false;
+          $('#rz-ox').value = Math.round((p.offsetX || 0) / MM);
+          $('#rz-oy').value = Math.round((p.offsetY || 0) / MM);
+          drawPreview();
+        });
+        try {
+          const pg = B.pages[B.current];
+          const vs = B.pageViewSize(pg);
+          const rendered = await B.renderPageToCanvas(pg, Math.min(2, 700 / Math.max(vs.w, vs.h)));
+          previewImg = rendered.canvas; previewVs = rendered.vs;
+        } catch (e) { previewVs = B.pageViewSize(B.pages[B.current]); }
+        drawPreview();
+      }
+    });
     if (!ok) return;
-    const size = V6.PAGE_SIZES[$('#v6-norm-size').value];
-    const idx = rangeOf($('#v6-norm-range').value);
-    if (!idx.length) { B.status('範圍沒有頁面'); return; }
+    const rangeKind = document.querySelector('input[name="rz-range"]:checked').value;
+    const subset = document.querySelector('input[name="rz-subset"]:checked').value;
+    let idx = rangeKind === 'current' ? [B.current]
+      : rangeKind === 'custom' ? rangeOf($('#rz-custom').value)
+      : B.pages.map((_, i) => i);
+    if (subset === 'odd') idx = idx.filter(i => (i + 1) % 2 === 1);
+    if (subset === 'even') idx = idx.filter(i => (i + 1) % 2 === 0);
+    const skip = new Set(rangeOf($('#rz-skip').value || ''));
+    idx = idx.filter(i => !skip.has(i));
+    if (!idx.length) { B.status('範圍沒有頁面，未調整'); return; }
+    const opts = collect();
     B.pushHistory();
     idx.forEach(i => {
       const vs = B.pageViewSize(B.pages[i]);
-      const landscape = vs.w > vs.h;
-      B.pages[i].targetSize = landscape ? { w: size.h, h: size.w } : { w: size.w, h: size.h };
+      const plan = V6.resizePlan({ w: vs.w, h: vs.h }, opts);
+      B.pages[i].targetSize = { w: plan.w, h: plan.h,
+        scaleContent: opts.scaleContent, keepRatio: opts.keepRatio,
+        offsetX: opts.offsetX, offsetY: opts.offsetY,
+        scaleAnns: $('#rz-scale-anns').checked,
+        scaleAnnText: $('#rz-scale-ann-text').checked,
+        zeroOrigin: $('#rz-zero').checked };
     });
-    B.status('已設定 ' + idx.length + ' 頁正規化為 ' + size.label + '，另存時生效');
+    B.refreshAll();
+    B.status('已調整 ' + idx.length + ' 頁尺寸，另存時寫入 PDF（可復原）');
   },
   v6Rasterize: () => rasterizeFlow(false),
   v6Enhance: () => rasterizeFlow(true),

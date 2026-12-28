@@ -1035,6 +1035,28 @@
       line.items.push(it);
     });
     var leaderRe = /\.{3,}|…{2,}|·{3,}/;
+    /* #376 表格逐格（格線擷取不到時）：上下列的欄位間隔在同一 x 位置
+       對齊（表頭與資料列的格界），就是儲存格邊界證據。要求另一列也有
+       夠寬的間隔且間隔中心接近，避免一般段落詞距誤拆。 */
+    function columnGapEvidence(line, prev, it) {
+      var size = Math.max(it.size, prev.size);
+      var g0 = prev.x + prev.w, g1 = it.x;
+      if (g1 - g0 < Math.max(6, size * 0.45)) return false;
+      var center = (g0 + g1) / 2;
+      return lines.some(function (other) {
+        if (other === line || Math.abs(other.angle) > 3) return false;
+        var dy = Math.abs(other.y - line.y);
+        if (dy < size * 0.8 || dy > size * 4.5) return false;
+        var items = other.items.slice().sort(function (a, b) { return a.x - b.x; });
+        for (var i = 0; i + 1 < items.length; i++) {
+          var aEnd = items[i].x + items[i].w, bStart = items[i + 1].x;
+          if (bStart - aEnd < Math.max(6, size * 0.45)) continue;
+          if (Math.abs((aEnd + bStart) / 2 - center) <= Math.max(10, size * 1.25) &&
+              aEnd < center && bStart > center) return true;
+        }
+        return false;
+      });
+    }
     var segments = [];
     lines.forEach(function (line) {
       line.items.sort(function (a, b) { return a.along - b.along; });
@@ -1063,10 +1085,12 @@
                 vl.y0 <= it.y + fontSize && vl.y1 >= it.y - fontSize * 0.3;
             });
             var wideGap = it.x - (prev.x + prev.w) >
-              Math.max(fontSize * 1.8, 18);
+              (hasGrid ? Math.max(fontSize * 0.9, 10)
+                : Math.max(fontSize * 1.8, 18));
             if (crossV) join = false;
-            else if (wideGap && !bridged &&
-                !leaderRe.test(segText) && !leaderRe.test(it.str)) join = false;
+            else if (!bridged && !leaderRe.test(segText) &&
+                !leaderRe.test(it.str) &&
+                (wideGap || columnGapEvidence(line, prev, it))) join = false;
           }
         }
         if (!join) {

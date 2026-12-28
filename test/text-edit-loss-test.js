@@ -94,8 +94,9 @@ const norm = s => String(s).replace(/\s+/g, ' ').trim();
   const tblBlocks = Core3.groupTextBlocks(tbl);
   check('表格無整表巨型區塊', tblBlocks.every(b => b.lines.length === 1));
   check('Findings 欄獨立成塊', tblBlocks.some(b => b.text === 'OK' && b.x === 340));
-  check('說明欄保留原位置字級', tblBlocks.some(b =>
-    b.text.includes('No damage') && b.x === 70 && Math.abs(b.fontSize - 9) < 0.2));
+  check('說明欄保留原位置字級（#376 編號與說明逐格拆分）', tblBlocks.some(b =>
+    b.text.includes('No damage') && b.x === 85 && Math.abs(b.fontSize - 9) < 0.2) &&
+    tblBlocks.some(b => b.text === '1' && b.x === 70));
   check('表頭值不被截斷合併', tblBlocks.some(b => b.text.includes('CS-34058')) &&
     !tblBlocks.some(b => b.text.includes('CS-34058') && b.text.includes('X2 Vehicle')));
 

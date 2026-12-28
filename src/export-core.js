@@ -1749,18 +1749,58 @@
       if (pg.targetSize && pg.targetSize.w > 0 && pg.targetSize.h > 0) {
         // 正規化：內容等比縮放至目標尺寸並置中，頁面框改為目標尺寸
         try {
-          var cur = page.getSize();
-          var fit = Math.min(pg.targetSize.w / cur.width, pg.targetSize.h / cur.height);
-          if (Math.abs(fit - 1) > 0.001 && page.scaleContent) page.scaleContent(fit, fit);
-          if (page.translateContent) {
-            page.translateContent((pg.targetSize.w - cur.width * fit) / 2,
-            (pg.targetSize.h - cur.height * fit) / 2);
+          var cur = page.getSize(), ts = pg.targetSize;
+          var sx = 1, sy = 1;
+          if (ts.scaleContent !== false) {
+            sx = ts.w / cur.width; sy = ts.h / cur.height;
+            if (ts.keepRatio !== false) { var fit = Math.min(sx, sy); sx = fit; sy = fit; }
           }
-          page.setSize(pg.targetSize.w, pg.targetSize.h);
+          if ((Math.abs(sx - 1) > 0.001 || Math.abs(sy - 1) > 0.001) && page.scaleContent)
+            page.scaleContent(sx, sy);
+          if (page.translateContent) {
+            page.translateContent((ts.w - cur.width * sx) / 2 + (ts.offsetX || 0),
+              (ts.h - cur.height * sy) / 2 - (ts.offsetY || 0));
+          }
+          page.setSize(ts.w, ts.h);
+          if (ts.zeroOrigin && page.setMediaBox) page.setMediaBox(0, 0, ts.w, ts.h);
         } catch (e) { if (opts.onWarning) opts.onWarning('頁面正規化失敗：' + e.message); }
       }
       if (pg.crop) {
-        try { page.setCropBox(pg.crop.x, pg.crop.y, pg.crop.w, pg.crop.h); } catch (e) { /* ignore */ }
+        /* #381 裁切／分割：可指定套用到哪些頁面框（Crop/Media/Trim/Bleed/Art）。
+           分割塊五框全設為該塊矩形，新頁尺寸＝塊的實際尺寸、內容不縮放。
+           cropFitSize/cropZeroOrigin：內容平移讓框原點歸零、頁面大小配合裁切。 */
+        try {
+          var cb = pg.crop;
+          if (pg.cropRemoveOutside) {
+            /* 移除框外內容（視覺）：白底蓋掉框外四條，機密內容仍請用遮蔽 */
+            var full = page.getMediaBox();
+            var strips = [
+              { x: full.x, y: full.y, width: full.width, height: cb.y - full.y },
+              { x: full.x, y: cb.y + cb.h, width: full.width,
+                height: full.y + full.height - (cb.y + cb.h) },
+              { x: full.x, y: cb.y, width: cb.x - full.x, height: cb.h },
+              { x: cb.x + cb.w, y: cb.y, width: full.x + full.width - (cb.x + cb.w), height: cb.h }
+            ];
+            strips.forEach(function (st) {
+              if (st.width > 0 && st.height > 0)
+                page.drawRectangle({ x: st.x, y: st.y, width: st.width, height: st.height,
+                  color: PDFLib.rgb(1, 1, 1) });
+            });
+          }
+          var ox = cb.x, oy = cb.y;
+          if ((pg.cropFitSize || pg.cropZeroOrigin) && page.translateContent) {
+            page.translateContent(-cb.x, -cb.y);
+            ox = 0; oy = 0;
+          }
+          var boxSetters = { CropBox: 'setCropBox', MediaBox: 'setMediaBox',
+            TrimBox: 'setTrimBox', BleedBox: 'setBleedBox', ArtBox: 'setArtBox' };
+          var boxes = (pg.cropBoxes && pg.cropBoxes.length) ? pg.cropBoxes : ['CropBox'];
+          if (pg.cropFitSize && boxes.indexOf('MediaBox') < 0) boxes = boxes.concat(['MediaBox']);
+          boxes.forEach(function (bn) {
+            var fn = boxSetters[bn];
+            if (fn && page[fn]) page[fn](ox, oy, cb.w, cb.h);
+          });
+        } catch (e) { if (opts.onWarning) opts.onWarning('裁切套用失敗：' + e.message); }
       } else if (pg.margins) {
         try {
           var ms = page.getSize(), mg = pg.margins;

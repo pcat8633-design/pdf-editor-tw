@@ -18,6 +18,14 @@ const app=fs.readFileSync(__dirname+'/../src/renderer/app.js','utf8');
 const ux=fs.readFileSync(__dirname+'/../src/renderer/ux.js','utf8');
 check('頁面選取框控制點',app.includes('drawVectorSelection')&&app.includes('selectedVector'));
 check('拖曳縮放移動',ux.includes('既有向量選取')&&ux.includes('scaleX'));
-check('形狀工具點選既有',ux.includes('形狀工具點一下既有線條'));
+check('形狀工具點選既有',ux.includes('點一下既有線條'));
+
+check('#378 距離判定', app.includes('shapeHitDistance') && app.includes('10 / Math.max'));
+check('#378 不截斷內容串流', !app.slice(app.indexOf('pickVectorNear'), app.indexOf('function selectVector')).includes('slice(0, limit)'));
+check('#378 選取工具點線', ux.includes("B.tool === 'select'") && ux.includes('點一下既有線條'));
+check('#378 節點拖曳', ux.includes('節點拖曳改端點') && app.includes('拖節點改端點'));
+const nodeRw=V8.rewriteVectorShapes(content,[{index:0,points:[[100,100],[350,260]]}]);
+check('#378 節點改寫', V8.parseVectorPaths(nodeRw.content)[0].bbox.join()==='100,100,250,160');
 console.log(pass+' pass, '+fail+' fail');
 process.exit(fail?1:0);
+// #378 CAD 細線命中：距離判定/最近優先/不截斷/選取工具/節點

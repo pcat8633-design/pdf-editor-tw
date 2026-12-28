@@ -54,23 +54,21 @@ const loraHeader = Aux.parseGgufHeader(gguf({
 }, ['blk.0.attn_q.weight.lora_a', 'blk.0.attn_q.weight.lora_b']));
 ok(Aux.auxKindFromHeader(loraHeader) === 'lora', '檔頭認得 LoRA（不看檔名）');
 let compat = Aux.checkAuxCompat(mainHeader, loraHeader, 'lora');
-ok(compat.status === 'compatible', 'LoRA 相容：' + compat.reasons.join('；'));
+ok(compat.status === 'unknown' && /未確認/.test(compat.reasons.join('')), '下載前只標未確認（llama.cpp 為準）：' + compat.reasons.join('；'));
 
 const badLora = Aux.parseGgufHeader(gguf({
   'general.architecture': 'qwen2', 'general.type': 'adapter',
   'adapter.type': 'lora'
 }, ['blk.0.attn_q.weight.lora_a']));
 compat = Aux.checkAuxCompat(mainHeader, badLora, 'lora');
-ok(compat.status === 'incompatible' && /架構/.test(compat.reasons.join('')),
-  'LoRA 架構不同標不相容');
+ok(compat.status === 'unknown', 'LoRA 架構不同也不預判不相容，交 llama.cpp');
 
 const missingTensor = Aux.parseGgufHeader(gguf({
   'general.architecture': 'llama', 'general.type': 'adapter',
   'adapter.type': 'lora'
 }, ['blk.9.attn_q.weight.lora_a']));
 compat = Aux.checkAuxCompat(mainHeader, missingTensor, 'lora');
-ok(compat.status === 'incompatible' && /目標張量/.test(compat.reasons.join('')),
-  'LoRA 目標張量缺失標不相容');
+ok(compat.status === 'unknown', 'LoRA 目標張量缺失也不預判，交 llama.cpp');
 
 const dflashHeader = Aux.parseGgufHeader(gguf({
   'general.architecture': 'dflash',
@@ -80,7 +78,7 @@ const dflashHeader = Aux.parseGgufHeader(gguf({
   'tokenizer.ggml.tokens': tokens
 }, ['blk.0.attn_q.weight']));
 compat = Aux.checkAuxCompat(mainHeader, dflashHeader, 'dflash');
-ok(compat.status === 'compatible', 'DFlash 相容：' + compat.reasons.join('；'));
+ok(compat.status === 'unknown', 'DFlash 下載前只標未確認');
 
 const badDflash = Aux.parseGgufHeader(gguf({
   'general.architecture': 'dflash',
@@ -90,8 +88,7 @@ const badDflash = Aux.parseGgufHeader(gguf({
   'tokenizer.ggml.tokens': tokens
 }, []));
 compat = Aux.checkAuxCompat(mainHeader, badDflash, 'dflash');
-ok(compat.status === 'incompatible' && /目標層/.test(compat.reasons.join('')),
-  'DFlash 目標層超出標不相容');
+ok(compat.status === 'unknown', 'DFlash 目標層超出也不預判，交 llama.cpp');
 
 const vocabBad = Aux.parseGgufHeader(gguf({
   'general.architecture': 'dflash',
@@ -101,8 +98,28 @@ const vocabBad = Aux.parseGgufHeader(gguf({
   'tokenizer.ggml.tokens': tokens
 }, []));
 compat = Aux.checkAuxCompat(mainHeader, vocabBad, 'dflash');
-ok(compat.status === 'incompatible' && /詞彙/.test(compat.reasons.join('')),
-  '加速詞彙不同標不相容');
+ok(compat.status === 'unknown', '加速詞彙不同也不預判，交 llama.cpp');
+
+/* wang 2026-12-28：gemma4-assistant 是 MTP 草稿架構，不是主模型，
+   不可全標不相容；同家族相容、異家族才不相容。 */
+const gemmaMain = Aux.parseGgufHeader(gguf({
+  'general.architecture': 'gemma4', 'gemma4.block_count': 35,
+  'tokenizer.ggml.model': 'gemma4',
+  'tokenizer.ggml.bos_token_id': 2, 'tokenizer.ggml.eos_token_id': 1,
+  'tokenizer.ggml.tokens': tokens
+}, ['blk.0.attn_q.weight']));
+const mtpAssistant = Aux.parseGgufHeader(gguf({
+  'general.architecture': 'gemma4-assistant',
+  'gemma4-assistant.block_count': 4,
+  'tokenizer.ggml.bos_token_id': 2, 'tokenizer.ggml.eos_token_id': 1
+}, ['nextn.pre_projection.weight']));
+ok(Aux.auxKindFromHeader(mtpAssistant) === 'mtp',
+  'gemma4-assistant 檔頭認得 MTP 草稿（不是主模型）');
+compat = Aux.checkAuxCompat(gemmaMain, mtpAssistant, 'mtp');
+ok(compat.status === 'unknown' && /同屬 gemma4 家族/.test(compat.reasons.join('')),
+  'gemma4-assistant 配 gemma4 只標未確認不誤標不相容：' + compat.reasons.join('；'));
+compat = Aux.checkAuxCompat(mainHeader, mtpAssistant, 'mtp');
+ok(compat.status === 'unknown', 'gemma4-assistant 配異家族也不預判，交 llama.cpp');
 
 const unknownHeader = Aux.parseGgufHeader(Buffer.from('not a gguf file at all......'));
 compat = Aux.checkAuxCompat(mainHeader, unknownHeader, 'lora');
@@ -179,6 +196,13 @@ let built = MM.buildLlamaArgsWithNotes(mainPath, 8080, null,
   { device: 'cpu' }, draftPath, loraPath);
 ok(built.args.includes('--lora') && built.args.includes('--model-draft'),
   '檔名無關鍵字、檔頭確認＝帶入 --lora 與 --model-draft');
+/* 程式不預判跳過：檔頭看似主模型的加速檔也交 llama.cpp 載 */
+const oddDraft = path.join(dir, 'mtp-odd.gguf');
+fs.writeFileSync(oddDraft, gguf({ 'general.architecture': 'gemma4-assistant' }, []));
+built = MM.buildLlamaArgsWithNotes(mainPath, 8080, null,
+  { device: 'cpu' }, oddDraft, null);
+ok(built.args.includes('--model-draft') && built.args.includes('draft-mtp'),
+  'gemma4-assistant 不預判跳過，帶 draft-mtp 交 llama.cpp');
 built = MM.buildLlamaArgsWithNotes(mainPath, 8080, null,
   { device: 'cpu' }, null, null);
 ok(!built.args.includes('--lora') && !built.args.includes('--model-draft'),
@@ -211,7 +235,7 @@ ok(!/data-aux-sup[^>]*checked/.test(renderer) &&
   '補下載／下載確認不預勾（僅保留使用者預選）');
 ok(renderer.includes('compatBadgeHtml') && renderer.includes('已選但未載入，請停止後重新啟動'),
   '介面有相容標示與已選未載入提示');
-for (const key of ['相容（下載前檢查）', '不相容（下載前檢查）',
+for (const key of ['未確認（啟動後以 llama.cpp 為準）',
     '相容性無法確認', '已載入（llama.cpp 回報）',
     '已選但未載入，請停止後重新啟動']) {
   ok(key in I18n.DICT.en && key in I18n.DICT.ru,

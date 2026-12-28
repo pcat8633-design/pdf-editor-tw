@@ -33,6 +33,22 @@ const est = cells.find(b => b.text === '6324');
 check('6324 只框該格（原位置/寬度）', !!est && est.x === 306 && est.w === 30,
   JSON.stringify(est && { x: est.x, w: est.w }));
 
+console.log('== #376 格線擷取不到：上下列欄位對齊切格 ==');
+const headerData = Core3.groupTextBlocks([
+  item('TANK NAME', 60, 700, 16, 110), item('QTY', 185, 700, 16, 40),
+  item('VOLUM', 240, 700, 16, 70), item('CIRCULATION FLOW', 325, 700, 16, 170),
+  item('11-C-1-4', 75, 665, 16, 80), item('4', 200, 665, 16, 10),
+  item('0.82 m3', 250, 665, 16, 60), item('13.6 L/min', 360, 665, 16, 90)
+]);
+check('表頭四格逐格拆分（不整條）',
+  ['TANK NAME', 'QTY', 'VOLUM', 'CIRCULATION FLOW']
+    .every(t => headerData.some(b => b.text === t)),
+  JSON.stringify(headerData.map(b => b.text)));
+check('資料列四格逐格拆分',
+  ['11-C-1-4', '4', '0.82 m3', '13.6 L/min']
+    .every(t => headerData.some(b => b.text === t)),
+  JSON.stringify(headerData.map(b => b.text)));
+
 console.log('== 跨水平格線不合併 ==');
 const stacked = [
   item('CS-34058', 60, 680, 11, 70),

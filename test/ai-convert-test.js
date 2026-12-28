@@ -51,7 +51,7 @@ const tt = C.itemsToTable([
 ], { pageW: 595 });
 ok(tt.rows.length === 2 && tt.rows[0][0] === '描述' && tt.rows[1][1] === '$332.50',
   'transform items grid ' + JSON.stringify(tt.rows));
-ok(tt.styledRows[0][0].style.bold && tt.styledRows[0][0].style.fill === 'F2F2F2', 'header style');
+ok(tt.styledRows[0][0].style.bold && !tt.styledRows[0][0].style.fill /* #387 不編造底色 */, 'header style');
 ok(tt.styledRows[1][1].value === 332.5 && tt.styledRows[1][1].style.numFmt.includes('$'), 'currency cell');
 ok(tt.colWidths.length === 2 && tt.colWidths[0] > tt.colWidths[1], 'col widths by layout');
 // AI 結構 -> 樣式工作表：全部區塊保留，不只第一個表格

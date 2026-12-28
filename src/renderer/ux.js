@@ -384,7 +384,7 @@
       if (!B.pages || !B.pages.length) { B.status('請先開啟或建立 PDF'); return; }
       showMenu(e.clientX, e.clientY, [
         ...(B.actions.hasPageClipboard && B.actions.hasPageClipboard()
-          ? [{ label: '貼上複製的頁面（文件最後）',
+          ? [{ label: '貼上頁面',
               fn: () => B.actions.pastePages && B.actions.pastePages(B.pages.length) }, '-'] : []),
         ...insertItems(B.pages.length - 1, '文件最後')]);
       return;
@@ -394,17 +394,18 @@
       const idx = $$('.thumb').indexOf(thumb);
       B.goPage(idx);
       /* #353 多選中右鍵＝整批；右鍵未選頁＝只該頁 */
-      const selIdx = thumbSel.has(idx) && thumbSel.size > 1
+      const selIdx = thumbSel.has(idx) && thumbSel.size >= 1
         ? [...thumbSel].sort((a, b) => a - b) : [idx];
+      thumbPaneFocus = true;
       const otherDocs = (B.docs || []).map((d, di) => ({ d, di }))
         .filter(x => x.di !== B.activeDoc);
       const crossItems = [
-        { label: '複製所選 ' + selIdx.length + ' 頁到剪貼簿（Ctrl+V 貼到其他 PDF）',
+        { label: '複製頁面',
           fn: () => B.actions.copyPages && B.actions.copyPages(selIdx) },
         ...(B.actions.hasPageClipboard && B.actions.hasPageClipboard()
-          ? [{ label: '貼上複製的頁面（在此頁後）',
+          ? [{ label: '貼上頁面',
               fn: () => B.actions.pastePages && B.actions.pastePages(idx + 1) }] : []),
-        ...(otherDocs.length ? [{ label: '複製所選 ' + selIdx.length + ' 頁到其他文件',
+        ...(otherDocs.length ? [{ label: '複製到其他文件',
           children: otherDocs.flatMap(x => [
             { label: x.d.name + '（文件最後）',
               fn: () => B.actions.copyPagesToDoc && B.actions.copyPagesToDoc(selIdx, x.di, null) },
@@ -418,9 +419,8 @@
         '-',
         ...insertItems(idx, '在此頁後'),
         '-',
-        { label: '複製此頁到剪貼簿（Ctrl+V 貼到其他 PDF）', fn: () => B.actions.copyPages && B.actions.copyPages([idx]) },
         { label: '旋轉此頁', fn: () => B.actions.rotate && B.actions.rotate() },
-        { label: '刪除此頁', fn: () => B.actions.delpage && B.actions.delpage() },
+        { label: '刪除頁面', fn: () => B.actions.deletePages && B.actions.deletePages(selIdx) },
         { label: '擷取頁面…', fn: () => B.actions.extract && B.actions.extract() },
         { label: '取代頁面…', fn: () => B.actions.replacePage && B.actions.replacePage() },
         '-',
@@ -428,7 +428,12 @@
         { label: '反轉頁序…', fn: () => B.actions.v6ReversePages && B.actions.v6ReversePages() },
         { label: '正規化尺寸…', fn: () => B.actions.v6Normalize && B.actions.v6Normalize() },
         { label: '光柵化此頁…', fn: () => B.actions.v6Rasterize && B.actions.v6Rasterize() },
-        { label: '找重複頁…', fn: () => B.actions.v6FindDup && B.actions.v6FindDup() }
+        { label: '找重複頁…', fn: () => B.actions.v6FindDup && B.actions.v6FindDup() },
+        '-',
+        { label: '裁切頁面…', fn: () => { B.goPage(idx); B.actions.cropSplit && B.actions.cropSplit('crop'); } },
+        { label: '分割頁面…', fn: () => { B.goPage(idx); B.actions.cropSplit && B.actions.cropSplit('split'); } },
+        { label: '調整頁面尺寸…', fn: () => B.actions.v6Normalize && B.actions.v6Normalize() },
+        { label: '頁面屬性', fn: () => B.actions.pageProperties && B.actions.pageProperties(idx) }
       ]);
       return;
     }
@@ -557,17 +562,36 @@
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
     if (!$('#modal-back').hidden) return;
     const a = selectedAnn();
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' &&
-        (thumbSel.size || (e.target.closest && e.target.closest('#side-thumbs')))) {
+    /* 鍵盤複製/貼上頁面全域穩定（wang 實機間歇性：點回編輯區、
+       切分頁清多選後就失效）：不以焦點在縮圖區為條件。
+       Ctrl+C 優先序：多選頁面 > 文字選取/圖片註解 > 目前頁。
+       輸入框/彈窗中維持原生（上方已 return）。 */
+    const inThumbs = thumbSel.size > 0 || thumbPaneFocus ||
+      (e.target.closest && e.target.closest('#side-thumbs'));
+    const pageCopy = B.pages && B.pages.length &&
+      (thumbSel.size > 0 || inThumbs || (!B.selection && !a));
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && pageCopy) {
       e.preventDefault();
       const sel = thumbSel.size ? [...thumbSel].sort((x, y) => x - y) : [B.current];
       if (B.actions.copyPages) B.actions.copyPages(sel);
       return;
     }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); if (B.actions.pasteClipboard) B.actions.pasteClipboard(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+      e.preventDefault();
+      if (inThumbs && B.actions.hasPageClipboard && B.actions.hasPageClipboard() &&
+          B.actions.pastePages) { B.actions.pastePages(); return; }
+      if (B.actions.pasteClipboard) B.actions.pasteClipboard();
+      return;
+    }
     if (e.key === 'Escape') {
       if (B.tool !== 'select') B.setTool('select');
       B.selectedId = null; B.multiSel.clear();
+      /* Esc 取消縮圖多選（wang 實機：多選無法取消、Esc 沒用。
+         真因：Esc 只清註解/文字選取，沒清 thumbSel） */
+      if (thumbSel.size) {
+        thumbSel.clear(); thumbAnchor = -1; paintThumbSel();
+        B.status('已取消多選');
+      }
       if (B.clearTextSelection) B.clearTextSelection();
       B.drawOverlay(); drawHandles();
       return;
@@ -636,6 +660,36 @@
       const dirs = [['nw',b.x,b.y+b.h],['n',b.x+b.w/2,b.y+b.h],['ne',b.x+b.w,b.y+b.h],
         ['w',b.x,b.y+b.h/2],['e',b.x+b.w,b.y+b.h/2],
         ['sw',b.x,b.y],['s',b.x+b.w/2,b.y],['se',b.x+b.w,b.y]];
+      // 節點拖曳改端點（m/l 節點，橘色小圓點）
+      const flatPts = [];
+      (sh.segments || []).forEach(seg => (seg.pts || []).forEach(pt =>
+        flatPts.push({ seg, pt })));
+      const nodeIdx = flatPts.findIndex((f, i) => {
+        if (f.seg.op !== 'm' && f.seg.op !== 'l') return false;
+        const q = (edit0.points && i < edit0.points.length) ? edit0.points[i] : f.pt;
+        return Math.hypot(p0.x - (q[0] + (edit0.dx || 0)),
+          p0.y - (q[1] + (edit0.dy || 0))) <= tol;
+      });
+      if (nodeIdx >= 0) {
+        e.preventDefault(); e.stopPropagation();
+        let pushed = false;
+        const basePoints = flatPts.map((f, i) =>
+          (edit0.points && i < edit0.points.length) ? edit0.points[i].slice() : f.pt.slice());
+        const move = ev => {
+          const p = pdfPoint(ev);
+          if (!pushed) { B.pushHistory(); pushed = true; }
+          const pts = basePoints.map(q => q.slice());
+          pts[nodeIdx] = [p.x - (edit0.dx || 0), p.y - (edit0.dy || 0)];
+          B.applyVectorEdit(sv.pageIdx, sh, { points: pts });
+          B.drawOverlay();
+        };
+        const up = () => { document.removeEventListener('pointermove', move);
+          document.removeEventListener('pointerup', up); B.drawOverlay();
+          if (pushed) B.status('節點已移動，存檔時真改寫內容串流'); };
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', up);
+        return;
+      }
       const hitDir = dirs.find(d => Math.abs(p0.x-d[1])<=tol && Math.abs(p0.y-d[2])<=tol);
       const inside = p0.x>=b.x-tol && p0.x<=b.x+b.w+tol && p0.y>=b.y-tol && p0.y<=b.y+b.h+tol;
       if (hitDir || inside) {
@@ -674,8 +728,9 @@
         return;
       }
     }
-    // 形狀工具點一下既有線條=選取（拖曳仍畫新形狀）
-    if (SHAPE_TOOLS.includes(B.tool) && B.pickVectorAt) {
+    // 形狀/選取工具點一下既有線條=選取（拖曳仍畫新形狀/選文字）
+    // #378：wang 用一般選取點 CAD 線沒反應，舊版只有編輯內容工具能選。
+    if ((SHAPE_TOOLS.includes(B.tool) || B.tool === 'select') && B.pickVectorAt) {
       const start = { x:e.clientX, y:e.clientY }, p0 = pdfPoint(e);
       const up = async ev => {
         document.removeEventListener('pointerup',up);
@@ -1000,6 +1055,12 @@
   /* ---------- 縮圖多選（Ctrl 點選、Shift 範圍；#353 拖曳/複製整批） ---------- */
   const thumbSel = new Set();
   let thumbAnchor = -1;
+  let thumbPaneFocus = false; /* 最近在縮圖區操作：鍵盤 Ctrl+C/V 複製貼上頁面 */
+  document.addEventListener('pointerdown', e => {
+    if (e.target.closest && e.target.closest('#side-thumbs')) thumbPaneFocus = true;
+    else if (e.target.closest && e.target.closest('#viewer, #overlay, #overlay2, #scroll-view'))
+      thumbPaneFocus = false;
+  }, true);
   window.__thumbSel = thumbSel;
   const paintThumbSel = () => $$('.thumb').forEach((t, i) => {
     t.classList.toggle('thumb-selected', thumbSel.has(i));
@@ -1008,9 +1069,39 @@
   window.addEventListener('pdf-doc-changed', () => {
     thumbSel.clear(); thumbAnchor = -1;
   });
+  /* Delete 鍵刪多頁：縮圖區操作中才觸發（capture 先攔，避免同時刪註解）；
+     在編輯區按 Delete 仍是刪選取註解。至少保留一頁在 deletePages 守。 */
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Delete' || e.ctrlKey || e.metaKey || e.altKey) return;
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+    if (!($('#modal-back') && $('#modal-back').hidden)) return;
+    if (!(thumbSel.size || thumbPaneFocus)) return;
+    if (!B.pages || !B.pages.length) return;
+    e.preventDefault(); e.stopPropagation();
+    const sel = thumbSel.size ? [...thumbSel].sort((x, y) => x - y) : [B.current];
+    if (B.actions.deletePages && B.actions.deletePages(sel)) {
+      thumbSel.clear(); thumbAnchor = -1; paintThumbSel();
+    }
+  }, true);
   document.addEventListener('click', e => {
     const thumb = e.target.closest('.thumb');
-    if (!thumb || !(e.ctrlKey || e.metaKey || e.shiftKey)) return;
+    if (!thumb) {
+      /* 點縮圖區空白取消多選 */
+      if (e.target.closest && e.target.closest('#side-thumbs') &&
+          !e.target.closest('.thumb-tools') && thumbSel.size) {
+        thumbSel.clear(); thumbAnchor = -1; paintThumbSel();
+        B.status('已取消多選');
+      }
+      return;
+    }
+    if (!(e.ctrlKey || e.metaKey || e.shiftKey)) {
+      /* 單點＝選這一頁並設 Shift 範圍起點（先單點再 Shift 點＝整段多選，
+         以前沒錨點，Shift 只加一頁，複製就只剩一頁） */
+      thumbSel.clear(); thumbAnchor = $$('.thumb').indexOf(thumb);
+      thumbPaneFocus = true; paintThumbSel();
+      return;
+    }
     e.preventDefault(); e.stopPropagation();
     const idx = $$('.thumb').indexOf(thumb);
     if (e.shiftKey && thumbAnchor >= 0) {
@@ -1019,7 +1110,7 @@
     } else if (thumbSel.has(idx)) { thumbSel.delete(idx); thumbAnchor = idx; }
     else { thumbSel.add(idx); thumbAnchor = idx; }
     paintThumbSel();
-    B.status('已多選 ' + thumbSel.size + ' 頁（拖到其他文件分頁＝複製過去；右鍵可複製/複製到其他文件）');
+    B.status('已多選 ' + thumbSel.size + ' 頁（Ctrl+C 複製、Delete 刪除、拖到其他文件分頁複製過去）');
   }, true);
 
   /* ---------- 搜尋 Enter 下一筆 / Shift+Enter 上一筆 ---------- */

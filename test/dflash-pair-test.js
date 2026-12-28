@@ -21,7 +21,7 @@ ok(args2.includes('--mmproj')&&args2.includes('--model-draft'),'使用者挑選�
 const wangMain='/x/Muse-Glimmer-1.5-30B-UD-IQ2_XXS.gguf';
 ok(!MM.buildLlamaArgs(wangMain,8080,null,{device:'gpu'},null).includes('--model-draft'),'wang情境未挑選不自動配加速檔');
 const skipped=MM.buildLlamaArgsWithNotes(wangMain,8080,null,{device:'cpu'},'/x/dflash-gemma4-E2B-Q4_K_M.gguf');
-ok(!skipped.args.includes('--model-draft')&&skipped.notes.join(' ').includes('已略過不適用的加速檔'),'挑異家族加速檔略過並說明');
+ok(skipped.args.includes('--model-draft')&&skipped.notes.join(' ').includes('交由 llama.cpp 載入判斷'),'挑異家族也不預判跳過，交 llama.cpp');
 ok(MM.buildLlamaArgs(wangMain,8080,null,{device:'cpu'},'/x/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf').includes('--model-draft'),'同家族量化不同挑選可帶入（載入失敗再退回停用）');
 const loraPath=path.join(dir,'Muse-Glimmer-1.5-30B-LoRA.gguf');fs.writeFileSync(loraPath,'lora');
 ok(MM.isLora(loraPath)&&MM.isAuxModel(loraPath),'LoRA 輔助檔辨識');
@@ -29,7 +29,7 @@ ok(!MM.buildLlamaArgs(main,8080,null,{device:'cpu'},null,null).includes('--lora'
 const loraArgs=MM.buildLlamaArgs(main,8080,null,{device:'cpu'},null,loraPath);
 ok(loraArgs[loraArgs.indexOf('--lora')+1]===loraPath,'LoRA 挑選後帶入 --lora');
 const badLora=MM.buildLlamaArgsWithNotes(main,8080,null,{device:'cpu'},null,main);
-ok(!badLora.args.includes('--lora')&&badLora.notes.join(' ').includes('不是 LoRA GGUF'),'非 LoRA 檔略過並說明');
+ok(badLora.args.includes('--lora')&&badLora.notes.join(' ').includes('交由 llama.cpp 載入判斷'),'非 LoRA 檔也不預判，交 llama.cpp');
 const deletedAux=MM.deleteModelFiles({dir,path:loraPath,auxOnly:true});
 ok(deletedAux.length===1&&!fs.existsSync(loraPath)&&fs.existsSync(main),'auxOnly 只刪 LoRA 不刪主模型');
 let deleteMainErr=null;try{MM.deleteModelFiles({dir,path:main,auxOnly:true});}catch(e){deleteMainErr=e;}

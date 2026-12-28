@@ -409,6 +409,28 @@ function findDuplicatePages(fingerprints) {
     .map(function (k) { return { hash: k, pages: groups[k] }; })
     .sort(function (a, b) { return a.pages[0] - b.pages[0]; });
 }
+/* 調整頁面尺寸計畫（#377）：依模式算目標尺寸與內容變換。
+   opts:{mode,baseW,baseH,orient,scalePct,deltaW,deltaH,customW,customH,
+         scaleContent,keepRatio,offsetX,offsetY} 單位 pt */
+function resizePlan(cur, opts) {
+  var o = opts || {}, cw = Math.max(1, cur.w || 595), ch = Math.max(1, cur.h || 842);
+  var w = cw, h = ch;
+  if (o.mode === 'standard' || o.mode === 'custom') { w = o.baseW || cw; h = o.baseH || ch; }
+  else if (o.mode === 'scale') { var p = Math.max(1, o.scalePct || 100) / 100; w = cw * p; h = ch * p; }
+  else if (o.mode === 'delta') { w = cw + (o.deltaW || 0); h = ch + (o.deltaH || 0); }
+  if (o.orient === 'landscape' && w < h) { var t = w; w = h; h = t; }
+  if (o.orient === 'portrait' && w > h) { var t2 = w; w = h; h = t2; }
+  if (o.orient === 'auto' && o.mode === 'standard' && (cw > ch) !== (w > h)) { var t3 = w; w = h; h = t3; }
+  w = Math.max(36, Math.round(w)); h = Math.max(36, Math.round(h));
+  var sx = 1, sy = 1;
+  if (o.scaleContent !== false) {
+    sx = w / cw; sy = h / ch;
+    if (o.keepRatio !== false) { var f = Math.min(sx, sy); sx = f; sy = f; }
+  }
+  return { w: w, h: h, sx: sx, sy: sy,
+    tx: (w - cw * sx) / 2 + (o.offsetX || 0),
+    ty: (h - ch * sy) / 2 - (o.offsetY || 0) };
+}
 var PAGE_SIZES = {
   a4: { w: 595, h: 842, label: 'A4' }, a3: { w: 842, h: 1191, label: 'A3' },
   a5: { w: 420, h: 595, label: 'A5' }, letter: { w: 612, h: 792, label: 'Letter' },
@@ -481,7 +503,7 @@ var api = {
   bmExportText: bmExportText, bmExportHtml: bmExportHtml, bmParseImport: bmParseImport,
   bmEveryNPages: bmEveryNPages, bmFromHeadingLines: bmFromHeadingLines,
   pageDuplicate: pageDuplicate, pageReverse: pageReverse, pageSwap: pageSwap,
-  hashText: hashText, findDuplicatePages: findDuplicatePages, PAGE_SIZES: PAGE_SIZES,
+  hashText: hashText, findDuplicatePages: findDuplicatePages, PAGE_SIZES: PAGE_SIZES, resizePlan: resizePlan,
   sessionSerialize: sessionSerialize, sessionValidate: sessionValidate,
   annotSummary: annotSummary, esc: esc
 };

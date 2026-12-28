@@ -126,6 +126,179 @@
     });
     return out;
   }
+
+  /* ---------- #387 第一期（不靠 AI）：格線/底色量測 ----------
+     shapes 為向量解析結果（bbox PDF 左下原點、stroke/fill 為 0~1 RGB）。
+     細長軸向矩形/線段 -> 格線；填色矩形 -> 儲存格底色證據。
+     這是表格最可靠的證據，優先於文字座標猜測。 */
+  function rgbArrToHex(a) {
+    if (!Array.isArray(a) || a.length < 3) return null;
+    return a.slice(0, 3).map(function (v) {
+      var n = Math.max(0, Math.min(255, Math.round((Number(v) || 0) * 255)));
+      return (n < 16 ? '0' : '') + n.toString(16);
+    }).join('').toUpperCase();
+  }
+  function extractGridLines(shapes) {
+    var v = [], h = [], fills = [];
+    (shapes || []).forEach(function (sh) {
+      if (!sh || !Array.isArray(sh.bbox)) return;
+      var x = sh.bbox[0], y = sh.bbox[1], w = sh.bbox[2], hh = sh.bbox[3];
+      if (!(w >= 0 && hh >= 0)) return;
+      if (w <= 2.5 && hh >= 18) v.push({ x: x + w / 2, y0: y, y1: y + hh });
+      else if (hh <= 2.5 && w >= 18) h.push({ y: y + hh / 2, x0: x, x1: x + w });
+      else {
+        /* 路徑內含多條軸向線段（整表框線常畫成一條 path） */
+        var cur = null;
+        (sh.segments || []).forEach(function (seg) {
+          if (seg.op === 'm' && seg.pts[0]) cur = seg.pts[0];
+          else if (seg.op === 'l' && seg.pts[0] && cur) {
+            var a = cur, b = seg.pts[0];
+            if (Math.abs(a[0] - b[0]) <= 1.5 && Math.abs(a[1] - b[1]) >= 18)
+              v.push({ x: a[0], y0: Math.min(a[1], b[1]), y1: Math.max(a[1], b[1]) });
+            else if (Math.abs(a[1] - b[1]) <= 1.5 && Math.abs(a[0] - b[0]) >= 18)
+              h.push({ y: a[1], x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]) });
+            cur = b;
+          } else if (seg.op === 're' && seg.pts.length >= 4) {
+            var xs = seg.pts.map(function (q) { return q[0]; });
+            var ys = seg.pts.map(function (q) { return q[1]; });
+            var rx = Math.min.apply(null, xs), ry = Math.min.apply(null, ys);
+            var rw = Math.max.apply(null, xs) - rx, rh = Math.max.apply(null, ys) - ry;
+            if (rw <= 2.5 && rh >= 18) v.push({ x: rx + rw / 2, y0: ry, y1: ry + rh });
+            else if (rh <= 2.5 && rw >= 18) h.push({ y: ry + rh / 2, x0: rx, x1: rx + rw });
+          }
+        });
+      }
+      if ((sh.paint === 'fill' || sh.paint === 'fillStroke') && w > 8 && hh > 6) {
+        var hex = rgbArrToHex(sh.fill);
+        if (hex && hex !== 'FFFFFF')
+          fills.push({ x: x, y: y, w: w, h: hh, fill: hex });
+      }
+    });
+    function cluster(lines, key, lo, hi) {
+      lines.sort(function (a, b) { return a[key] - b[key]; });
+      var out = [];
+      lines.forEach(function (l) {
+        var last = out[out.length - 1];
+        if (last && Math.abs(l[key] - last[key]) <= 2) {
+          last[lo] = Math.min(last[lo], l[lo]); last[hi] = Math.max(last[hi], l[hi]);
+        } else out.push(Object.assign({}, l));
+      });
+      return out;
+    }
+    return { vertical: cluster(v, 'x', 'y0', 'y1'),
+             horizontal: cluster(h, 'y', 'x0', 'x1'), fills: fills };
+  }
+  /* 格線 -> 表格區域（正規化座標：x 向右、y 向下為負 PDF y）。
+     至少 3 條垂直線 + 2 條水平線且範圍重疊才認定為表格。 */
+  function gridTableRegion(grid) {
+    if (!grid) return null;
+    var v = (grid.vertical || []).filter(function (l) { return l.y1 - l.y0 >= 18; });
+    var h = (grid.horizontal || []).filter(function (l) { return l.x1 - l.x0 >= 18; });
+    if (v.length < 3 || h.length < 2) return null;
+    var x0 = Math.min.apply(null, v.map(function (l) { return l.x; }));
+    var x1 = Math.max.apply(null, v.map(function (l) { return l.x; }));
+    var yBot = Math.min.apply(null, h.map(function (l) { return l.y; }));
+    var yTop = Math.max.apply(null, h.map(function (l) { return l.y; }));
+    if (x1 - x0 < 40 || yTop - yBot < 18) return null;
+    var vb = v.filter(function (l) { return l.y1 >= yTop - 4 && l.y0 <= yBot + 4; })
+      .map(function (l) { return l.x; }).sort(function (a, b) { return a - b; });
+    var hb = h.filter(function (l) { return l.x1 >= x1 - 4 && l.x0 <= x0 + 4; })
+      .map(function (l) { return -l.y; }).sort(function (a, b) { return a - b; });
+    if (vb.length < 3 || hb.length < 2) return null;
+    return { colBounds: vb, rowBounds: hb, x0: x0, x1: x1,
+             yTopNorm: -yTop, yBotNorm: -yBot };
+  }
+  function fillAtPoint(fills, cx, cyNorm) {
+    var best = null, bestArea = 1e18;
+    (fills || []).forEach(function (f) {
+      var top = -(f.y + f.h), bot = -f.y;
+      if (cx >= f.x - 1 && cx <= f.x + f.w + 1 && cyNorm >= top - 1 && cyNorm <= bot + 1) {
+        var area = f.w * f.h;
+        if (area < bestArea) { bestArea = area; best = f.fill; }
+      }
+    });
+    return best;
+  }
+  /* 區塊分割：格線表格內/外、大段距、雙欄空白帶（閱讀順序左欄先）。
+     先切區塊再各自轉，避免整頁硬塞一組欄寬（#387）。 */
+  function segmentBlocks(items, opts) {
+    opts = opts || {};
+    var its = (items || []).map(function (i) { return normalizeTextItem(i, opts); })
+      .filter(Boolean);
+    if (!its.length) return [];
+    var grid = opts.grid || (opts.shapes ? extractGridLines(opts.shapes) : null);
+    var region = gridTableRegion(grid);
+    function split(list, depth) {
+      if (list.length < 2 || depth > 4) return [list];
+      if (region) {
+        var inside = [], outside = [];
+        list.forEach(function (it) {
+          var cx = it.x + it.w / 2, cy = it.y + it.h / 2;
+          (cx >= region.x0 - 2 && cx <= region.x1 + 2 &&
+           cy >= region.yTopNorm - 2 && cy <= region.yBotNorm + 2
+            ? inside : outside).push(it);
+        });
+        if (inside.length && outside.length) {
+          var above = outside.filter(function (it) { return it.y < region.yTopNorm; });
+          var below = outside.filter(function (it) { return it.y >= region.yTopNorm; });
+          var parts = [];
+          if (above.length) parts = parts.concat(split(above, depth + 1));
+          parts.push(inside);
+          if (below.length) parts = parts.concat(split(below, depth + 1));
+          return parts;
+        }
+      }
+      /* 雙欄：找寬 >=36pt 且無文字跨越的垂直空白帶，兩側都夠多才切 */
+      var minX = Math.min.apply(null, list.map(function (i) { return i.x; }));
+      var maxX = Math.max.apply(null, list.map(function (i) { return i.x + i.w; }));
+      var bestGap = null;
+      var edges = list.map(function (i) { return i.x + i.w; })
+        .sort(function (a, b) { return a - b; });
+      edges.forEach(function (e) {
+        var next = Math.min.apply(null, list.filter(function (i) { return i.x > e; })
+          .map(function (i) { return i.x; }).concat([maxX]));
+        if (next - e >= 36 && e > minX + 60 && next < maxX - 60 &&
+            (!bestGap || next - e > bestGap.w)) bestGap = { x: (e + next) / 2, w: next - e };
+      });
+      if (bestGap) {
+        var left = list.filter(function (i) { return i.x + i.w / 2 < bestGap.x; });
+        var right = list.filter(function (i) { return i.x + i.w / 2 >= bestGap.x; });
+        var yOverlap = function (a, b) {
+          var a0 = Math.min.apply(null, a.map(function (i) { return i.y; }));
+          var a1 = Math.max.apply(null, a.map(function (i) { return i.y; }));
+          var b0 = Math.min.apply(null, b.map(function (i) { return i.y; }));
+          var b1 = Math.max.apply(null, b.map(function (i) { return i.y; }));
+          return Math.min(a1, b1) - Math.max(a0, b0);
+        };
+        /* 同一列左右都有字 = 表格欄位，不是雙欄版面，不切 */
+        var sharedRows = left.filter(function (i) {
+          return right.some(function (j) { return Math.abs(j.y - i.y) <= Math.max(4, i.h * 0.6); });
+        }).length;
+        var avgW = function (a) { return a.reduce(function (x, i) { return x + i.w; }, 0) / a.length; };
+        var longLines = avgW(left) > 120 && avgW(right) > 120;
+        if (left.length >= 4 && right.length >= 4 && yOverlap(left, right) > 60 &&
+            (longLines || sharedRows <= Math.max(1, left.length * 0.25)))
+          return split(left, depth + 1).concat(split(right, depth + 1));
+      }
+      /* 大段距切區塊 */
+      var sorted = list.slice().sort(function (a, b) { return a.y - b.y; });
+      for (var k = 1; k < sorted.length; k++) {
+        var gap = sorted[k].y - sorted[k - 1].y;
+        if (gap > Math.max(54, (sorted[k].h || 12) * 5)) {
+          return split(sorted.slice(0, k), depth + 1)
+            .concat(split(sorted.slice(k), depth + 1));
+        }
+      }
+      return [list];
+    }
+    return split(its, 0).map(function (list) {
+      var cx = list.reduce(function (a, i) { return a + i.x + i.w / 2; }, 0) / list.length;
+      var cy = list.reduce(function (a, i) { return a + i.y; }, 0) / list.length;
+      return { items: list, inGrid: !!(region && cx >= region.x0 && cx <= region.x1 &&
+               cy >= region.yTopNorm - 4 && cy <= region.yBotNorm + 4) };
+    });
+  }
+
   function itemsToTable(items, opts) {
     opts = opts || {};
     var its = (items || []).map(function (i) { return normalizeTextItem(i, opts); })
@@ -153,11 +326,34 @@
       c.x = Math.min(c.x, it.x); c.right = Math.max(c.right, right);
     });
     cols.sort(function (a, b) { return a.x - b.x; });
+    /* #387 格線優先：有完整格線就照格線切欄，不用座標猜 */
+    var grid = opts.grid || (opts.shapes ? extractGridLines(opts.shapes) : null);
+    var region = gridTableRegion(grid);
+    var gridCols = null;
+    if (region) {
+      var inCount = its.filter(function (it) {
+        var cx = it.x + it.w / 2, cy = it.y + it.h / 2;
+        return cx >= region.x0 - 2 && cx <= region.x1 + 2 &&
+          cy >= region.yTopNorm - 2 && cy <= region.yBotNorm + 2;
+      }).length;
+      if (inCount >= Math.max(2, its.length * 0.5)) {
+        gridCols = [];
+        for (var gi = 0; gi + 1 < region.colBounds.length; gi++)
+          gridCols.push({ x: region.colBounds[gi], right: region.colBounds[gi + 1] });
+        cols = gridCols;
+      }
+    }
     /* 欄數過多（每字一欄）時併到上限，保留最左欄界 */
-    var maxCols = opts.maxCols || 8;
+    var maxCols = opts.maxCols || 64; /* #387 取消 8 欄上限（64 僅防爆） */
     if (cols.length > maxCols) cols = cols.slice(0, maxCols - 1)
       .concat([{ x: cols[maxCols - 1].x, right: cols[cols.length - 1].right }]);
     function colOf(it) {
+      if (gridCols) {
+        var cx = it.x + it.w / 2;
+        for (var k = 0; k < cols.length; k++)
+          if (cx >= cols[k].x - 1 && cx <= cols[k].right + 1) return k;
+        return cx < cols[0].x ? 0 : cols.length - 1;
+      }
       var ci = 0, best = 1e18, right = it.x + it.w;
       cols.forEach(function (c, k) {
         var d = Math.min(Math.abs(c.x - it.x), Math.abs(c.right - right) + 4);
@@ -197,9 +393,10 @@
           italic: list.some(function (i) { return i.italic; }),
           strike: list.some(function (i) { return i.strike; }),
           size: Math.max.apply(null, list.map(function (i) { return i.size || 11; }).concat([11])),
-          color: first.color, fill: first.fill || (isHeader ? 'F2F2F2' : null),
+          color: first.color, fill: first.fill || fillAtPoint(grid && grid.fills,
+            list.length ? first.x + first.w / 2 : 0, list.length ? first.y + first.h / 2 : 0),
           align: first.align,
-          border: nonEmpty >= 2 ? (isHeader ? 'bottom' : 'bottom-light') : null,
+          border: gridCols ? 'all' : (nonEmpty >= 2 ? (isHeader ? 'bottom' : 'bottom-light') : null),
           wrap: true
         });
       });
@@ -217,7 +414,7 @@
     });
     var colWidths = cols.map(function (c, k) {
       var nextX = k + 1 < cols.length ? cols[k + 1].x : Math.max(c.right, pageW);
-      var pt = Math.max(42, nextX - c.x);
+      var pt = gridCols ? Math.max(24, c.right - c.x) : Math.max(42, nextX - c.x);
       return Math.min(72, Math.max(12, Math.round(pt / 6.4 * 10) / 10));
     });
     return { rows: out, cols: cols.length,
@@ -227,9 +424,46 @@
   }
   /* 文字/OCR 項目 -> 可直接餵 buildXlsx 的樣式工作表 */
   function itemsToSheet(items, opts) {
-    var t = itemsToTable(items, opts);
-    return { rows: t.styledRows, plainRows: t.rows, colWidths: t.colWidths,
-      rowHeights: t.rowHeights, merges: t.merges, cols: t.cols };
+    opts = opts || {};
+    var blocks = segmentBlocks(items, opts);
+    if (blocks.length <= 1) {
+      var t = itemsToTable(items, opts);
+      return { rows: t.styledRows, plainRows: t.rows, colWidths: t.colWidths,
+        rowHeights: t.rowHeights, merges: t.merges, cols: t.cols };
+    }
+    /* #387 先切區塊再轉：各區塊自己的欄位，上下堆疊，窄區塊合併跨欄 */
+    var tables = blocks.map(function (b) {
+      return itemsToTable(b.items, Object.assign({}, opts,
+        b.inGrid ? {} : { grid: null, shapes: null }));
+    }).filter(function (t) { return t.rows.length; });
+    var cols = Math.max.apply(null, tables.map(function (t) { return t.cols; }).concat([1]));
+    var widest = tables.reduce(function (a, t) { return t.cols > a.cols ? t : a; }, tables[0]);
+    var rows = [], plainRows = [], rowHeights = [], merges = [];
+    tables.forEach(function (t, ti) {
+      if (ti > 0) {
+        rows.push(Array.from({ length: cols }, function () { return styledCell('', {}); }));
+        plainRows.push(Array.from({ length: cols }, function () { return ''; }));
+        rowHeights.push(8);
+      }
+      var base = rows.length;
+      t.merges.forEach(function (m) {
+        merges.push({ r: base + m.r, c: m.c, rowSpan: m.rowSpan, colSpan: m.colSpan });
+      });
+      t.styledRows.forEach(function (r, ri) {
+        var plain = t.rows[ri].slice();
+        var cells = r.slice();
+        var nonEmpty = plain.filter(function (c) { return c; }).length;
+        if (t.cols < cols && nonEmpty === 1)
+          merges.push({ r: rows.length, c: 0, rowSpan: 1, colSpan: cols });
+        while (cells.length < cols) { cells.push(styledCell('', {})); plain.push(''); }
+        rows.push(cells); plainRows.push(plain);
+        rowHeights.push(t.rowHeights[ri] || 18);
+      });
+    });
+    var colWidths = widest.colWidths.slice();
+    while (colWidths.length < cols) colWidths.push(16);
+    return { rows: rows, plainRows: plainRows, colWidths: colWidths,
+      rowHeights: rowHeights, merges: merges, cols: cols };
   }
   /* AI 文件結構 -> 樣式工作表：全部區塊照順序排（標題/段落/表格），
      不再只取第一個表格丟掉抬頭、客戶、總計（#238 報價單範例）。 */
@@ -809,7 +1043,8 @@
     structureToSheet: structureToSheet, styledCell: styledCell,
     mergeAiStylesIntoSheet: mergeAiStylesIntoSheet,
     mergeAiStylesIntoBlocks: mergeAiStylesIntoBlocks, normMatchText: normMatchText,
-    repairDocBlocks: repairDocBlocks, AI_RETRY_SUFFIX: AI_RETRY_SUFFIX,
+    repairDocBlocks: repairDocBlocks, extractGridLines: extractGridLines,
+    gridTableRegion: gridTableRegion, segmentBlocks: segmentBlocks, AI_RETRY_SUFFIX: AI_RETRY_SUFFIX,
     docJsonSchema: docJsonSchema, comparePrompt: comparePrompt,
     parseCompareFixes: parseCompareFixes, applyCompareFixes: applyCompareFixes, sanitizeStyle: sanitizeStyle, sanitizeCell: sanitizeCell, cleanOcrItems: cleanOcrItems, };
   global.AiConvertCore = api;

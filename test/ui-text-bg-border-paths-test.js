@@ -63,12 +63,12 @@ app.whenReady().then(async () => {
     const tb=document.querySelector('.te-toolbar');
     if(!tb) return {ok:false};
     const has=!!tb.querySelector('.te-bg')&&!!tb.querySelector('.te-bg-none')&&
-      !!tb.querySelector('.te-border-on')&&!!tb.querySelector('.te-border')&&
+      !!tb.querySelector('.te-border-on')&&!!(tb.querySelector('.te-border')||tb.querySelector('.te-color'))&&
       !!tb.querySelector('.te-border-w');
     const bgI=tb.querySelector('.te-bg');
     if(${JSON.stringify(bg)}==='transparent') tb.querySelector('.te-bg-none').click();
     else { bgI.value=${JSON.stringify(bg)}; bgI.dispatchEvent(new Event('input',{bubbles:true})); }
-    const bI=tb.querySelector('.te-border');
+    const bI=tb.querySelector('.te-border')||tb.querySelector('.te-color');
     bI.value=${JSON.stringify(border)}; bI.dispatchEvent(new Event('input',{bubbles:true}));
     const wI=tb.querySelector('.te-border-w');
     wI.value=${JSON.stringify(String(width))}; wI.dispatchEvent(new Event('input',{bubbles:true}));
@@ -169,6 +169,53 @@ app.whenReady().then(async () => {
     await ev(`(()=>{const a=window.AppBridge.pages[0].anns.find(x=>x.type==='note');
       a.bg='#b2dfdb'; a.borderColor='#00695c'; a.lineWidth=2;
       window.AppBridge.drawOverlay();})()`);
+
+    // #376 真實滑鼠選色：開全域選色器點色票，不得結束編輯、顏色即時套用
+    const clickAt = async (sel) => {
+      const pt = await ev(`(()=>{const e=document.querySelector(${JSON.stringify(sel)});
+        if(!e) return null; const r=e.getBoundingClientRect();
+        return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
+      if (!pt) return false;
+      wc.sendInputEvent({ type: 'mouseMove', x: pt.x, y: pt.y });
+      await sleep(120);
+      wc.sendInputEvent({ type: 'mouseDown', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+      await sleep(180);
+      wc.sendInputEvent({ type: 'mouseUp', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+      await sleep(350);
+      return true;
+    };
+    await ev(`window.AppBridge.inlineNewText(0, 60, 700, {})`);
+    await sleep(400);
+    await ev(`document.querySelector('.te-editor').innerText='選色器路徑'`);
+    await clickAt('.te-toolbar .te-color');
+    const popOpen = await ev(`!!document.querySelector('.color-picker-pop')`);
+    const cellColor = await ev(`(()=>{const c=[...document.querySelectorAll('.cp-cell')]
+      .find(x=>x.dataset.color==='#d32f2f')||document.querySelectorAll('.cp-cell')[30];
+      return c?c.dataset.color:null;})()`);
+    await clickAt(`.cp-cell[data-color="${cellColor}"]`);
+    const afterColor = await ev(`(()=>{const ed=document.querySelector('.te-editor');
+      return {open:!!ed,color:ed?getComputedStyle(ed).color:null};})()`);
+    await clickAt('.te-toolbar .te-bg');
+    const bgCell = await ev(`(()=>{const c=[...document.querySelectorAll('.cp-cell')]
+      .find(x=>x.dataset.color==='#ffee58')||document.querySelectorAll('.cp-cell')[10];
+      return c?c.dataset.color:null;})()`);
+    await clickAt(`.cp-cell[data-color="${bgCell}"]`);
+    const afterBg = await ev(`(()=>{const w=document.querySelector('.te-wrap');
+      return {open:!!w,bg:w?getComputedStyle(w).backgroundColor:null};})()`);
+    const hexRgb = (h) => 'rgb(' + [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)).join(', ') + ')';
+    check('#376 選色器點色票不結束編輯、文字色即時套用',
+      popOpen && afterColor.open && afterColor.color === hexRgb(cellColor),
+      JSON.stringify({ popOpen, cellColor, afterColor }));
+    check('#376 選色器點色票背景色即時套用',
+      afterBg.open && afterBg.bg === hexRgb(bgCell),
+      JSON.stringify({ bgCell, afterBg }));
+    await ev(`document.querySelector('.te-toolbar .te-done').click()`);
+    await sleep(300);
+    a = await ev(`(()=>{const x=window.AppBridge.pages[0].anns
+      .find(v=>v.text&&v.text.includes('選色器路徑'));
+      return x?{color:x.color,bg:x.bg}:null;})()`);
+    check('#376 完成後文字色/背景色寫入標註',
+      a && a.color === cellColor && a.bg === bgCell, JSON.stringify(a));
 
     // 畫面像素：新增文字背景在 overlay 真的有畫（取 ann 中心附近像素）
     const pixel = await ev(`(()=>{window.AppBridge.drawOverlay();
