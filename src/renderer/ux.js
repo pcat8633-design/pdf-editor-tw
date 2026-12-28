@@ -399,7 +399,7 @@
       const otherDocs = (B.docs || []).map((d, di) => ({ d, di }))
         .filter(x => x.di !== B.activeDoc);
       const crossItems = [
-        { label: '複製所選 ' + selIdx.length + ' 頁（完整頁面，可貼到其他 PDF）',
+        { label: '複製所選 ' + selIdx.length + ' 頁到剪貼簿（Ctrl+V 貼到其他 PDF）',
           fn: () => B.actions.copyPages && B.actions.copyPages(selIdx) },
         ...(B.actions.hasPageClipboard && B.actions.hasPageClipboard()
           ? [{ label: '貼上複製的頁面（在此頁後）',
@@ -418,7 +418,7 @@
         '-',
         ...insertItems(idx, '在此頁後'),
         '-',
-        { label: '複製此頁', fn: () => B.actions.v6DupPage && B.actions.v6DupPage() },
+        { label: '複製此頁到剪貼簿（Ctrl+V 貼到其他 PDF）', fn: () => B.actions.copyPages && B.actions.copyPages([idx]) },
         { label: '旋轉此頁', fn: () => B.actions.rotate && B.actions.rotate() },
         { label: '刪除此頁', fn: () => B.actions.delpage && B.actions.delpage() },
         { label: '擷取頁面…', fn: () => B.actions.extract && B.actions.extract() },
@@ -557,6 +557,13 @@
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
     if (!$('#modal-back').hidden) return;
     const a = selectedAnn();
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' &&
+        (thumbSel.size || (e.target.closest && e.target.closest('#side-thumbs')))) {
+      e.preventDefault();
+      const sel = thumbSel.size ? [...thumbSel].sort((x, y) => x - y) : [B.current];
+      if (B.actions.copyPages) B.actions.copyPages(sel);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') { e.preventDefault(); if (B.actions.pasteClipboard) B.actions.pasteClipboard(); return; }
     if (e.key === 'Escape') {
       if (B.tool !== 'select') B.setTool('select');

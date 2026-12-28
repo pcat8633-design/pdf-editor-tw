@@ -280,8 +280,8 @@ const ctxEvent = target => ({
       if (!kind) keys.push('NO-IDENT:' + panel);
     }
   }
-  check('index.html 功能區按鈕 >=228 顆（AI Agent 兩入口取消 #342）且鍵全唯一、都有識別',
-    keys.length >= 228 && new Set(keys).size === keys.length &&
+  check('index.html 功能區按鈕 >=225 顆（AI Agent 兩入口取消 #342、總結三按鈕移除）且鍵全唯一、都有識別',
+    keys.length >= 225 && new Set(keys).size === keys.length &&
     !keys.some(k => k.startsWith('NO-IDENT')),
     keys.length + ' 顆');
 

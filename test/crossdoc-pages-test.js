@@ -15,5 +15,9 @@ check('插入位置指示線', css.includes('.thumb.drop-before') && css.include
 check('右鍵複製到其他文件', ux.includes('複製所選') && ux.includes('到其他文件'));
 check('Shift範圍多選', ux.includes('thumbAnchor'));
 check('原文件保留說明', app.includes('原文件保留'));
+check('Tauri攔截HTML5改指標拖曳', app.includes("div.draggable = false") && app.includes("'pointerdown'") && app.includes('thumb-drag-ghost'));
+check('指標拖曳放開複製到分頁文件', app.includes('copyPagesToDoc(fromDoc, sel, toIdx, null)'));
+check('Ctrl+V跨分頁貼頁面標記', app.includes('PWD-Editor頁面剪貼簿:') && app.includes('pastePagesFromClipboard(current + 1)'));
+check('右鍵複製此頁改跨文件剪貼簿', ux.includes('複製此頁到剪貼簿'));
 console.log(pass + '/' + (pass + fail) + ' PASS');
 process.exit(fail ? 1 : 0);

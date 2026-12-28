@@ -454,7 +454,11 @@ function copyPagesToClipboard(indices) {
   const items = pageItemsFromDoc(d, sorted);
   if (!items.length) return 0;
   pageClipboard = { name: d.name, items };
-  status('已複製 ' + items.length + ' 頁（完整頁面含註解），可切到其他 PDF 貼上');
+  /* 系統剪貼簿寫標記：Ctrl+V 時辨認是頁面剪貼簿；使用者之後複製
+     外部圖片/文字標記就被蓋掉，不會誤貼頁面。 */
+  if (window.api.clipboardText)
+    window.api.clipboardText('PWD-Editor頁面剪貼簿:' + items.length + '頁').catch(() => {});
+  status('已複製 ' + items.length + ' 頁（完整頁面含註解），切到其他 PDF 按 Ctrl+V 貼上');
   return items.length;
 }
 async function pastePagesFromClipboard(at) {
@@ -2191,10 +2195,110 @@ function buildThumbs() {
   pages.forEach((pg, i) => {
     const div = document.createElement('div');
     div.className = 'thumb' + (i === current ? ' current' : '');
-    div.draggable = true;
+    div.draggable = false; /* #353 Tauri 原生拖放攔截 HTML5 drag，改指標拖曳 */
     div.dataset.index = i;
     div.innerHTML = '<canvas width="' + thumbSize + '" height="180"></canvas><div class="pnum">第 ' + (i + 1) + ' 頁</div>';
-    div.addEventListener('click', () => goPage(i));
+    div.addEventListener('click', () => {
+      if (Date.now() - (window.__thumbDraggedAt || 0) < 300) return;
+      goPage(i);
+    });
+    /* #353 指標拖曳：Tauri（Windows）dragDropEnabled 預設開會攔截
+       HTML5 dragstart/drop，Electron 測得過、實機拖不動。改用
+       pointerdown/move/up 自行拖曳，保留原生檔案拖放開啟。 */
+    div.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const sel = window.__thumbSel && window.__thumbSel.has(i)
+        ? [...window.__thumbSel].sort((a, b) => a - b) : [i];
+      const startX = e.clientX, startY = e.clientY;
+      let started = false, ghost = null, tabEl = null, thumbEl = null, after = false;
+      const fromDoc = activeDoc; let hoverTab = -1, hoverTimer = null;
+      const clearHi = () => {
+        document.querySelectorAll('.doctab.drop-target').forEach(t => t.classList.remove('drop-target'));
+        document.querySelectorAll('.thumb.drop-before,.thumb.drop-after')
+          .forEach(t => t.classList.remove('drop-before', 'drop-after'));
+        tabEl = null; thumbEl = null;
+      };
+      const onMove = ev => {
+        if (!started && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+        if (!started) {
+          started = true;
+          ghost = document.createElement('div');
+          ghost.className = 'thumb-drag-ghost';
+          ghost.textContent = '複製 ' + sel.length + ' 頁到其他文件';
+          document.body.style.cursor = 'grabbing';
+          document.body.appendChild(ghost);
+          status('拖曳 ' + sel.length + ' 頁：放到其他文件分頁＝複製過去，放到縮圖之間＝改頁序');
+        }
+        ev.preventDefault();
+        ghost.style.left = (ev.clientX + 12) + 'px';
+        ghost.style.top = (ev.clientY + 12) + 'px';
+        clearHi();
+        const under = document.elementFromPoint(ev.clientX, ev.clientY);
+        tabEl = under && under.closest ? under.closest('.doctab') : null;
+        if (tabEl) {
+          tabEl.classList.add('drop-target');
+          /* 懸停另一文件分頁 700ms 自動切過去，可再放到縮圖之間指定插入位置；
+             直接放開＝插到該文件最後（參考操作對照） */
+          const ti2 = [...document.querySelectorAll('#doctabs .doctab')].indexOf(tabEl);
+          if (ti2 >= 0 && ti2 !== activeDoc && ti2 !== hoverTab) {
+            hoverTab = ti2;
+            clearTimeout(hoverTimer);
+            hoverTimer = setTimeout(() => { if (started) switchDoc(ti2); }, 700);
+          }
+          return;
+        }
+        hoverTab = -1; clearTimeout(hoverTimer);
+        thumbEl = under && under.closest ? under.closest('.thumb') : null;
+        if (thumbEl) {
+          const r = thumbEl.getBoundingClientRect();
+          after = ev.clientY > r.top + r.height / 2;
+          thumbEl.classList.add(after ? 'drop-after' : 'drop-before');
+        }
+      };
+      const onUp = async ev => {
+        document.removeEventListener('pointermove', onMove, true);
+        document.removeEventListener('pointerup', onUp, true);
+        document.removeEventListener('pointercancel', onUp, true);
+        clearTimeout(hoverTimer);
+        document.body.style.cursor = '';
+        if (!started) return;
+        window.__thumbDraggedAt = Date.now();
+        const dropTab = tabEl, dropThumb = thumbEl, dropAfter = after;
+        clearHi();
+        if (ghost) ghost.remove();
+        if (ev.type === 'pointercancel') return;
+        if (dropTab) {
+          const toIdx = [...document.querySelectorAll('#doctabs .doctab')].indexOf(dropTab);
+          if (toIdx === activeDoc) { status('這是目前文件，拖到縮圖之間可改頁序'); return; }
+          if (toIdx >= 0) await copyPagesToDoc(fromDoc, sel, toIdx, null);
+          return;
+        }
+        if (dropThumb) {
+          const ti = parseInt(dropThumb.dataset.index, 10);
+          if (isNaN(ti)) return;
+          const insertAt = ti + (dropAfter ? 1 : 0);
+          if (fromDoc !== activeDoc) {
+            await copyPagesToDoc(fromDoc, sel, activeDoc, insertAt);
+            return;
+          }
+          if (sel.length === 1 && sel[0] === ti) return;
+          pushHistory();
+          const moved = sel.map(x => pages[x]);
+          const before = sel.filter(x => x < insertAt).length;
+          sel.slice().reverse().forEach(x => pages.splice(x, 1));
+          const at = Math.max(0, Math.min(pages.length, insertAt - before));
+          pages.splice(at, 0, ...moved);
+          current = at;
+          refreshAll();
+          status(moved.length > 1
+            ? moved.length + ' 頁已移到第 ' + (at + 1) + ' 頁起'
+            : '頁面已移動到第 ' + (at + 1) + ' 頁');
+        }
+      };
+      document.addEventListener('pointermove', onMove, true);
+      document.addEventListener('pointerup', onUp, true);
+      document.addEventListener('pointercancel', onUp, true);
+    });
     div.addEventListener('dragstart', e => {
       /* 多選中拖任一張＝整批一起拖；未多選＝單頁 */
       const sel = window.__thumbSel && window.__thumbSel.has(i)
@@ -2439,7 +2543,7 @@ function renderOutline() {
     div.setAttribute('aria-selected', selectedBookmarks.has(i) ? 'true' : 'false');
     div.dataset.bmIndex = i;
     div.tabIndex = 0;
-    div.draggable = true;
+    div.draggable = false; /* #353 Tauri 原生拖放攔截 HTML5 drag，改指標拖曳 */
     div.title = '拖曳：上下改順序、原地往左升層/往右降層（整棵子樹一起搬，放回自己或空白處也生效）；上緣=移到前面、中間=成為子書籤、下緣=移到後面；Tab/Shift+Tab 改層級';
     div.style.paddingLeft = (10 + depth * 16) + 'px';
     const toggle = document.createElement('span');
@@ -6222,6 +6326,11 @@ async function copySelectedImage() {
 async function pasteClipboardAt(pageIdx, px, py) {
   if (!pages.length) { status('請先開啟 PDF'); return null; }
   const clip = await window.api.clipboardRead().catch(() => null);
+  /* #353 Ctrl+V 跨分頁貼頁面：標記在或系統剪貼簿空且有頁面剪貼簿 */
+  if (pageClipboard && (!clip || (!clip.imageDataUrl &&
+      (!(clip.text || '').trim() || (clip.text || '').startsWith('PWD-Editor頁面剪貼簿:'))))) {
+    return pastePagesFromClipboard(current + 1);
+  }
   if (!clip || (!clip.imageDataUrl && !(clip.text || '').trim())) { status('剪貼簿是空的，請先複製圖片或文字'); return null; }
   const pi = pageIdx == null ? current : pageIdx;
   const page = pages[pi]; const dims = (page.blank || page.imageDataUrl ? { w: page.w, h: page.h } : (sources[page.src] && sources[page.src].dims[page.srcIndex])) || curDims || { w: 595, h: 842 };
@@ -8033,6 +8142,8 @@ Object.assign(actions, {
         const { items } = await pageText(pg);
         texts = items.filter(it => it.str && it.str.trim()).map(it => ({
           text: it.str, x: it.transform[4], y: it.transform[5],
+          fontName: it.fontName || '',
+          rotation: Math.atan2(it.transform[1], it.transform[0]) * 180 / Math.PI,
           height: Math.abs(it.transform[3]) || it.height || 10 }));
       }
       if (!shapes.length && !texts.length) {
@@ -8045,13 +8156,13 @@ Object.assign(actions, {
       }
       const ok = await showModal('PDF 轉 DWG/DXF',
         '<div class="row"><label>輸出格式</label><select id="cad-out">' +
-        '<option value="dxf" selected>DXF</option><option value="dwg">DWG（需 ODA File Converter）</option></select></div>' +
+        '<option value="dxf" selected>DXF</option><option value="dwg">DWG（需自行安裝 ODA File Converter，非商業用途免費）</option></select></div>' +
         '<div class="row"><label>座標單位</label><select id="cad-unit">' +
         ['mm', 'cm', 'm'].map(u => '<option value="' + u + '"' +
           ((prefs.cadScaleUnit || 'mm') === u ? ' selected' : '') + '>' + u + '</option>').join('') +
         '</select></div>' +
         '<p class="hint">本頁向量形狀 ' + shapes.length + ' 個、文字 ' + texts.length +
-        ' 段，照 PDF 座標轉換（曲線以控制點折線近似，近圓形狀擬合真圓）。' +
+        ' 段，照 PDF 座標轉換（顏色線寬圖層、真曲線 SPLINE、填色 HATCH、文字樣式保留）。' +
         '原 PDF 不會刪除或覆寫；同名輸出自動改新檔名。</p>');
       if (!ok) return;
       const unit = $('#cad-unit').value || 'mm';
@@ -8090,7 +8201,7 @@ Object.assign(actions, {
           '本頁內容串流超過讀取上限，超過部分的形狀與文字沒有轉換；可在偏好設定調高上限後重轉。');
       if (wantDwg && !saved.endsWith('.dwg'))
         diag.add('normalized', 'dwg-fallback-dxf', 'DWG 改存 DXF',
-          '沒有可用的 ODA File Converter 封裝 DWG，已誠實改存 DXF，內容相同。');
+          '沒有可用的 ODA File Converter 封裝 DWG，已誠實改存 DXF，內容相同。ODA 非會員僅供非商業用途，商業使用需其授權。');
       await showModal('PDF 轉 DWG/DXF 完成',
         '<p>檔案已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
         '<p class="hint">' + esc(note) + '</p>' + conversionLossHtml(diag.list(), {
@@ -8138,7 +8249,7 @@ Object.assign(actions, {
       '<option value="dxf">DXF 圖塊</option>' +
       '<option value="both" selected>DXF 圖塊＋AutoCAD script</option>' +
       '<option value="scr">AutoCAD script</option>' +
-      '<option value="dwg">DWG（需 ODA File Converter）</option></select></div>' +
+      '<option value="dwg">DWG（需自行安裝 ODA File Converter，非商業用途免費）</option></select></div>' +
       '<div class="row"><label>物體類型</label><select id="icb-kind">' +
       '<option value="general" selected>通用物體</option>' +
       '<option value="equipment">水處理設備</option>' +
@@ -8239,7 +8350,7 @@ Object.assign(actions, {
         diag.add('info', 'ai-note', '本地 AI 使用情形', aiNote + '。');
       if (icbOutput === 'dwg' && !saved.endsWith('.dwg'))
         diag.add('normalized', 'dwg-fallback-dxf', 'DWG 改存 DXF',
-          '沒有可用的 ODA File Converter 封裝 DWG，已誠實改存 DXF，內容相同。');
+          '沒有可用的 ODA File Converter 封裝 DWG，已誠實改存 DXF，內容相同。ODA 非會員僅供非商業用途，商業使用需其授權。');
       await showModal('圖片轉圖塊完成',
         '<p>圖塊檔案已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
         '<p class="hint">圖塊「' + esc(r.block.name) + '」：外形 ' + r.stats.outline + ' 條、細節 ' +
@@ -8673,7 +8784,7 @@ Object.assign(actions, {
     /* wang 2026-12-28：關於框加上 GitHub repo 網址（#335）。
        點選走既有 openExternal 用系統瀏覽器開啟，不在 WebView 內導航。 */
     const repoUrl = 'https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor';
-    await showModal('關於 PWD-Editor v12.10.37',
+    await showModal('關於 PWD-Editor v12.10.38',
       '<p>PWD-Editor（PingtungWanDan PDF Editor），原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p>GitHub 專案網址：<a href="#" id="about-repo-link" class="about-repo-link">' + repoUrl + '</a></p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +

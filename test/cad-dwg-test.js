@@ -228,9 +228,10 @@ const lossPdf = Cad.pdfVectorToDxf([
     segments: [{ op: 'c', pts: [[0,0],[5,5],[10,0]] }] }
 ], [{ text: '', x: 0, y: 0 }, { text: '客廳', x: 1, y: 2, height: 12 }], { unit: 'mm' });
 const pdfCodes = lossPdf.diagnostics.map(d => d.code);
-check('PDF轉CAD遺失清單齊全', ['degenerate-shape','empty-text','curve-polyline',
-  'fill-lost','clip-lost','shape-style','text-style','layer-name-sanitized',
-  'unit-converted'].every(c => pdfCodes.includes(c)), pdfCodes.join(','));
+check('PDF轉CAD遺失清單齊全', ['degenerate-shape','empty-text',
+  'clip-lost','hatch-boundary','text-style','layer-name-sanitized',
+  'unit-converted'].every(c => pdfCodes.includes(c)) &&
+  !['curve-polyline','fill-lost','shape-style'].some(c => pdfCodes.includes(c)), pdfCodes.join(','));
 const diagApp = read('src/renderer/app.js');
 check('完成視窗顯示遺失清單', diagApp.includes('conversionLossHtml') &&
   diagApp.includes('轉換遺失清單') && diagApp.includes('複製清單'));
@@ -286,6 +287,27 @@ check('儲存 log 英俄字典同步',
   ['儲存 log', '轉換紀錄', '轉換類型', '來源檔案', '輸出檔案', '遺失摘要',
    '轉換 log 已儲存：', '已取消儲存 log', '儲存 log 失敗：']
     .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
+
+
+/* DXF 品質：顏色線寬圖層/SPLINE/HATCH/文字樣式/裁切（wang 3229 近似回歸） */
+const q = Cad.pdfVectorToDxf([{ points: [[0,0],[72,0],[72,72]], closed: true,
+  paint: 'fillStroke', stroke: [1,0,0], fill: [0,0,1], lineWidth: 2, layer: 'WALL',
+  dash: { array: [6,3], phase: 0 },
+  segments: [{op:'m',pts:[[0,0]]},{op:'c',pts:[[24,72],[48,72],[72,0]]},{op:'l',pts:[[72,72]]},{op:'h',pts:[]}]},
+  { points: [[200,200],[210,200]], closed: false, paint: 'stroke', layer: 'WALL',
+    bbox: [200,200,10,0], clipRect: [0,0,100,100], hasClip: true,
+    segments: [{op:'m',pts:[[200,200]]},{op:'l',pts:[[210,200]]}] }],
+  [{ text: 'A1', x: 0, y: 0, height: 12, fontName: 'Arial', rotation: 30, color: [0,1,0] }], { unit: 'mm' });
+check('DXF 真曲線 SPLINE', q.dxf.includes('\nSPLINE\n'));
+check('DXF 填色 HATCH SOLID', q.dxf.includes('\nHATCH\n') && q.dxf.includes('SOLID'));
+check('DXF 真色與線寬寫入', q.dxf.includes('\n420\n16711680') && /\n370\n71/.test(q.dxf));
+check('DXF 圖層與線型表', q.dxf.includes('WALL') && q.dxf.includes('LTYPE') && q.dxf.includes('PDF-DASH'));
+check('DXF 文字樣式旋轉顏色', q.dxf.includes('STYLE') && q.dxf.includes('Arial') && q.dxf.includes('\n50\n30'));
+check('DXF 不再報顏色曲線填色遺失', !q.diagnostics.some(d => ['shape-style','curve-polyline','fill-lost','text-style'].includes(d.code)),
+  JSON.stringify(q.diagnostics.map(d=>d.code)));
+check('DXF 裁切外形狀跳過', q.diagnostics.some(d => d.code === 'clipped-out'));
+const appSrc = read('src/renderer/app.js');
+check('ODA 非商業授權明說', appSrc.includes('非商業用途免費') && appSrc.includes('商業使用需其授權'));
 
 console.log(`\ncad-dwg: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

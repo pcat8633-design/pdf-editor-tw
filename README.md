@@ -24,7 +24,8 @@
 
 | 版本 | 說明 |
 | --- | --- |
-| **[v12.10.37（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.37)** | 整合八件（#352、#354、#356、#360、#361、#362、#363、#364）：翻譯進度條間距、跨 PDF 拖曳／複製完整頁面（單頁／多選）、既有向量線條選取拖曳縮放改色、功能列收合滑鼠浮動展開、下載確認框只顯示已選輔助檔、按鈕減少空白、Windows 內建字型、加速與 LoRA 以 llama.cpp 實際載入判斷＋下載前相容檢查。詳見 [RELEASE-v12.10.37.md](RELEASE-v12.10.37.md) |
+| **[v12.10.38（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.38)** | 整合五件（#365、#367、#368、#369、#371）：跨 PDF 拖頁實機修復（指標拖曳＋Ctrl+C/V 跨分頁）、輔助檔不列主模型＋補下載卡片不直排、移除總結文件／總結頁面範圍／AI 結果面板三按鈕、翻譯取代頁數框統一樣式、DXF 品質（真色線寬圖層、真曲線 SPLINE、填色 HATCH、文字樣式；ODA 非商業免費明說）。詳見 [RELEASE-v12.10.38.md](RELEASE-v12.10.38.md) |
+| **[v12.10.37](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.37)** | 整合八件（#352、#354、#356、#360、#361、#362、#363、#364）：翻譯進度條間距、跨 PDF 拖曳／複製完整頁面（單頁／多選）、既有向量線條選取拖曳縮放改色、功能列收合滑鼠浮動展開、下載確認框只顯示已選輔助檔、按鈕減少空白、Windows 內建字型、加速與 LoRA 以 llama.cpp 實際載入判斷＋下載前相容檢查。詳見 [RELEASE-v12.10.37.md](RELEASE-v12.10.37.md) |
 | **[v12.10.36](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.36)** | 整合停住批次（#331、#336、#338、#339、#343、#344、#346、#348、#349）：全介面再縮小、頁籤收緊＋AI 面板浮動釘選、標題列只留 PWD-Editor、關於框加 GitHub 網址、無原生標題列三圖示移藍色列、標註箭頭圖框同色、總結／翻譯改名文字翻譯、視覺 mmproj 不再誤報、取消 AI Agent（翻譯取代保留）。詳見 [RELEASE-v12.10.36.md](RELEASE-v12.10.36.md) |
 | **[v12.10.35](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.35)** | 本批完整版：v12.10.34 七件＋標題列與歡迎頁品牌圖示改與程式圖示一致（台灣形狀＋萬丹亮黃，#327）。詳見 [RELEASE-v12.10.35.md](RELEASE-v12.10.35.md) |
 | **[v12.10.34](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.34)** | 整合停住批次（#312、#314、#316、#318、#322、#323、#324）：CAD 轉換遺失清單＋儲存 log 多語言、貼上剪貼簿原生讀取、首頁選單分類整理、下拉箭頭回主按鈕正下方、其他頁籤 3 問題修正、列印亂碼修正、上方空間緊湊化。詳見 [RELEASE-v12.10.34.md](RELEASE-v12.10.34.md) |
