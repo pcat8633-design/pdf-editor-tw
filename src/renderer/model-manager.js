@@ -118,6 +118,14 @@ function fmtNum(n) { return (Number(n) || 0).toLocaleString('zh-TW'); }
 function classifyModelFile(name, gguf) {
   /* #359 檔頭優先：檔名沒關鍵字、檔頭確認是 LoRA/加速/mmproj 也認得；
      檔頭讀不到才退回檔名關鍵字。 */
+  const n0 = String(name || '').toLowerCase();
+  const base0 = n0.split('/').pop();
+  /* 明確輔助檔名優先於檔頭 main：mtp-/mmproj-/dflash- 開頭的草稿/視覺檔
+     檔頭架構與主模型相同，後端會判 main，曾讓輔助檔列成主模型卡（wang 實機）。 */
+  if (/^mmproj([/_.-]|$)/.test(base0)) return { kind: 'aux', auxType: 'mmproj', label: '視覺 mmproj' };
+  if (/^dflash\d*([/_.-]|$)/.test(base0)) return { kind: 'aux', auxType: 'dflash', label: 'DFlash 草稿模型' };
+  if (/^mtp([/_.-]|$)/.test(base0) || n0.includes('/mtp/') || /mtp[-_]draft|draft[-_]mtp/.test(n0))
+    return { kind: 'aux', auxType: 'mtp', label: 'MTP 草稿模型' };
   const hk = gguf && gguf.auxKind;
   if (hk === 'lora' || hk === 'adapter')
     return { kind: 'aux', auxType: 'adapter', label: 'LoRA 適配器' };
@@ -1168,8 +1176,6 @@ function auxDownloadHtml(pairs, model) {
       '<input type="checkbox" data-aux-sup="' + i + '">' +
       '<span class="aux-dl-main"><b>' + esc(x.file.name) + '</b>' +
       '<small>' + esc(notes.join('・')) + '</small></span>' +
-      (x.compat ? '<span class="aux-dl-compat">' + compatBadgeHtml(x.compat) +
-        ' ' + esc(compatText(x.compat)) + '</span>' : '') +
       '<span class="aux-dl-meta"><span class="aux-dl-size">' + fmtBytes(x.file.size) + '</span>' +
       compatBadgeHtml(x.compat) +
       (x.recommended ? '<span class="aux-dl-badge">★ 建議下載</span>' : '') + '</span></label>';
@@ -1695,7 +1701,7 @@ function downloadConfirmHtml(opts) {
       '<span class="aux-dl-main"><b>' + esc(x.file.name) + '</b>' +
       '<small>' + esc(notes.join('・')) + '</small></span>' +
       '<span class="aux-dl-meta"><span class="aux-dl-size">' +
-      fmtBytes(x.file.size) + '</span>' +
+      fmtBytes(x.file.size) + '</span>' + compatBadgeHtml(x.compat) +
       (x.recommended ? '<span class="aux-dl-badge">★ 建議下載</span>' : '') +
       '</span></label>';
   };

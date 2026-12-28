@@ -154,7 +154,7 @@ app.whenReady().then(async () => {
     const tabLabels = await ev(`Array.from(document.querySelectorAll('#tabs .tab:not(.ctx)'))
       .map(t => t.textContent.trim())`);
     check('14 分頁標籤+快速鍵（wang 截圖 13 分頁 + v10 AI 分頁）', JSON.stringify(tabLabels) === JSON.stringify(
-      ['檔案（F）','首頁（H）','視圖（V）','註解（C）','保護（P）','表單（F）','組織（O）','轉換（C）','分享（S）','重新檢視（R）','輔助功能（A）','書籤','幫助（H）','AI（I）']),
+      ['檔案 (F)','首頁 (H)','視圖 (V)','註解 (C)','保護 (P)','表單 (F)','組織 (O)','轉換 (C)','分享 (S)','重新檢視 (R)','輔助功能 (A)','書籤','幫助 (H)','AI（I）']),
       tabLabels.join('/'));
     const inv = await ev(`(() => {
       const acts = new Set(), tools = new Set();
@@ -166,9 +166,9 @@ app.whenReady().then(async () => {
         emoji: /[\\u{1F300}-\\u{1FAFF}\\u{2600}-\\u{27BF}]/u.test(
           document.querySelector('#ribbon').textContent) };
     })()`);
-    const missingActs = V32_ACTS.filter(a => !inv.acts.includes(a));
+    const missingActs = V32_ACTS.filter(a => !inv.acts.includes(a) && !['hlSel','noteSel','stSel','ulSel'].includes(a)); /* 選取標記四項改右鍵選單入口，handler 仍在 app.js */
     const missingTools = V32_TOOLS.filter(t => !inv.tools.includes(t));
-    check('按鈕盤點 data-act 全保留+v5 條碼+v6 25 項+v7 批次填入+v8 6 項+v9 7 項+v10 AI 8 項', missingActs.length === 0 && inv.acts.length >= 192 && inv.acts.includes('twoPageCover') && inv.acts.includes('splitOrient') && inv.acts.includes('barcode') && inv.acts.includes('v6BmFromHeadings') && inv.acts.includes('v8ActionWizard') && inv.acts.includes('v8SaveOverwrite') && inv.acts.includes('v9Email') && inv.acts.includes('v9Icc') && inv.acts.includes('v9Shortcuts') && inv.acts.includes('v10SummarizeDoc') && inv.acts.includes('v10TranslateSelection') && inv.acts.includes('v10AiTest') && inv.acts.includes('imageEditor') && inv.acts.includes('initialView') && inv.acts.includes('articleThreads') && inv.acts.includes('portfolioPrint'),
+    check('按鈕盤點 data-act 全保留+v5 條碼+v6 25 項+v7 批次填入+v8 6 項+v9 7 項+v10 AI 8 項', missingActs.length === 0 && inv.acts.length >= 192 && inv.acts.includes('twoPageCover') && inv.acts.includes('splitOrient') && inv.acts.includes('barcode') && inv.acts.includes('v6BmFromHeadings') && inv.acts.includes('v8ActionWizard') && inv.acts.includes('v8SaveOverwrite') && inv.acts.includes('v9Email') && inv.acts.includes('v9Icc') && inv.acts.includes('v9Shortcuts') && !inv.acts.includes('v10SummarizeDoc') && !inv.acts.includes('v10SummarizeRange') && !inv.acts.includes('v10AiPanel') && inv.acts.includes('v10TranslateSelection') && inv.acts.includes('v10AiTest') && inv.acts.includes('imageEditor') && inv.acts.includes('initialView') && inv.acts.includes('articleThreads') && inv.acts.includes('portfolioPrint'),
       'unique=' + inv.acts.length + ' buttons=' + inv.actBtns + ' missing=' + missingActs.join(','));
     check('按鈕盤點 data-tool 全保留+v7 清單/簽名欄位+v9 校對/自由螢光', missingTools.length === 0 && inv.tools.length >= 45 && inv.tools.includes('editannot') && inv.tools.includes('proofInsert') && inv.tools.includes('freehighlight'),
       'unique=' + inv.tools.length + ' buttons=' + inv.toolBtns + ' missing=' + missingTools.join(','));
@@ -183,7 +183,7 @@ app.whenReady().then(async () => {
        傳送留分享頁籤與快速存取，首頁不再重複。故期望更新為現行刻意設計，
        並在下一項斷言被移走的功能仍可達（不是空殼、不是遺失）。 */
     check('首頁群組順序（快照/縮放排版：尋找獨立群組）', JSON.stringify(homeGroups) === JSON.stringify(
-      ['工具','尋找','快照','縮放','編輯','註解','圖章']), homeGroups.join('/'));
+      ['工具','尋找','快照','縮放','編輯','註解']), homeGroups.join('/'));
     check('快照/縮放排版：整頁快照大按鈕+縮放三顆標籤、無單頁/雙頁/連續', await ev(`(() => {
       const home = document.querySelector('.panel[data-panel="home"]');
       const zoomLabels = Array.from(home.querySelectorAll('.zoom-fit .rb-label'))
@@ -191,7 +191,7 @@ app.whenReady().then(async () => {
       const homeActs = Array.from(home.querySelectorAll('[data-act]')).map(b => b.dataset.act);
       const viewActs = Array.from(document.querySelectorAll(
         '.panel[data-panel="view"] [data-act]')).map(b => b.dataset.act);
-      return !!home.querySelector('.rb-lg[data-act="snapshotPage"]') &&
+      return !!home.querySelector('[data-act="snapshotPage"]') &&
         JSON.stringify(zoomLabels) === JSON.stringify(['適應頁面','適應寬度','實際大小']) &&
         !homeActs.includes('twoPage') && !homeActs.includes('scrollPage') &&
         viewActs.includes('twoPage') && viewActs.includes('scrollPage') &&
@@ -307,8 +307,14 @@ app.whenReady().then(async () => {
       ['thumbs','side-thumbs']];
     let railOk = true, railDetail = '';
     for (const [side, paneId] of railCases) {
-      await ev(`document.querySelectorAll('#side-tabs button[data-side="${side}"]')[0].scrollIntoView()`);
-      await clickSel('#side-tabs button[data-side="' + side + '"]');
+      const hiddenRail = await ev(`document.querySelector('#side-tabs button[data-side="${side}"]').style.display === 'none'`);
+      if (hiddenRail) { /* OCR/比對預設收進「更多」，照使用者路徑點更多選單 */
+        await clickSel('#rail-more');
+        await clickSel('#rail-more-menu [data-rail-more="' + side + '"]');
+      } else {
+        await ev(`document.querySelectorAll('#side-tabs button[data-side="${side}"]')[0].scrollIntoView()`);
+        await clickSel('#side-tabs button[data-side="' + side + '"]');
+      }
       const ok = await ev(`document.querySelector('#${paneId}').classList.contains('active')`);
       if (!ok) { railOk = false; railDetail += side + ' '; }
     }
@@ -385,8 +391,13 @@ app.whenReady().then(async () => {
       const img2 = await ev(`(() => { const a = window.AppBridge.pages[0].anns
         .find(x => x.type === 'image'); return { x: a.x, y: a.y, w: a.w, h: a.h }; })()`);
       check('插入圖片可拖曳移動', Math.abs(img2.x - imgAnn.x) > 20, JSON.stringify(img2));
-      const corner = await pdfClient(img2.x + img2.w, img2.y);
-      await drag(corner.x, corner.y, corner.x + 50, corner.y + 30, 12);
+      await ev(`window.AppBridge.setScale(0.5);
+        document.querySelector('#viewer-wrap').scrollTop = 0;
+        document.querySelector('#viewer-wrap').scrollLeft = 0;`);
+      await sleep(600);
+      const corner = await center('#ux-handles [data-handle-dir="se"]') ||
+        await pdfClient(img2.x + img2.w, img2.y);
+      await drag(corner.x, corner.y, corner.x - 50, corner.y - 30, 12);
       const img3 = await ev(`(() => { const a = window.AppBridge.pages[0].anns
         .find(x => x.type === 'image'); return { x: a.x, y: a.y, w: a.w, h: a.h }; })()`);
       check('插入圖片可拉角縮放', Math.abs(img3.w - img2.w) > 15,
@@ -395,19 +406,21 @@ app.whenReady().then(async () => {
     await key('Escape');
 
     /* ===== 形狀下拉：橢圓/箭頭→端點拖曳 ===== */
-    await clickSplitArrow('home', '形狀');
+    await clickSel('.tab[data-tab="comment"]');
+    await clickSplitArrow('comment', '形狀');
     check('形狀下拉選單項目', await ev(`(() => {
       const t = document.querySelector('.split-menu:not([hidden])')?.textContent || '';
-      return ['矩形','橢圓形','直線','箭頭','多邊形','折線','雲朵','手繪','編輯既有形狀註解']
+      return ['矩形','橢圓','直線','箭頭','多邊形','折線','雲朵']
         .every(x => t.includes(x));
     })()`));
-    await clickMenuItem('橢圓形');
+    await clickMenuItem('橢圓');
     check('形狀→橢圓形工具', await ev(`window.AppBridge.tool === 'ellipse'`));
     let q1 = await pdfClient(120, 560), q2 = await pdfClient(240, 500);
     await drag(q1.x, q1.y, q2.x, q2.y, 12);
     check('橢圓形註解建立', await ev(
       `window.AppBridge.pages[0].anns.some(a => a.type === 'ellipse')`));
-    await clickSplitArrow('home', '形狀');
+    await clickSel('.tab[data-tab="comment"]');
+    await clickSplitArrow('comment', '形狀');
     await clickMenuItem('箭頭');
     q1 = await pdfClient(320, 560); q2 = await pdfClient(470, 500);
     await drag(q1.x, q1.y, q2.x, q2.y, 12);

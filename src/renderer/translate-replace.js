@@ -25,7 +25,8 @@ if (trHost) {
     '<option value="page" selected>目前頁</option>' +
     '<option value="range">頁面範圍</option>' +
     '<option value="doc">整份文件</option></select></label>' +
-    '<input id="ai-tr-range" type="text" placeholder="如 1-3,5" style="width:90px" hidden>' +
+    '<label class="ai-tr-field" id="ai-tr-range-field" hidden><span>頁數</span>' +
+    '<input id="ai-tr-range" type="text" placeholder="如 1-3,5"></label>' +
     '<label class="ai-tr-field"><span>譯成</span><select id="ai-tr-lang">' +
     /* #152：與總結/翻譯、AI 對話共用同一份語言清單（含俄文），不再各寫一份 */
     window.LlmCore.LANGUAGES.map(([code, label]) =>
@@ -851,7 +852,7 @@ async function runTranslateReplace() {
 if (trHost) {
   loadTrDocState(B.activeDocId, B.activeDocName);
   $('#ai-tr-scope').addEventListener('change', (e) => {
-    $('#ai-tr-range').hidden = e.target.value !== 'range';
+    $('#ai-tr-range-field').hidden = e.target.value !== 'range';
   });
   $('#ai-tr-lang').addEventListener('change', (e) => {
     /* 切換目標語言：舊預覽是依上一個語言篩選/翻譯的，先清掉，
@@ -876,7 +877,7 @@ async function translateWholeDocReplace() {
   if (window.V10UI && window.V10UI.openAiPane) window.V10UI.openAiPane();
   if (window.V10UI && window.V10UI.showAiTab) window.V10UI.showAiTab('translate');
   const scopeEl = $('#ai-tr-scope'); if (scopeEl) scopeEl.value = 'doc';
-  const rangeEl = $('#ai-tr-range'); if (rangeEl) rangeEl.hidden = true;
+  const rangeEl = $('#ai-tr-range-field'); if (rangeEl) rangeEl.hidden = true;
   trStatus('翻譯整份文件並取代原文中…');
   await makeTranslatePreview();
   if (!trItems || !trItems.some(d => !d.failed)) return;

@@ -146,7 +146,7 @@ app.whenReady().then(async () => {
 
     /* 4) 右鍵選單貼上圖片（點右下空白處） */
     clipboard.writeImage(solidImage(90, 60));
-    labels = await rightClickPaste(0.92, 0.92);
+    labels = await rightClickPaste(0.08, 0.35); /* 右下被浮動屬性面板蓋住，改左上空白 */
     list = await anns();
     check('右鍵貼上圖片：圖片物件真的加入',
       list.length === 4 && list.filter(a => a.type === 'image' && a.hasData).length === 2,

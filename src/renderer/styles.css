@@ -1464,16 +1464,16 @@ body.ribbon-label-icon-only .zoom-fit{min-width:calc(var(--rb-icon-lg)*.9 + 14px
 .aux-dl-tag{background:var(--panel);border:1px solid var(--border);border-radius:999px;
   padding:2px 10px;font-size:12px;color:var(--muted);white-space:nowrap}
 .aux-dl-side{margin-left:auto;font-size:12.5px;color:var(--muted);text-align:right}
-.aux-dl-card{display:flex;align-items:center;gap:14px;padding:13px 16px;margin-bottom:10px;
+.aux-dl-card{display:flex;align-items:flex-start;gap:14px;padding:13px 16px;margin-bottom:10px;
   border:1px solid var(--border);border-radius:12px;cursor:pointer;background:var(--card)}
 .aux-dl-card:hover{background:var(--hover)}
 .aux-dl-card input{width:20px;height:20px;flex:none;cursor:pointer}
 .aux-dl-rec{border-color:var(--accent);background:var(--hover)}
 .aux-dl-on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
-.aux-dl-main{flex:1;min-width:0}
+.aux-dl-main{flex:1 1 auto;min-width:180px}
 .aux-dl-main b{display:block;font-size:14.5px;line-height:1.4;word-break:break-all}
 .aux-dl-main small{display:block;margin-top:3px;font-size:12.5px;line-height:1.5;color:var(--muted)}
-.aux-dl-meta{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.aux-dl-meta{flex:0 1 190px;min-width:0;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 .aux-dl-size{font-weight:700;font-size:14px;white-space:nowrap}
 .aux-dl-badge{background:var(--accent);color:var(--on-accent,#fff);border-radius:999px;
   padding:3px 12px;font-size:12px;font-weight:700;white-space:nowrap}
@@ -2586,3 +2586,16 @@ body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
 #prop-font,.te-font,#ie-text-font{max-width:100%;min-width:0;text-overflow:ellipsis}
 .te-toolbar .te-font{flex:0 1 150px}
 #modal .v8-prefs .row select{min-width:0}
+
+.thumb canvas,.thumb .pnum{-webkit-user-drag:none;pointer-events:none}
+.thumb{touch-action:none;user-select:none}
+.thumb-drag-ghost{position:fixed;z-index:10000;pointer-events:none;background:var(--accent,#1565c0);color:#fff;padding:6px 12px;border-radius:6px;font-size:13px;box-shadow:0 4px 16px rgba(0,0,0,.3)}
+.doctab.drop-target{cursor:copy}
+.thumb{cursor:grab}
+.thumb:active{cursor:grabbing}
+
+/* 翻譯取代範圍/頁數/譯成欄位統一樣式（wang 截圖：下拉與頁數框高度圓角不一致） */
+.ai-tr-controls{align-items:start}
+.ai-tr-field[hidden]{display:none!important}
+.ai-tr-field select,.ai-tr-field input{height:36px;min-height:36px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--card,var(--panel));color:inherit;font:inherit;box-sizing:border-box;width:100%}
+.ai-tr-field>span{line-height:1.4}
