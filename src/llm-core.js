@@ -67,7 +67,7 @@
       chunkChars: Math.max(1000, Math.min(60000,
         parseInt(get('chunkChars', 'llmChunkChars'), 10) || DEFAULTS.chunkChars)),
       stream: get('stream', 'llmStream') !== false,
-      /* #138 結構化任務（翻譯/Agent）可指定低思考強度：部分模型
+      /* #138 結構化任務（翻譯）可指定低思考強度：部分模型
          chat template 預設 xhigh 思考，整批翻譯會長時間無輸出；
          空字串=不送參數（一般對話維持模型預設）。 */
       reasoningEffort: ['none','low','medium','high','xhigh'].indexOf(
@@ -575,7 +575,7 @@
 
   /* #72 視覺看圖：模型名是否多模態（與 model-manager 同判準） */
   function isVisionModelName(name) {
-    return /gemma[-_ ]?[34]|llava|qwen[^ ]*vl|vision|minicpm[-_ ]?v|moondream|pixtral|internvl|smolvlm|[-_]e[24]b[-_]|gpt-4o|gpt-4\.1|gpt-5|claude|gemini/i
+    return /gemma[-_ ]?[34]|llava|qwen[^ ]*vl|vision|minicpm[-_ ]?v|moondream|pixtral|internvl|smolvlm|glimmer|[-_]e[24]b[-_]|gpt-4o|gpt-4\.1|gpt-5|claude|gemini/i
       .test(String(name || ''));
   }
   /* 把頁面圖片掛到最後一則 user 訊息：api/llama 用 OpenAI 多模態

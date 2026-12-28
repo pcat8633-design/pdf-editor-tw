@@ -707,7 +707,12 @@ function buildLlamaArgsWithNotes(modelPath, port, mmprojPath, deviceOpts, draftP
   /* 視覺/加速模型由使用者自行挑選，不自動配對：未選（null/false）就不帶入 */
   const mm = (typeof mmprojPath === 'string' && mmprojPath) ? mmprojPath : '';
   if (mm && !isAuxModel(modelPath)) {
-    if (isMmproj(mm) && /\.gguf$/i.test(mm)) args.push('--mmproj', String(mm));
+    if (isMmproj(mm) && /\.gguf$/i.test(mm)) {
+      args.push('--mmproj', String(mm));
+      /* Muse-Glimmer 官方說明：看圖需 --image-max-tokens 4096（#347） */
+      if (/glimmer/i.test(path.basename(String(modelPath))))
+        args.push('--image-max-tokens', '4096');
+    }
     else notes.push('已略過挑選的視覺檔（不是 mmproj GGUF）：' + path.basename(mm));
   }
   /* draftPath=false 明確停用（啟動失敗退回時用）。 */

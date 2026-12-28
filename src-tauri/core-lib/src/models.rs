@@ -542,6 +542,11 @@ pub fn aux_llama_args(
                 mm_name = name;
                 args.push("--mmproj".to_string());
                 args.push(mm.to_string());
+                // Muse-Glimmer 官方說明：看圖需 --image-max-tokens 4096（#347）
+                if main_name.to_lowercase().contains("glimmer") {
+                    args.push("--image-max-tokens".to_string());
+                    args.push("4096".to_string());
+                }
             } else {
                 notes.push(format!(
                     "已略過挑選的視覺檔（不是 mmproj GGUF）：{}",
@@ -3315,6 +3320,14 @@ mod tests {
         let (args_no_lora, _, _, lora_no, _) = aux_llama_args(
             &main, None, None, Some(&lora_path), false, false, true, true);
         assert!(lora_no.is_empty() && !args_no_lora.join(" ").contains("--lora"));
+        // #347 Glimmer 帶 mmproj 補 --image-max-tokens 4096
+        let glimmer = aux_dir.join("Muse-Glimmer-1.5-30B-Uncensored-AD-IQ2_V2.gguf")
+            .to_string_lossy().to_string();
+        let (gargs, gmm, _, _, _) = aux_llama_args(
+            &glimmer, Some(&mm_path), None, None, false, false, false, true);
+        assert_eq!(gmm, "mmproj-m-Q4_K_M.gguf");
+        assert!(gargs.join(" ").contains("--image-max-tokens 4096"),
+            "{:?}", gargs);
         assert!(is_lora_name("Muse-Glimmer-1.5-30B-LoRA.gguf")
             && is_aux_model_name("Muse-Glimmer-1.5-30B-LoRA.gguf"));
         assert_eq!(aux_family_key("Muse-Glimmer-1.5-30B-LoRA.gguf"),

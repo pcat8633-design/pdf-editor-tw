@@ -84,7 +84,7 @@ app.whenReady().then(async () => {
   /* --- 工具殘留盤點：繪圖工具 -> 非繪圖功能 -> 拖曳不新增 --- */
   const audit = [
     ['AI 面板', `window.V10UI.openAiPane()`],
-    ['AI Agent', `window.AppBridge.actions.aiAgent()`],
+    ['翻譯取代', `window.AppBridge.actions.v10AiTabTranslate()`],
     ['搜尋窗格', `window.AppBridge.showSide('search')`],
     ['書籤窗格', `window.AppBridge.showSide('outline')`],
     ['偏好設定', `window.AppBridge.actions.prefs(); true`],

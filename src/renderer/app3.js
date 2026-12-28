@@ -507,7 +507,7 @@ function bindScrollPageEdit(holder, idx) {
       const cst = window.CalloutCore
         ? window.CalloutCore.styleByName(B.calloutStyleName || '紅色') : { color: o.color };
       draft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
-        color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
+        color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor,
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
         arrowStyle: o.arrowStyle, arrowSize: o.arrowSize,
         leaderStyle: o.leaderStyle, leaderShape: o.leaderShape };
@@ -1423,7 +1423,7 @@ Object.assign(v3actions, {
 
   v3CliHelp: async () => {
     await B.showModal('命令列選項',
-      '<pre style="white-space:pre-wrap;font-size:13px">' +
+      '<pre style="white-space:pre-wrap;font-size:12.5px">' +
       'PWD-Editor.exe --open 檔案.pdf --page 5     開啟並跳到第 5 頁\n' +
       'PWD-Editor.exe --merge a.pdf b.pdf -o 合併.pdf\n' +
       'PWD-Editor.exe --watermark "機密" in.pdf -o out.pdf\n' +

@@ -214,7 +214,7 @@
     closeMenu();
     menu = document.createElement('div');
     menu.className = 'ux-menu';
-    menu.style.cssText = `position:fixed;left:${x}px;top:${y}px;z-index:999;background:var(--panel,#fff);color:inherit;border:1px solid #888;border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,.3);padding:4px 0;min-width:170px;font-size:13px;`;
+    menu.style.cssText = `position:fixed;left:${x}px;top:${y}px;z-index:999;background:var(--panel,#fff);color:inherit;border:1px solid #888;border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,.3);padding:4px 0;min-width:160px;font-size:12.5px;`;
     const fillMenu = (box, list) => list.forEach(it => {
       if (it === '-') { const hr = document.createElement('hr'); hr.style.margin = '4px 0'; box.appendChild(hr); return; }
       const d = document.createElement('div');

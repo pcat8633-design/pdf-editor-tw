@@ -60,13 +60,12 @@ app.whenReady().then(async () => {
       stripH:Math.round(document.getElementById('ai-status-strip').getBoundingClientRect().height),
       fixedInModel:!!document.querySelector('#ai-tab-model #ai-fixed-head'),
       startInModel:!!document.querySelector('#ai-tab-model #ai-llama-start')};})()`);
-  ok(JSON.stringify(lay.labels) === JSON.stringify(['模型狀態','總結／翻譯','AI 對話','AI Agent','翻譯取代']),
-    '5 頁籤含模型狀態：' + lay.labels.join('/'));
-  ok(lay.tops[0] === lay.tops[1] && lay.tops[1] === lay.tops[2] &&
-     lay.tops[3] === lay.tops[4] && lay.tops[3] > lay.tops[0],
-    '頁籤排兩行（3+2）：tops=' + lay.tops.join(','));
-  ok(lay.widths[3] > lay.widths[0] && lay.widths[4] > lay.widths[0],
-    '第二行兩頁籤較寬排滿：widths=' + lay.widths.join(','));
+  ok(JSON.stringify(lay.labels) === JSON.stringify(['模型狀態','文字翻譯','AI 對話','翻譯取代']) || JSON.stringify(lay.labels) === JSON.stringify(['Model Status','Text Translation','AI Chat','Translate & Replace']),
+    '4 頁籤含模型狀態（無 AI Agent）：' + lay.labels.join('/'));
+  ok(lay.tops.every(t => t === lay.tops[0]),
+    '4 頁籤一列排滿（取消 Agent 後不擠）：tops=' + lay.tops.join(','));
+  ok(lay.widths.every(w => w >= 60),
+    '四頁籤寬度足夠不裁切：widths=' + lay.widths.join(','));
   ok(lay.modelHidden && !lay.summaryHidden, '預設總結頁籤，模型狀態收起不佔上方');
   ok(lay.strip.includes('model-a.gguf') && lay.stripBadge === '使用中' && lay.stripH <= 48,
     '上方只留一行狀態條：' + lay.strip + '/' + lay.stripBadge + ' h=' + lay.stripH);
@@ -94,8 +93,8 @@ app.whenReady().then(async () => {
     document.getElementById('ai-tabbtn-model').dispatchEvent(
       new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))`);
   await sleep(200);
-  ok(await js(`!document.getElementById('ai-tab-agent').hidden`),
-    'ArrowDown 從第一行跳第二行 AI Agent');
+  ok(await js(`!document.getElementById('ai-tab-chat').hidden`),
+    'ArrowDown 從第一行跳第二行 AI 對話');
 
   /* 啟動失敗自動切回模型頁籤看錯誤 */
   await js(`document.querySelector('[data-ai-tab="translate"]').click()`);

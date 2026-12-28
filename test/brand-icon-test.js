@@ -45,7 +45,11 @@ if (m) {
   }
   ok(yellow > 20, '內嵌圖含萬丹亮黃像素（與程式圖示同圖，yellow=' + yellow + '）');
 }
-ok(/\.app-logo\{[^}]*width:24px;height:24px/.test(css), '標題列圖示 24px（配合緊湊化標題列）');
-ok(/\.app-logo-welcome\{width:52px;height:52px/.test(css), '歡迎頁圖示 52px');
+ok(/\.app-logo\{[^}]*width:22px;height:22px/.test(css), '標題列圖示 22px（#330 全介面再縮小）');
+ok(/\.app-logo-welcome\{width:44px;height:44px/.test(css), '歡迎頁圖示 44px（#330）');
+ok(html.includes('<span id="brand" data-no-i18n><b>PWD-Editor</b></span>'),
+  '標題列只顯示 PWD-Editor（wang 2026-12-28：屏東萬丹 PDF 編輯器不用顯示）');
+ok(!html.includes('屏東萬丹 PDF 編輯器') && !css.includes('#brand small'),
+  '標題列副標文字與 #brand small 樣式已移除');
 console.log(`brand-icon: ${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

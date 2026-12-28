@@ -816,7 +816,7 @@ async function altCreateAnn(pageIdx, kind, data) {
     // #91 連續/雙頁/分割空白新增：與單頁同一流程（先點目標、拖出文字框、原地打字）
     const cst = window.CalloutCore.styleByName(calloutStyleName);
     const created = addAnn({ type: 'callout', points: [data.target], ...data.rect,
-      text: '標註文字', color: cst.color, fill: cst.fill, cloud: cst.cloud,
+      text: '標註文字', color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud,
       dashed: cst.dashed, shape: cst.shape, borderStyle: cst.borderStyle, lineWidthMul: cst.lineWidthMul, textColor: cst.textColor, styleName: cst.name, lineWidth: o.lineWidth, size: 12,
       arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
       leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape }, pageIdx);
@@ -1123,7 +1123,7 @@ function bindPageOverlay(ov, getIdx, holderFn, redrawFn, scrollerFn) {
       else if (drag.tool === 'callout') {
         const cst = window.CalloutCore.styleByName(calloutStyleName);
         altDraft = { type: 'callout', points: [drag.start], ...r, text: '標註文字',
-          color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+          color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
           styleName: cst.name, lineWidth: o.lineWidth, size: 12,
           arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
           leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
@@ -1752,7 +1752,7 @@ function drawAnn(ctx, a) {
       if (fill) { ctx.fillStyle = fill; poly(borderPts, true, 0.85); }
       else if (a.bg !== 'transparent') { ctx.fillStyle = '#ffffff'; poly(borderPts, true, 1); }
       if (a.borderColor !== 'none') {
-        ctx.strokeStyle = /^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor : col;
+        ctx.strokeStyle = col; // #341 圖框與箭頭／引線同色，不再分開選
         ctx.lineWidth = Math.max(0.5, (a.lineWidth || 2) * (a.lineWidthMul || (st && st.lineWidthMul) || 1) * scale);
         const bs = a.borderStyle || (dashed ? 'dashed' : 'solid');
         if (bs === 'dashed') ctx.setLineDash([6, 4]);
@@ -2707,7 +2707,7 @@ function updateProps() {
           chk('prop-fcomb', '梳狀欄位', a.comb) + '</div>') +
         prow('最大字數', '<input id="prop-fmaxlen" type="number" min="0" value="' + (a.maxLength || 0) + '">') : '');
   const appearanceRows =
-    (hasColor ? prow('顏色', '<input id="prop-color" type="color" value="' + (a.color || '#d32f2f') + '">') : '') +
+    (hasColor ? prow('顏色', '<input id="prop-color" type="color" value="' + (a.color || '#d32f2f') + '"' + (a.type === 'callout' ? ' title="箭頭、引線與圖框共用同一個顏色"' : '') + '>') : '') +
     (hasOpacity ? prow('不透明度', two(
         '<input id="prop-opacity" type="range" min="10" max="100" value="' + Math.round((a.opacity == null ? 1 : a.opacity) * 100) + '">',
         '<input id="prop-opacity-num" type="number" min="10" max="100" value="' + Math.round((a.opacity == null ? 1 : a.opacity) * 100) + '" title="不透明度 %">')) +
@@ -2787,10 +2787,12 @@ function updateProps() {
       prow('邊框', '<div class="props-two props-fill">' + chk('prop-border-on', '邊框',
           (/^[#][0-9a-f]{6}$/i.test(a.borderColor || '') ||
             (['callout','note','stamp','placeholder'].includes(a.type) && a.borderColor !== 'none'))) +
-        '<input id="prop-border-color" type="color" value="' +
-          (/^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor
-            : a.type === 'note' ? '#d9b310'
-            : /^#[0-9a-f]{6}$/i.test(a.color || '') ? a.color : '#333333') + '" title="邊框色"></div>')
+        (a.type === 'callout'
+          ? '<span class="hint">與箭頭同色</span>'
+          : '<input id="prop-border-color" type="color" value="' +
+            (/^#[0-9a-f]{6}$/i.test(a.borderColor || '') ? a.borderColor
+              : a.type === 'note' ? '#d9b310'
+              : /^#[0-9a-f]{6}$/i.test(a.color || '') ? a.color : '#333333') + '" title="邊框色">') + '</div>')
       : '');
   const imageRows = !['image','signature','imageedit'].includes(a.type) &&
       !(a.type === 'stamp' && a.dataUrl) ? '' :
@@ -2826,7 +2828,7 @@ function updateProps() {
     $('#prop-callout-style').addEventListener('change', e => {
       const st = window.CalloutCore.styleByName(e.target.value);
       pushHistory();
-      a.styleName = st.name; a.color = st.color; a.fill = st.fill;
+      a.styleName = st.name; a.color = st.color; if (a.borderColor !== 'none') a.borderColor = st.color; a.fill = st.fill;
       a.cloud = st.cloud; a.dashed = st.dashed; a.shape = st.shape; a.borderStyle = st.borderStyle; a.lineWidthMul = st.lineWidthMul; a.textColor = st.textColor;
       drawOverlay(); updateProps();
       status('標註樣式已套用：' + st.name);
@@ -2845,7 +2847,9 @@ function updateProps() {
     if ($('#prop-lw')) a.lineWidth = Math.max(0.5, Math.min(60, parseFloat(
       (e && e.target && e.target.id === 'prop-lw-range'
         ? $('#prop-lw-range') : $('#prop-lw')).value) || 2));
-    if ($('#prop-border-on')) a.borderColor = $('#prop-border-on').checked ? $('#prop-border-color').value : 'none';
+    if ($('#prop-border-on')) a.borderColor = !$('#prop-border-on').checked ? 'none'
+      : a.type === 'callout' ? (a.color || '#d32f2f') // #341 圖框跟箭頭同色
+      : $('#prop-border-color').value;
     if ($('#prop-italic')) a.italic = $('#prop-italic').checked;
     if ($('#prop-underline')) a.underline = $('#prop-underline').checked;
     if ($('#prop-fill-on')) {
@@ -3144,7 +3148,13 @@ async function aiConvertVision(kind, pg, opts) {
     note: 'AI 未就緒（' + invalid + '）' };
   const modelName = cfg.engine === 'api' ? cfg.apiModel
     : cfg.engine === 'llama' ? cfg.llamaModel : cfg.ollamaModel;
-  if (!Llm.isVisionModelName(modelName))
+  /* llama 不只看名字：已選/已載入 mmproj 就算視覺（#347 Muse-Glimmer） */
+  if (window.V10UI && window.V10UI.visionCapability) {
+    const cap = await window.V10UI.visionCapability(cfg);
+    if (!cap.ok)
+      return { parsed: null, vision: false, reason: 'not-vision',
+        note: cap.note || '目前模型不是視覺模型' };
+  } else if (!Llm.isVisionModelName(modelName))
     return { parsed: null, vision: false, reason: 'not-vision',
       note: '目前模型不是視覺模型' };
   const isDoc = kind === 'doc' || kind === 'sheet';
@@ -3695,7 +3705,7 @@ async function finishPoly() {
     }
   } else if (kind.startsWith('measure')) {
     const label = measureLabel(kind, points);
-    const ok = await showModal('測量結果', '<p style="font-size:18px">' + esc(label) + '</p>' +
+    const ok = await showModal('測量結果', '<p style="font-size:16px">' + esc(label) + '</p>' +
       '<p class="hint">按確定把測量標記留在頁面上（另存時一併寫入），取消則不留。</p>');
     if (ok) addAnn({ type: 'measure', points, closed: kind !== 'measureDist', text: label, color: o.color, lineWidth: o.lineWidth });
     else drawOverlay();
@@ -3902,7 +3912,7 @@ function bindOverlay() {
       const r = rectFromDrag(drag.target, [px, py]);
       const cst = window.CalloutCore.styleByName(calloutStyleName);
       draftAnn = { type: 'callout', points: [drag.target], ...r, text: '標註文字',
-        color: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
+        color: cst.color, borderColor: cst.color, fill: cst.fill, cloud: cst.cloud, dashed: cst.dashed,
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
         arrowStyle: calloutArrowStyle, arrowSize: calloutArrowSize,
         leaderStyle: calloutLeaderStyle, leaderShape: calloutLeaderShape };
@@ -5442,7 +5452,7 @@ async function ocrItemsForExport(pg) {
     return { str: w.text, confidence: w.confidence, width: (w.bbox.x1 - w.bbox.x0) / scale, height: h,
       transform: [h, 0, 0, h, w.bbox.x0 / scale, vs.baseH - w.bbox.y1 / scale] };
   });
-  /* 快取回頁面，AI Agent 搜尋/螢光、匯出共用，不重複 OCR */
+  /* 快取回頁面，匯出共用，不重複 OCR */
   pg.ocrWords = items.map(it => ({ text: it.str, confidence: it.confidence,
     x: it.transform[4], y: it.transform[5], w: it.width, h: it.height }));
   return items;
@@ -5865,7 +5875,7 @@ async function calloutStylesFlow() {
       const sel = selectedAnn();
       if (sel && sel.type === 'callout') {
         pushHistory();
-        sel.styleName = st.name; sel.color = st.color; sel.fill = st.fill;
+        sel.styleName = st.name; sel.color = st.color; if (sel.borderColor !== 'none') sel.borderColor = st.color; sel.fill = st.fill;
         sel.cloud = st.cloud; sel.dashed = st.dashed; sel.shape = st.shape; sel.borderStyle = st.borderStyle; sel.lineWidthMul = st.lineWidthMul; sel.textColor = st.textColor;
         sel.arrowStyle = calloutArrowStyle; sel.arrowSize = calloutArrowSize;
         sel.leaderStyle = calloutLeaderStyle; sel.leaderShape = calloutLeaderShape;
@@ -6217,7 +6227,13 @@ async function imageCadAiSpec(canvas) {
   const invalid = Llm.validateConfig(cfg);
   if (invalid) return { spec: null, note: '本地 AI 未就緒（' + invalid + '），改用程式量測（不簡化）' };
   const modelName = cfg.engine === 'llama' ? cfg.llamaModel : cfg.ollamaModel;
-  if (!Llm.isVisionModelName(modelName))
+  /* llama 不只看名字：已選/已載入 mmproj 就算視覺（#347 Muse-Glimmer） */
+  if (window.V10UI && window.V10UI.visionCapability) {
+    const cap = await window.V10UI.visionCapability(cfg);
+    if (!cap.ok)
+      return { spec: null, note: (cap.note || '目前本地模型不是視覺模型') +
+        '，改用程式量測（不簡化）' };
+  } else if (!Llm.isVisionModelName(modelName))
     return { spec: null, note: '目前本地模型不是視覺模型，改用程式量測（不簡化）' };
   try {
     const img = canvas.toDataURL('image/jpeg', 0.9);
@@ -8355,13 +8371,13 @@ Object.assign(actions, {
   calculator: async () => {
     const ok = await showModal('計算機',
       '<div class="row"><label>算式</label><input id="calc-expr" type="text" placeholder="如 (1200+350)*1.05"></div>' +
-      '<div id="calc-out" style="font-size:20px"></div>', '計算');
+      '<div id="calc-out" style="font-size:18px"></div>', '計算');
     if (!ok) return;
     const expr = $('#calc-expr').value;
     if (!/^[0-9+\-*/().\s%]+$/.test(expr)) { status('算式只能包含數字和 + - * / ( )'); return; }
     try {
       const val = window.V8Core.evalArithmetic(expr);
-      await showModal('計算結果', '<p style="font-size:22px">' + esc(expr) + ' = ' + esc(String(val)) + '</p>');
+      await showModal('計算結果', '<p style="font-size:20px">' + esc(expr) + ' = ' + esc(String(val)) + '</p>');
     } catch (err) { status('計算錯誤：' + err.message); }
   },
   prefs: async () => {
@@ -8378,10 +8394,25 @@ Object.assign(actions, {
     status('偏好設定已儲存');
   },
   about: async () => {
-    await showModal('關於 PWD-Editor v12.10.35',
+    /* wang 2026-12-28：關於框加上 GitHub repo 網址（#335）。
+       點選走既有 openExternal 用系統瀏覽器開啟，不在 WebView 內導航。 */
+    const repoUrl = 'https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor';
+    await showModal('關於 PWD-Editor v12.10.36',
       '<p>PWD-Editor（PingtungWanDan PDF Editor），原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
+      '<p>GitHub 專案網址：<a href="#" id="about-repo-link" class="about-repo-link">' + repoUrl + '</a></p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +
-      'OCR 使用開源 Tesseract（繁中+英文），準確率可能低於商業引擎。AI 助理依需求不做。</p>');
+      'OCR 使用開源 Tesseract（繁中+英文），準確率可能低於商業引擎。AI 助理依需求不做。</p>',
+      null, {
+        onShow: () => {
+          const link = document.getElementById('about-repo-link');
+          if (!link) return;
+          link.addEventListener('click', async (ev) => {
+            ev.preventDefault();
+            try { await window.api.openExternal(repoUrl); }
+            catch (e) { status('無法自動開啟連結，請手動開啟：' + repoUrl); }
+          });
+        }
+      });
   }
 });
 

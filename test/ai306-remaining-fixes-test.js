@@ -1,6 +1,6 @@
 /* ai.md 剩餘屬實問題回歸（#306，疊 #305）：
    只有豎線時同格續行合併/對齊與跨豎線防過度合併、翻譯格線偵測、
-   深底反白字與底色取樣內縮、Agent 文字註解 yTop、Excel 標籤順序
+   深底反白字與底色取樣內縮、Excel 標籤順序
    與空 cols、" 運算子數字不誤算字距、英俄字典無重複鍵。 */
 const fs = require('fs');
 const path = require('path');
@@ -70,8 +70,8 @@ const crossH = Core3.groupTextBlocks([
 check('跨水平格線不合併（對齊也不合）', crossH.length === 4,
   JSON.stringify(crossH.map(b => b.text)));
 
-console.log('== agent.js 翻譯格線/字色/取樣/yTop（靜態接線） ==');
-const agent = read('src/renderer/agent.js');
+console.log('== translate-replace.js 翻譯格線/字色/取樣（靜態接線） ==');
+const agent = read('src/renderer/translate-replace.js');
 check('不再檢查不存在的 DxfCore', !agent.includes('DxfCore'));
 check('格線改用 V8Layer/V8Core 擷取',
   agent.includes('pageGridLines') &&
@@ -91,8 +91,6 @@ check('譯文字色不再寫死黑色',
   !/color:\s*'#000000',\s*align:/.test(agent));
 check('底色取樣框內縮避開相鄰色塊/格線',
   agent.includes('Math.min(2, Math.floor(orc.w / 6), Math.floor(orc.h / 6))'));
-check('add_annotation 補 yTop',
-  agent.includes('yTop: (a.y == null ? 700 : a.y) + 18'));
 
 console.log('== Excel pageMargins/pageSetup 順序與空 cols ==');
 (async () => {

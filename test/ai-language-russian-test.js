@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const Llm = require('../src/llm-core.js');
 const V8 = require('../src/v8-core.js');
-const Agent = require('../src/agent-core.js');
+const Agent = require('../src/translate-replace-core.js');
 
 let passed = 0;
 function ok(cond, name) { assert(cond, name); passed++; console.log('ok -', name); }
@@ -57,7 +57,7 @@ ok((v10.match(/Llm\.LANGUAGES\.map/g) || []).length >= 2 &&
    v10.includes('id="ai-lang"') && v10.includes('id="ai-chat-lang"'),
   '總結/翻譯與 AI 對話選單由共用清單產生');
 const agentUi = fs.readFileSync(
-  path.join(__dirname, '../src/renderer/agent.js'), 'utf8');
+  path.join(__dirname, '../src/renderer/translate-replace.js'), 'utf8');
 ok(agentUi.includes('window.LlmCore.LANGUAGES.map') &&
    agentUi.includes('id="ai-tr-lang"'),
   '翻譯取代「譯成」選單由共用清單產生（與其他兩處一致補齊）');

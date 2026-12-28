@@ -208,7 +208,7 @@
       var icon = parseFloat(v.icon), label = parseFloat(v.label);
       if (!isFinite(icon) || !isFinite(label)) return;
       out[k] = {
-        icon: Math.round(Math.min(56, Math.max(12, icon)) * 2) / 2,
+        icon: Math.round(Math.min(56, Math.max(10, icon)) * 2) / 2,
         label: Math.round(Math.min(18, Math.max(10, label)) * 2) / 2
       };
     });

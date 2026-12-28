@@ -33,7 +33,7 @@ const vert = blocks.find(b => b.text.includes('垂直'));
 assert(Math.abs(vert.angle - 90) < 1 && vert.h > 55 && vert.w < 25,
   '垂直標籤 bbox 直立 ' + vert.w + 'x' + vert.h);
 /* 接線：agent 傳 coverPolys、畫面與存檔以多邊形遮、取不到底色不透明 */
-const agent = fs.readFileSync('src/renderer/agent.js', 'utf8');
+const agent = fs.readFileSync('src/renderer/translate-replace.js', 'utf8');
 const app = fs.readFileSync('src/renderer/app.js', 'utf8');
 const exp = fs.readFileSync('src/export-core.js', 'utf8');
 assert(agent.includes('coverPolys:') && agent.includes('origAngle:'));

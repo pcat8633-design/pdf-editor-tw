@@ -52,9 +52,9 @@ app.whenReady().then(async () => {
   await sleep(1200);
 
   const brand = await js(`(()=>{const b=document.getElementById('brand');
-    return b?{text:b.textContent.replace(/\\s+/g,''),vis:b.getBoundingClientRect().width>80}:null})()`);
-  ok(brand && brand.vis && brand.text.includes('PWD-Editor') && brand.text.includes('屏東萬丹'),
-    '標題列顯示 PWD-Editor＋屏東萬丹品牌：' + JSON.stringify(brand));
+    return b?{text:b.textContent.replace(/\\s+/g,''),vis:b.getBoundingClientRect().width>60}:null})()`);
+  ok(brand && brand.vis && brand.text==='PWD-Editor',
+    '標題列只顯示 PWD-Editor（wang 2026-12-28：不顯示屏東萬丹 PDF 編輯器）：' + JSON.stringify(brand));
   const tb = await js(`(()=>{const e=document.getElementById('titlebar'),cs=getComputedStyle(e);
     return {bg:cs.backgroundImage,h:e.getBoundingClientRect().height}})()`);
   ok(/linear-gradient/.test(tb.bg) && tb.h >= 48, '深藍漸層標題列高度≥48：' + JSON.stringify(tb));

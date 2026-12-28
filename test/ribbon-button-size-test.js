@@ -280,8 +280,8 @@ const ctxEvent = target => ({
       if (!kind) keys.push('NO-IDENT:' + panel);
     }
   }
-  check('index.html 功能區按鈕 >=230 顆且鍵全唯一、都有識別',
-    keys.length >= 230 && new Set(keys).size === keys.length &&
+  check('index.html 功能區按鈕 >=228 顆（AI Agent 兩入口取消 #342）且鍵全唯一、都有識別',
+    keys.length >= 228 && new Set(keys).size === keys.length &&
     !keys.some(k => k.startsWith('NO-IDENT')),
     keys.length + ' 顆');
 
@@ -299,19 +299,19 @@ const ctxEvent = target => ({
   check('掃描鍵全唯一',
     new Set(env.allBtns.map(b => b.dataset.rbKey)).size === env.allBtns.length);
 
-  /* ---------- 全域預設（#321 緊湊基準） ---------- */
+  /* ---------- 全域預設（#330 全介面基準） ---------- */
   let g = RD.globalButtonSize('lg');
-  check('中（預設）大按鈕 28/12px', g.icon === 28 && g.label === 12,
+  check('中（預設）大按鈕 24/11.5px', g.icon === 24 && g.label === 11.5,
     JSON.stringify(g));
   g = RD.globalButtonSize('sm');
-  check('中（預設）小按鈕 14/12.5px', g.icon === 14 && g.label === 12.5,
+  check('中（預設）小按鈕 12/12px', g.icon === 12 && g.label === 12,
     JSON.stringify(g));
   RD.apply({ ribbonIconSize: 'large' });
   g = RD.globalButtonSize('lg');
-  check('大全域大按鈕約37.3/13.4px', Math.abs(g.icon - 37.3) < 0.1 && g.label === 13.4,
+  check('大全域大按鈕約32/12.9px', Math.abs(g.icon - 32) < 0.1 && g.label === 12.9,
     JSON.stringify(g));
   g = RD.globalButtonSize('sm');
-  check('大全域小按鈕約18.7/13.9px', Math.abs(g.icon - 18.7) < 0.1 && g.label === 13.9,
+  check('大全域小按鈕約16/13.4px', Math.abs(g.icon - 16) < 0.1 && g.label === 13.4,
     JSON.stringify(g));
   RD.apply({ ribbonIconSize: 'medium' });
 
@@ -333,8 +333,8 @@ const ctxEvent = target => ({
   check('調過的按鈕不受全域切換影響（仍 48px）',
     RD.effectiveBtnSize('home:tool:select#1', 'lg').icon === 48 &&
     env.btns.btnSelect.style['--rb-btn-icon'] === '48px');
-  check('沒調過的跟隨全域（小=22.4px）',
-    Math.abs(RD.effectiveBtnSize('home:tool:edittext#1', 'lg').icon - 22.4) < 0.1);
+  check('沒調過的跟隨全域（小=19.2px）',
+    Math.abs(RD.effectiveBtnSize('home:tool:edittext#1', 'lg').icon - 19.2) < 0.1);
   RD.apply({ ribbonIconSize: 'medium' });
   RD.clearButtonSize('home:tool:select#1', { announce: true, name: '選取工具' });
   check('恢復這顆→跟隨全域（CSS var 移除）',
@@ -419,11 +419,11 @@ const ctxEvent = target => ({
     menu.innerHTML.includes('全域設定'));
   let iconSlider = menu._inputs.find(i => i.attrs['data-rcm-btn'] === 'icon');
   let labelSlider = menu._inputs.find(i => i.attrs['data-rcm-btn'] === 'label');
-  check('大按鈕滑桿範圍 圖示20–56 step2 / 文字10–18 step0.5，初始=全域28/12',
+  check('大按鈕滑桿範圍 圖示20–56 step2 / 文字10–18 step0.5，初始=全域24/11.5',
     iconSlider.min === '20' && iconSlider.max === '56' &&
-    iconSlider.step === '2' && iconSlider.value === '28' &&
+    iconSlider.step === '2' && iconSlider.value === '24' &&
     labelSlider.min === '10' && labelSlider.max === '18' &&
-    labelSlider.step === '0.5' && labelSlider.value === '12');
+    labelSlider.step === '0.5' && labelSlider.value === '11.5');
   let follow = menu._inputs.find(i => 'data-rcm-follow' in i.attrs);
   let link = menu._inputs.find(i => 'data-rcm-link' in i.attrs);
   check('跟隨全域預設勾選、連動預設關', follow.checked === true && link.checked === false);
@@ -432,7 +432,7 @@ const ctxEvent = target => ({
   iconSlider.fire('input');
   check('拖圖示滑桿即時預覽且文字不跟（分開調）',
     env.btns.btnEdit.style['--rb-btn-icon'] === '48px' &&
-    RD.buttonSizes()['home:tool:edittext#1'].label === 12 &&
+    RD.buttonSizes()['home:tool:edittext#1'].label === 11.5 &&
     menu.hidden === false);
   check('拖曳後跟隨全域自動取消勾選',
     menu._inputs.find(i => 'data-rcm-follow' in i.attrs).checked === false);
@@ -451,9 +451,9 @@ const ctxEvent = target => ({
 
   /* 快捷鈕 */
   env.menu._buttons.find(b => b.dataset.rcmBtnPreset === 'medium').fire('click');
-  check('快捷「中」一鍵 28/12',
-    RD.buttonSizes()['home:tool:edittext#1'].icon === 28 &&
-    RD.buttonSizes()['home:tool:edittext#1'].label === 12);
+  check('快捷「中」一鍵 24/11.5',
+    RD.buttonSizes()['home:tool:edittext#1'].icon === 24 &&
+    RD.buttonSizes()['home:tool:edittext#1'].label === 11.5);
   env.menu._buttons.find(b => b.dataset.rcmBtnPreset === 'xlarge').fire('click');
   check('快捷「特大」一鍵 42/14.5',
     RD.buttonSizes()['home:tool:edittext#1'].icon === 42 &&
@@ -472,7 +472,7 @@ const ctxEvent = target => ({
   env.menu._inputs.find(i => 'data-rcm-link' in i.attrs).checked = false;
   env.menu._inputs.find(i => 'data-rcm-link' in i.attrs).fire('change');
 
-  /* 套用到同群組（比例換算：大28/28 → 小 14、文字 10→10.5） */
+  /* 套用到同群組（比例換算：大28/24 → 小 14、文字 10→10.5） */
   env.menu._buttons.find(b => b.dataset.rcmKind === 'btn-group').fire('click');
   check('套用到同群組全部（大/小比例換算）',
     RD.buttonSizes()['home:tool:select#1'].icon === 28 &&
@@ -517,9 +517,9 @@ const ctxEvent = target => ({
   ev = ctxEvent(env.btns.btnHl);
   env.fireDoc('contextmenu', ev);
   iconSlider = env.menu._inputs.find(i => i.attrs['data-rcm-btn'] === 'icon');
-  check('小按鈕圖示滑桿 12–32 step1 初始14',
-    iconSlider.min === '12' && iconSlider.max === '32' &&
-    iconSlider.step === '1' && iconSlider.value === '14');
+  check('小按鈕圖示滑桿 10–32 step1 初始12（#330）',
+    iconSlider.min === '10' && iconSlider.max === '32' &&
+    iconSlider.step === '1' && iconSlider.value === '12');
   RD.apply({ ribbonLabelMode: 'iconOnly' });
   ev = ctxEvent(env.btns.btnHl);
   env.fireDoc('contextmenu', ev);

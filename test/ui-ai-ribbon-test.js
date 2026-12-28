@@ -1,4 +1,4 @@
-/* AI 功能列頁籤入口（wang 2026-12-26）UI 實測：上方 AI 功能列 5 頁籤入口＋模型管理入口。
+/* AI 功能列頁籤入口（wang 2026-12-26）UI 實測：上方 AI 功能列 4 頁籤入口（AI Agent 已取消 #342）＋模型管理入口。
    執行：xvfb-run -a npx electron --no-sandbox test/ui-ai-ribbon-test.js */
 const { app, BrowserWindow, ipcMain } = require('electron');
 const fs = require('fs');
@@ -53,7 +53,7 @@ app.whenReady().then(async () => {
   await js(`window.AppBridge.openDocument('ai-ribbon.pdf', window.__f, null, false)`);
   await sleep(1000);
 
-  /* ---- AI 功能列 5 頁籤入口 ---- */
+  /* ---- AI 功能列 4 頁籤入口 ---- */
   // 切到 AI 分頁（真實滑鼠點分頁籤）
   const tabClicked = await clickAt('[data-panel-tab="ai"], .ribbon-tab[data-panel="ai"], [data-ribbon="ai"]');
   if (!tabClicked) {
@@ -70,7 +70,7 @@ app.whenReady().then(async () => {
   await sleep(400);
   const tabs = [
     ['v10AiTabModel', 'model'], ['v10AiTabSummary', 'summary'], ['v10AiTabChat', 'chat'],
-    ['v10AiTabAgent', 'agent'], ['v10AiTabTranslate', 'translate']];
+    ['v10AiTabTranslate', 'translate']];
   for (const [act, name] of tabs) {
     const sel = `[data-panel="ai"] [data-act="${act}"]`;
     const exists = await js(`!!document.querySelector(${JSON.stringify(sel)})`);
