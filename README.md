@@ -24,7 +24,8 @@
 
 | 版本 | 說明 |
 | --- | --- |
-| **[v12.10.34（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.34)** | 整合停住批次（#312、#314、#316、#318、#322、#323、#324）：CAD 轉換遺失清單＋儲存 log 多語言、貼上剪貼簿原生讀取、首頁選單分類整理、下拉箭頭回主按鈕正下方、其他頁籤 3 問題修正、列印亂碼修正、上方空間緊湊化。詳見 [RELEASE-v12.10.34.md](RELEASE-v12.10.34.md) |
+| **[v12.10.35（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.35)** | 本批完整版：v12.10.34 七件＋標題列與歡迎頁品牌圖示改與程式圖示一致（台灣形狀＋萬丹亮黃，#327）。詳見 [RELEASE-v12.10.35.md](RELEASE-v12.10.35.md) |
+| **[v12.10.34](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.34)** | 整合停住批次（#312、#314、#316、#318、#322、#323、#324）：CAD 轉換遺失清單＋儲存 log 多語言、貼上剪貼簿原生讀取、首頁選單分類整理、下拉箭頭回主按鈕正下方、其他頁籤 3 問題修正、列印亂碼修正、上方空間緊湊化。詳見 [RELEASE-v12.10.34.md](RELEASE-v12.10.34.md) |
 | **[v12.10.33](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.33)** | 整合停住批次（#299、#301、#303、#305、#307、#309）：翻譯後快照含譯文＋斜字遮蔽沿角度、自訂功能區浮動視窗＋拖拉增刪、編輯文字表格逐格切分、ai.md 剩餘問題修正（藍底標題白字、Excel 順序、英俄字典去重）、前端體檢 5 項、CAD POINT 輸出與橢圓軸比修正。詳見 [RELEASE-v12.10.33.md](RELEASE-v12.10.33.md) |
 | **[v12.10.32](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.32)** | 整合停住批次（#286–#291、#294、#297）：註解頁籤瘦身＋Ribbon 群組收合、左側欄點開點關＋固定針浮動自動收合、屬性窗格浮動不擠壓不跳頁、DXF 幽靈圖塊/旋轉橢圓/比對標籤/XLSX 樣式修正、export 與表單公式/敏感設定修正、簽章回傳型別/檔名 $ 展開/分塊列印邊距修正。詳見 [RELEASE-v12.10.32.md](RELEASE-v12.10.32.md) |
 | **[v12.10.31](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.31)** | 整合停住批次（#281–#284）：照核准預覽圖的新 UI（深藍漸層標題列、右側 AI 大面板）、翻譯俄文斜向標籤不重疊、Ribbon 高 DPI／窄視窗／大圖示跑版修正、CAD 雙向轉換（外部引擎分級）＋圖片轉 DXF/DWG 升級。詳見 [RELEASE-v12.10.31.md](RELEASE-v12.10.31.md) |
