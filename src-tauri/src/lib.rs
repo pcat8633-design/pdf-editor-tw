@@ -68,6 +68,7 @@ pub fn run() {
             commands::model_stop,
             commands::model_delete,
             commands::model_status,
+            commands::model_aux_compat,
             commands::model_runtime_install,
             commands::clipboard_write_image_rgba,
             commands::clipboard_read_native,

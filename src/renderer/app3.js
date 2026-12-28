@@ -388,10 +388,13 @@ function bindScrollPageEdit(holder, idx) {
       let down = true;
       const onUp = () => { down = false; document.removeEventListener('pointerup', onUp); };
       document.addEventListener('pointerup', onUp);
-      const res = window.UxLayer && window.UxLayer.editObjectAtPage
-        ? await window.UxLayer.editObjectAtPage(idx, px, py,
-            { openEditor: tool === 'editimage', onCommit: () => refreshScrollAnns(idx) })
-        : null;
+      const res = tool === 'editobjects' && B.smartEditObjectAt
+        ? await B.smartEditObjectAt(idx, px, py,
+            { scaleVal: scrollScale, onCommit: () => refreshScrollAnns(idx) })
+        : (window.UxLayer && window.UxLayer.editObjectAtPage
+          ? await window.UxLayer.editObjectAtPage(idx, px, py,
+              { openEditor: tool === 'editimage', onCommit: () => refreshScrollAnns(idx) })
+          : null);
       refreshScrollAnns(idx);
       B.updateProps();
       if (res && res.ann && tool === 'editobjects' && down) {

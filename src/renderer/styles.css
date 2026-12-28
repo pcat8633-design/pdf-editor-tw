@@ -7,7 +7,7 @@ body.dark {
   --bg:#1e2126; --panel:#262a31; --card:#2d323b; --text:#e8eaed; --muted:#a7adb8;
   --border:#3d434e; --accent:#6ea8ff; --hover:#343b47; --side-tab:#1a1d22;
 }
-html, body { margin:0; height:100%; font-family:"Microsoft JhengHei","Noto Sans TC",sans-serif; font-size:15px; color:var(--text); }
+html, body { margin:0; height:100%; font-family:var(--ui-font,"Microsoft JhengHei","Noto Sans TC",sans-serif); font-size:15px; color:var(--text); }
 body { display:flex; flex-direction:column; background:var(--bg); }
 button { font-family:inherit; font-size:13.5px; padding:5px 10px; border:1px solid var(--border); background:var(--card); color:var(--text); border-radius:6px; cursor:pointer; white-space:nowrap; }
 button:hover { background:var(--hover); }
@@ -1045,6 +1045,9 @@ input:disabled,select:disabled,textarea:disabled{opacity:.5;cursor:not-allowed}
 .ai-tr-field select,.ai-tr-controls input{width:100%;min-width:0;box-sizing:border-box;min-height:36px}
 .ai-tr-actions{display:flex;flex-wrap:wrap;gap:6px}
 .ai-tr-actions button{flex:1 1 auto;white-space:nowrap}
+/* #351 翻譯進度條與按鈕列/狀態文字留間距，不黏在一起（同全域/模型下載進度條） */
+#ai-tr-progress{margin:12px 0 8px}
+#ai-tr-progress[hidden]{display:none}
 @media (max-width:520px){.ai-tr-controls{grid-template-columns:1fr}}
 #ai-chat-log:empty::before{content:'尚無對話：在下方輸入問題，按「送出」。';
   color:var(--muted);font-size:var(--fs-sm)}
@@ -1478,9 +1481,47 @@ body.ribbon-label-icon-only .zoom-fit{min-width:calc(var(--rb-icon-lg)*.9 + 14px
   color:var(--muted);font-size:13px;line-height:1.6}
 .aux-dl-foot{margin:18px 0 0;padding:13px 16px;border-radius:12px;background:var(--panel);
   color:var(--muted);font-size:13px;line-height:1.6}
+.aux-compat-badge{border:1px solid var(--border);border-radius:999px;
+  padding:2px 10px;font-size:12px;font-weight:700;white-space:normal;
+  text-align:center;line-height:1.35;max-width:100%;overflow-wrap:anywhere}
+.aux-compat-ok{border-color:#2e9e4f;color:#2e9e4f}
+.aux-compat-bad{border-color:#c62828;color:#c62828}
+.aux-compat-unknown{color:var(--muted)}
+.mm-aux-hint{overflow-wrap:anywhere}
 @media (max-width:560px){
-  .aux-dl-card{gap:10px;padding:11px 12px}
+  .aux-dl-card{gap:10px;padding:11px 12px;flex-wrap:wrap}
   .aux-dl-side{display:none}
+  .aux-dl-meta{flex-direction:row;flex-wrap:wrap;align-items:center;
+    justify-content:flex-end;margin-left:auto}
+}
+/* 下載模型確認框（wang 2026-12-28）：主模型資訊卡＋已選輔助檔卡片，
+   沿用上方 aux-dl 卡片樣式與緊湊字級；有預選時只顯示已選項目 */
+#modal:has(.dl-confirm){width:min(720px,94vw)}
+.dl-confirm-main{border:1px solid var(--border);border-radius:12px;
+  padding:13px 15px;background:var(--panel)}
+.dl-confirm-head{display:flex;align-items:flex-start;gap:12px}
+.dl-confirm-title{flex:1;min-width:0}
+.dl-confirm-title b{display:block;font-size:14.5px;line-height:1.4;word-break:break-all}
+.dl-confirm-title small{display:block;margin-top:2px;font-size:12px;
+  line-height:1.5;color:var(--muted);word-break:break-all}
+.dl-confirm-size{flex:none;background:var(--accent);color:var(--on-accent,#fff);
+  border-radius:999px;padding:3px 12px;font-size:12.5px;font-weight:700;white-space:nowrap}
+.dl-confirm-meta{display:grid;grid-template-columns:52px minmax(0,1fr);
+  gap:6px 12px;margin-top:11px;padding-top:10px;
+  border-top:1px solid var(--border);font-size:12.5px;line-height:1.55}
+.dl-confirm-meta>span:nth-child(odd){color:var(--muted);white-space:nowrap}
+.dl-confirm-meta>span{min-width:0;word-break:break-all}
+.dl-confirm-warn{margin:10px 0 0;padding:9px 12px;border-radius:10px;
+  background:var(--hover);font-size:12.5px;line-height:1.6}
+.dl-confirm-none{margin-top:14px}
+.dl-confirm-foot [data-dl-confirm-summary]{font-weight:700;color:var(--text)}
+.dl-confirm .aux-dl-group{margin-top:14px}
+@media (max-width:560px){
+  .dl-confirm-main{padding:11px 12px}
+  .dl-confirm-head{flex-wrap:wrap}
+  .dl-confirm-meta{grid-template-columns:44px minmax(0,1fr);gap:5px 9px}
+  .dl-confirm .aux-dl-head{flex-wrap:wrap}
+  .dl-confirm .aux-dl-meta{align-items:flex-end}
 }
 
 /* AI 面板模型狀態 GPU/CPU 三段選擇：窄面板內字級縮小不擠出 */
@@ -2331,3 +2372,217 @@ body.win-maximized .win-btn .win-ic-restore{display:block}
 /* 整合 #345+#342：AI 面板 4 頁籤一列排滿，英/俄長標籤在頁籤內換行不裁切、不掉到第二列 */
 #ai-dock .ai-tabs{flex-wrap:nowrap}
 #ai-dock .ai-tab{flex:1 1 0;min-width:0;white-space:normal;word-break:normal;overflow-wrap:break-word;line-height:1.15}
+
+/* ===== 收合時 hover 頁籤浮動展開（#357，wang 2026-12-28）=====
+   收合狀態滑鼠移到頁籤，該頁籤面板以 fixed 浮動覆蓋文件區上方，
+   不移除 ribbon-collapsed、不擠壓文件區、版面不跳動；離開頁籤與
+   展開區後由 shell.js 延遲關閉。top 由 JS 依頁籤列底邊設定，
+   窄視窗/英俄頁籤列高度不同也貼齊。深色沿用 --ribbon-panel。
+   注意：本段在檔尾，與「按鈕空白/頁籤收緊」樣式件同區，整合時
+   兩邊都保留、勿互相覆蓋。 */
+body.ribbon-collapsed.ribbon-hover-open .panel.active{
+  display:flex!important;position:fixed;left:0;right:0;
+  top:var(--ribbon-hover-top,64px);z-index:64;
+  border-bottom:1px solid var(--border);
+  box-shadow:0 14px 28px rgba(10,40,80,.28)}
+/* #353 跨文件拖曳頁面：插入位置指示線＋分頁放置目標 */
+.thumb.drop-before{box-shadow:inset 0 3px 0 var(--accent,#1565c0)}
+.thumb.drop-after{box-shadow:inset 0 -3px 0 var(--accent,#1565c0)}
+.thumb.thumb-selected{background:rgba(21,101,192,.12)}
+.doctab.drop-target{outline:2.5px dashed var(--accent,#1565c0);outline-offset:-2px;background:rgba(21,101,192,.18)}
+/* ===== 所有按鈕減少周圍空白（#337，wang 2026-12-28 11:35）=====
+   wang 說：「我看所有的按鈕都需要減少周圍的空白」。
+   以 v12.10.36 現況量測為準（繁中 1920 真實視窗，改前數字）：
+   大按鈕內距 2/3/1、小按鈕 0/5/0/4、群組左右 6、面板 2/7/1、
+   頁籤 1/6/2、檔案頁籤 1/9/1、快速存取 2/4、視窗鈕 42x30、
+   左側欄 52、側欄鈕上下 6、狀態列 32/狀態鈕 2/7、歡迎卡 12/12、
+   偏好分類 5/9、對話框鈕 80x32（內距 5/12）、AI 標題 10/14、
+   AI 頁籤 6/5、固定針 5/7、分割箭頭高 12。
+   本區塊把整個表面的按鈕內距/間距再收一階（約兩到三成），
+   只動空白、不動字級與圖示：不藏字、不裁切（標籤最大寬與
+   英/俄三行 clamp 不變）、可點高度保留合理下限（對話框/主要
+   按鈕 >=28px、選單項目 >=24px、狀態鈕 >=20px），窄視窗仍由
+   群組收合與 rb-fit 接手，深色模式只改尺寸不改顏色。
+   使用者自選圖示大小（大/特大/滑桿/逐顆）不變，只是預設
+   按鈕外框更貼齊內容；分割箭頭仍緊貼主按鈕正下方（小分割
+   貼齊右側），自訂功能區拖拉、AI/左欄釘選行為不變。 */
+/* 通用按鈕 */
+button{padding:3px 7px}
+button.big{padding:8px 18px}
+/* 標題列快速存取/尋找/語言/視窗鈕 */
+#titlebar{padding:0 7px;gap:5px}
+#quick-access{gap:0}
+#titlebar .qa-btn{padding:1px 3px}
+#ql-input{padding:2px 9px}
+#ql-list{padding:3px}
+#ui-lang-quick{padding:2px 7px;gap:4px}
+#ui-lang-menu{padding:3px}
+#win-controls{gap:1px}
+.win-btn{width:38px;height:28px}
+@media (max-width:980px){.win-btn{width:34px}}
+/* 功能區頁籤（#333 已收緊，再收 1px） */
+#tabs{padding:1px 5px 0}
+.tab{padding:1px 5px 2px}
+.tab-file{padding:1px 7px;margin-right:3px}
+.tab-tool{padding:1px 3px}
+.tab-tools{gap:2px;padding-left:4px;position:sticky;right:28px;background:var(--ribbon)}
+#ribbon-collapse{padding:1px 3px;position:sticky;right:0;background:var(--ribbon)}
+@media (max-width:1500px){.tab{padding:1px 4px 2px}.tab-file{padding:1px 6px}}
+@media (max-width:1150px){.tab{padding:1px 3px 2px}
+  .tab-tool{padding:1px 2px}}
+@media (max-width:1000px){.tab{padding:1px 2px 2px}.tab-file{padding:1px 5px}}
+@media (max-width:1350px){
+  html[lang="en"] .tab{padding:1px 3px 2px}
+  html[lang="ru"] .tab{padding:1px 2px 2px}}
+/* 功能區大/小按鈕、分割按鈕、群組 */
+body{--rb-lg-minw:calc(44px + (var(--rb-icon-scale,1) - 1)*28px)}
+.panel{padding:1px 5px 0}
+.panel .group{padding:0 4px}
+.panel[data-panel="comment"] .group{padding:0 3px}
+.group-body{gap:0}
+.glabel{padding:0}
+.rb-lg{gap:1px;padding:1px 2px 0}
+.rb-sm{gap:3px;padding:0 3px 0 2px;
+  min-height:calc(var(--rb-icon-sm,12px) + 2px)}
+.rb-col{gap:0}
+.split-arrow{height:11px;min-height:11px}
+.split-sm .split-arrow{width:12px;min-width:12px;min-height:15px}
+.split-menu{padding:3px}
+.zoom-ctl{gap:1px;padding:0 1px;min-width:176px}
+.zoom-row{gap:2px}
+.zoom-btn{width:19px;height:19px}
+#home-zoom{width:60px;height:19px}
+.zoom-icons button{padding:2px 3px}
+.rb-ctl{gap:2px;padding:1px 2px}
+.rb-ctl-grid{gap:1px 6px;padding:1px 2px}
+.rb-ctl-grid input,.rb-ctl-grid select{height:19px}
+.rb-lg.office-convert-btn{min-width:72px;padding:2px 4px 1px}
+.panel .group.rb-collapsed > .rb-group-trigger{min-width:max(42px,var(--rb-lg-minw));padding:1px 4px 0}
+body.rb-fit-2{--rb-lg-minw:calc(35px + (var(--rb-icon-scale,1) - 1)*16px)}
+body.rb-fit-3{--rb-lg-minw:calc(32px + (var(--rb-icon-scale,1) - 1)*16px)}
+body.rb-fit-2 .rb-lg.office-convert-btn,
+body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
+@media (max-width:1500px){
+  body{--rb-lg-minw:calc(42px + (var(--rb-icon-scale,1) - 1)*28px)}}
+@media (max-width:1150px){
+  body{--rb-lg-minw:calc(40px + (var(--rb-icon-scale,1) - 1)*28px)}
+  .rb-lg{padding:1px 1px 0}
+  .panel .group{padding:0 3px}}
+/* 文件分頁列 */
+#doctab-bar{padding:1px 7px 0;gap:3px}
+#doctabs{gap:2px}
+.doctab{gap:5px;padding:1px 6px 1px 9px}
+.doctab .x{padding:0 2px}
+#doctab-new{width:19px;height:19px;min-width:19px;min-height:19px}
+#doctab-new-menu{padding:3px}
+#doctab-new-menu button{padding:4px 7px}
+/* 左側欄/窗格 */
+#side-rail{width:48px;padding:4px 2px}
+#side-tabs{gap:1px}
+#side-tabs button,#doc-options button{padding:4px 1px;margin:0;white-space:nowrap}
+#sidebar.pane-unpinned #side-body{left:48px}
+#sidebar.pane-unpinned #side-resize{left:calc(48px + var(--side-w))}
+#pane-head{padding:5px 9px 4px}
+.pane-head-btns{gap:1px}
+.pane-head-btns button{padding:1px 3px}
+.thumb{padding:5px 8px}
+.thumb .pnum{margin-top:3px}
+.outline-item{padding:3px 7px}
+.search-hit,.annot-item,.compare-item{padding:4px 7px}
+.attach-item,.layer-item{padding:3px 3px}
+.pane-row{padding:3px 5px}
+.bm-toolbar button{padding:2px 5px}
+#split-bar button{padding:2px 6px}
+.stamp-cat{margin:10px 0 5px}
+.stamp-preview{min-height:34px;padding:3px 5px}
+.rail-set-actions{gap:6px}
+.rail-set-actions button{padding:5px 10px}
+/* 右屬性窗格 */
+#props-head{padding:3px 7px}
+#props-close{padding:1px 3px}
+#props-body{padding:6px}
+#props-body .props-two>button{min-height:30px}
+#props-body #prop-delete{min-height:30px;padding:4px 12px}
+#props-body #ie-open-btn{min-height:32px}
+/* AI 面板/模型管理 */
+#ai-dock-head{padding:6px 10px 5px}
+#ai-dock-pin{padding:3px 5px}
+#ai-dock .ai-tab{padding:4px 3px;min-height:30px}
+.ai-tab{padding:4px 2px;min-height:30px}
+#ai-dock .mm-seg button{min-height:32px}
+#ai-dock select,#ai-dock input[type=text],#ai-dock textarea{min-height:30px}
+#ai-dock #ai-llama-start,#ai-dock #ai-llama-stop{min-height:34px;padding:4px 14px}
+.ai-tr-field select,.ai-tr-controls input{min-height:30px}
+#ai-chat-send,#ai-tr-plan,#ai-llama-start{min-height:28px;padding:3px 11px}
+#ai-strip-open{min-height:24px;padding:2px 8px}
+#ai-status-strip{min-height:28px}
+#ai-pane-body button{min-height:30px}
+#mm-panel{padding:12px 16px}
+#mm-panel button{min-height:28px;padding:4px 11px}
+#mm-panel .mm-tab{min-height:34px}
+.mm-box{padding:6px 8px}
+.mm-item{gap:7px;padding:4px 3px}
+.mm-chips .mm-chip{padding:3px 8px}
+#mm-search{min-height:34px}
+#mm-sort,#mm-search-btn{min-height:34px}
+.mm-aux-row .mm-btn-danger{min-height:34px}
+#mm-prefs-slot .row button{min-height:32px}
+/* 狀態列 */
+#statusbar{height:30px;padding:1px 8px;gap:6px}
+.sb-group{gap:2px}
+.sb-btn{padding:1px 5px;min-height:20px}
+#statusbar .sep{height:13px}
+@media (max-width:1120px){
+  #statusbar{gap:3px;padding:1px 5px}
+  .sb-btn{padding:1px 2px}}
+/* 歡迎頁/檔案後台 */
+#welcome{padding:24px 32px}
+.welcome-head{gap:10px;margin-bottom:14px}
+.welcome-actions{gap:8px;margin-bottom:16px}
+.welcome-card{width:138px;padding:9px 10px;gap:3px}
+#welcome-recent .recent-item{padding:7px 10px}
+#bs-nav{width:196px;padding:6px 0}
+#bs-back,.bs-item{gap:7px;padding:6px 14px}
+#bs-back{margin-bottom:6px}
+.bs-sep{margin:6px 12px}
+#bs-content{padding:20px 28px}
+.bs-page h2{margin:0 0 12px}
+.bs-recent-item{padding:7px 10px;gap:8px}
+/* 對話框/選單/右鍵/下拉 */
+#modal h3{padding:8px 13px}
+#modal-body{padding:10px 13px}
+#modal-btns{padding:7px 13px;gap:6px}
+#modal-btns button{min-width:72px;min-height:28px;padding:3px 10px}
+.conversion-loss{padding:8px 10px}
+.conversion-loss-row{padding:5px 7px}
+#ctx-menu{min-width:164px;padding:3px}
+#ctx-menu button{padding:3px 7px}
+.split-item,.ql-item{min-height:24px;padding:3px 6px;gap:6px}
+#ui-lang-menu button{padding:4px 7px;gap:6px}
+#ribbon-ctx-menu{padding:3px}
+#ribbon-ctx-menu button{padding:3px 7px;gap:6px}
+#ribbon-ctx-menu .rcm-check-row{padding:3px 7px}
+#rb-cust-menu{padding:3px}
+#rb-cust-menu button{padding:3px 7px}
+.rbc-head{padding:6px 10px}
+/* 偏好設定/列印/圖片編輯/選色 */
+.v8-prefs{gap:12px}
+.v8-prefs-cats{gap:1px}
+.v8-pref-cat{min-height:24px;padding:3px 7px}
+.v8-prefs .row{gap:9px;margin:7px 0}
+.v8-prefs-main>.row button{min-height:32px;padding:5px 12px}
+.print-settings .seg button{min-height:32px;padding:4px 10px}
+.pr-nav button{width:26px;height:23px}
+#ie-foot{min-height:24px;padding:4px 8px}
+.cp-tab{min-height:28px}
+.cp-eye{min-height:30px;padding:0 9px}
+.cp-done{min-height:32px;padding:0 14px}
+.clc-field select,.clc-field input{min-height:30px}
+.cs-box{width:36px;height:27px}
+#ai-device-seg button{min-height:32px}
+.te-toolbar button{min-height:24px;min-width:24px}
+#model-loaded-toast{padding:8px 16px}
+/* #358 Windows 內建字型：選單窄視窗不擠不裁切（select 可縮、文字省略） */
+#prop-font,.te-font,#ie-text-font{max-width:100%;min-width:0;text-overflow:ellipsis}
+.te-toolbar .te-font{flex:0 1 150px}
+#modal .v8-prefs .row select{min-width:0}

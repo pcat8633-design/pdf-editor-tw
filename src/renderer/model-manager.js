@@ -115,7 +115,16 @@ function fmtNum(n) { return (Number(n) || 0).toLocaleString('zh-TW'); }
    dflash（推測解碼草稿模型）都不能單獨聊天/啟動；舊版只看量化
    標「推薦/品質較好」，使用者會誤選 1.8GB dflash 以為是便宜好模型。
    分類只認明確輔助檔名，其餘一律主模型，避免誤擋正常模型。 */
-function classifyModelFile(name) {
+function classifyModelFile(name, gguf) {
+  /* #359 檔頭優先：檔名沒關鍵字、檔頭確認是 LoRA/加速/mmproj 也認得；
+     檔頭讀不到才退回檔名關鍵字。 */
+  const hk = gguf && gguf.auxKind;
+  if (hk === 'lora' || hk === 'adapter')
+    return { kind: 'aux', auxType: 'adapter', label: 'LoRA 適配器' };
+  if (hk === 'dflash') return { kind: 'aux', auxType: 'dflash', label: 'DFlash 草稿模型' };
+  if (hk === 'mtp') return { kind: 'aux', auxType: 'mtp', label: 'MTP 草稿模型' };
+  if (hk === 'mmproj') return { kind: 'aux', auxType: 'mmproj', label: '視覺 mmproj' };
+  if (hk === 'main') return { kind: 'main', auxType: '', label: '主模型' };
   const n = String(name || '').toLowerCase();
   const base = n.split('/').pop();
   if (/(^|[/_-])mmproj([/_.-]|$)/.test(n)) return { kind: 'aux', auxType: 'mmproj', label: '視覺 mmproj' };
@@ -130,7 +139,7 @@ function classifyModelFile(name) {
   if (/(^|[/_-])(lora|adapter)([/_.-]|$)/.test(n)) return { kind: 'aux', auxType: 'adapter', label: 'LoRA 適配器' };
   return { kind: 'main', auxType: '', label: '主模型' };
 }
-function isAuxModelFile(name) { return classifyModelFile(name).kind === 'aux'; }
+function isAuxModelFile(name, gguf) { return classifyModelFile(name, gguf).kind === 'aux'; }
 function hasBuiltinMtp(name) {
   return classifyModelFile(name).kind === 'main' &&
     /(^|[/_-])mtp([/_.-]|$)/i.test(String(name || ''));
@@ -232,10 +241,85 @@ function auxPriorityNote(auxType, hasMtp) {
   if (auxType === 'adapter') return 'LoRA 適配器，自行決定是否下載；下載後不會自動套用，要自行挑選';
   return '自行決定是否下載';
 }
+
+/* #359 下載前相容標示：相容／不相容／無法確認＋原因。
+   無法確認不假裝相容；不相容不擋死，仍可自行勾選但標警告。 */
+function compatLabel(compat) {
+  if (!compat) return '相容性無法確認';
+  if (compat.status === 'compatible') return '相容（下載前檢查）';
+  if (compat.status === 'incompatible') return '不相容（下載前檢查）';
+  return '相容性無法確認';
+}
+function compatText(compat) {
+  if (!compat) return '相容性無法確認（尚未檢查或檔頭讀不到）';
+  const reasons = (compat.reasons || []).join('；');
+  return compatLabel(compat) + (reasons ? '：' + reasons : '') +
+    (compat.status === 'incompatible' ? '。仍可自行勾選下載，但 llama.cpp 可能載入失敗' : '');
+}
+function compatBadgeHtml(compat) {
+  const cls = !compat ? 'aux-compat-unknown'
+    : compat.status === 'compatible' ? 'aux-compat-ok'
+    : compat.status === 'incompatible' ? 'aux-compat-bad' : 'aux-compat-unknown';
+  return '<span class="aux-compat-badge ' + cls + '">' +
+    esc(compatLabel(compat)) + '</span>';
+}
+async function fetchAuxCompat(mainRef, auxRefs) {
+  if (!window.api || !window.api.modelAuxCompat || !auxRefs.length) return [];
+  try {
+    const r = await window.api.modelAuxCompat({
+      main: mainRef, auxes: auxRefs, token: prefs().hfToken || '' });
+    return (r && r.results) || [];
+  } catch (e) { return []; }
+}
+/* 已下載輔助檔相容結果快取（mainPath|auxPath -> compat），
+   模型管理卡片標示用；查完重繪一次，不重複查。 */
+const localCompatCache = new Map();
+const localCompatPending = new Set();
+function localCompatOf(m, auxPath) {
+  return localCompatCache.get(m.path + '|' + auxPath) || null;
+}
+function ensureLocalCompat(m, auxFiles) {
+  const todo = auxFiles.filter(x =>
+    !localCompatCache.has(m.path + '|' + x.path) &&
+    !localCompatPending.has(m.path + '|' + x.path));
+  if (!todo.length || !window.api || !window.api.modelAuxCompat) return;
+  todo.forEach(x => localCompatPending.add(m.path + '|' + x.path));
+  fetchAuxCompat({ path: m.path },
+    todo.map(x => ({ path: x.path,
+      kind: classifyModelFile(x.name, x.gguf).auxType === 'adapter'
+        ? 'lora' : classifyModelFile(x.name, x.gguf).auxType })))
+    .then(results => {
+      todo.forEach((x, i) => {
+        localCompatPending.delete(m.path + '|' + x.path);
+        localCompatCache.set(m.path + '|' + x.path, results[i] || null);
+      });
+      if (panel && !panel.hidden) renderLocal();
+    });
+}
+/* 運行中輔助檔狀態（llama.cpp 回報）：已載入／已選未載入請重啟／
+   不相容／無法確認。runningInf.auxState 由後端探測產生。 */
+function runningAuxStatusText(m, kind, selectedPath) {
+  if (!selectedPath) return '';
+  if (!runningInf || !runningInf.running || runningInf.kind !== 'llama' ||
+      runningInf.model !== m.name)
+    return '已選用，啟動模型後載入';
+  const st = runningInf.auxState && runningInf.auxState[kind];
+  if (!st) return '無法確認是否已載入（llama.cpp 未回報）';
+  const selName = selectedPath === '__builtin__' ? '內建 MTP'
+    : String(selectedPath).replace(/\\/g, '/').split('/').pop();
+  if (st.name && st.name !== selName)
+    return '已選但未載入，請停止後重新啟動';
+  if (st.status === 'loaded') return '已載入（llama.cpp 回報）';
+  if (st.status === 'selected-not-loaded')
+    return '已選但未載入，請停止後重新啟動';
+  if (st.status === 'incompatible') return '不相容：' + st.reason;
+  return '無法確認是否已載入（llama.cpp 未回報）';
+}
+
 function pairedAux(m, list, auxType) {
   const dirOf = p => String(p || '').replace(/\\/g, '/').replace(/\/[^/]*$/, '');
   return (list || localModels).find(x => {
-    const c = classifyModelFile(x.name);
+    const c = classifyModelFile(x.name, x.gguf);
     return c.kind === 'aux' && c.auxType === auxType && !x.partial &&
       ((m.repoFolder && x.repoFolder === m.repoFolder) ||
        (m.path && x.path && dirOf(x.path) === dirOf(m.path)));
@@ -1077,13 +1161,17 @@ function auxDownloadHtml(pairs, model) {
     const notes = [x.label,
       x.recommended ? auxRecommendReason(x.file, model.name, x.type) : quantInfo(x.file.name).note,
       auxPriorityNote(x.type, x.hasMtp),
+      compatText(x.compat),
       isTinyAux(x.file) ? '太小疑似不適用' : '',
       x.have ? '同資料夾已有同類輔助檔' : ''].filter(Boolean);
     return '<label class="aux-dl-card' + (x.recommended ? ' aux-dl-rec' : '') + '">' +
       '<input type="checkbox" data-aux-sup="' + i + '">' +
       '<span class="aux-dl-main"><b>' + esc(x.file.name) + '</b>' +
       '<small>' + esc(notes.join('・')) + '</small></span>' +
+      (x.compat ? '<span class="aux-dl-compat">' + compatBadgeHtml(x.compat) +
+        ' ' + esc(compatText(x.compat)) + '</span>' : '') +
       '<span class="aux-dl-meta"><span class="aux-dl-size">' + fmtBytes(x.file.size) + '</span>' +
+      compatBadgeHtml(x.compat) +
       (x.recommended ? '<span class="aux-dl-badge">★ 建議下載</span>' : '') + '</span></label>';
   };
   let html = '<div class="aux-dl"><p class="aux-dl-intro">主模型：<b>' + esc(model.name) + '</b><br>' +
@@ -1136,6 +1224,11 @@ async function supplementAuxAll(model) {
     msg('這個 repo 沒有輔助檔可補下載。');
     return false;
   }
+  /* #359 下載前核相容性：主模型用本機檔頭，輔助檔只抓 HF 檔頭 */
+  const compatResults = await fetchAuxCompat({ path: model.path },
+    pairs.map(x => ({ repoId, fileName: x.file.name,
+      kind: x.type === 'adapter' ? 'lora' : x.type })));
+  pairs.forEach((x, i) => { x.compat = compatResults[i] || null; });
   const ok = await B.showModal('補下載輔助檔（自行勾選）',
     auxDownloadHtml(pairs, model),
     '下載勾選的輔助檔', { onShow: () => {
@@ -1196,12 +1289,13 @@ function auxApplicableUi(auxName, mainName, size) {
 }
 function auxOptions(m, types) {
   const dirOf = p => String(p || '').replace(/\\/g, '/').replace(/\/[^/]*$/, '');
-  return localModels.filter(x => { const c = classifyModelFile(x.name);
+  return localModels.filter(x => { const c = classifyModelFile(x.name, x.gguf);
     return c.kind === 'aux' && types.includes(c.auxType) && !x.partial &&
       ((m.repoFolder && x.repoFolder === m.repoFolder) || (m.path && x.path && dirOf(x.path) === dirOf(m.path))); });
 }
 function auxSelectHtml(m, i) {
   const ch = auxChoice(m);
+  ensureLocalCompat(m, auxOptions(m, ['mmproj', 'dflash', 'mtp', 'adapter']));
   const visionOpts = auxOptions(m, ['mmproj']);
   const accelOpts = auxOptions(m, ['dflash','mtp']);
   const loraOpts = auxOptions(m, ['adapter']);
@@ -1215,11 +1309,18 @@ function auxSelectHtml(m, i) {
   const opt = (list, cur, rec, kind) => '<option value="">不使用</option>' + list.map(x =>
     '<option value="' + esc(x.path) + '"' + (cur === x.path ? ' selected' : '') + '>' +
     (rec && x.path === rec.path ? '★ 建議・' : '') +
-    esc(x.name) + '（' + fmtBytes(x.size) +
-    (isTinyAux(x) ? '，太小疑似不適用'
-      : kind === 'accel' && !auxApplicableUi(x.name, m.name, x.size)
+    esc(x.name) + '（' + fmtBytes(x.size) + '，' +
+    compatLabel(localCompatOf(m, x.path)) +
+    (isTinyAux(x) && !(localCompatOf(m, x.path) &&
+        localCompatOf(m, x.path).status === 'compatible')
+      ? '，太小疑似不適用'
+      : kind === 'accel' && !auxApplicableUi(x.name, m.name, x.size) &&
+          !(localCompatOf(m, x.path) &&
+            localCompatOf(m, x.path).status === 'compatible')
         ? '，與主模型家族不對應，啟動時會略過'
-        : kind === 'lora' && !auxApplicableUi(x.name, m.name, 0)
+        : kind === 'lora' && !auxApplicableUi(x.name, m.name, 0) &&
+            !(localCompatOf(m, x.path) &&
+              localCompatOf(m, x.path).status === 'compatible')
           ? '，與主模型家族可能不對應，套用失敗會自動不用 LoRA 啟動' : '') + '）</option>').join('');
   const recAccelType = recAccel ? classifyModelFile(recAccel.name).auxType : '';
   const deleteBtn = (kind, selectedPath) =>
@@ -1234,31 +1335,41 @@ function auxSelectHtml(m, i) {
     '<select data-aux-' + attr + '="' + i + '" aria-label="' + label + '">' +
     optionsHtml + '</select>' + deleteBtn(kind, selectedPath) +
     '<span class="mm-aux-hint hint">' + hintHtml + '</span></div>';
+  const statusHint = (kind, selectedPath) => {
+    if (!selectedPath) return '';
+    const compat = selectedPath === '__builtin__' ? null
+      : localCompatOf(m, selectedPath);
+    return '<br>' + esc(runningAuxStatusText(m, kind, selectedPath)) +
+      (compat ? '・' + esc(compatText(compat)) : '');
+  };
   return '<div class="mm-aux-select">' +
     '<div class="mm-aux-head"><b>輔助檔</b>' +
     '<span class="hint">自行挑選，不自動套用</span></div>' +
     row('視覺模型', 'vision', 'vision',
       opt(visionOpts, ch.mmprojPath, recVision, 'vision'), ch.mmprojPath,
-      recVision
+      (recVision
         ? '★ 建議使用 ' + esc(recVision.name) + '（' +
           esc(auxRecommendReason(recVision, m.name, 'mmproj')) + '）'
         : '尚無可建議的 mmproj，可到搜尋下載自行勾選') +
+      statusHint('vision', ch.mmprojPath)) +
     row('加速模型', 'accel', 'accel',
       (hasBuiltinMtp(m.name) ? '<option value="__builtin__"' + (ch.draftPath === '__builtin__' ? ' selected' : '') + '>內建 MTP</option>' : '') +
       opt(accelOpts, ch.draftPath, recAccel, 'accel'), ch.draftPath,
-      recAccel
+      (recAccel
         ? '★ 建議使用 ' + esc(recAccel.name) + '（' +
           (recAccelType === 'mtp' ? 'MTP 優先，較穩省記憶體' : 'DFlash 備選') +
           '；MTP 與 DFlash 選一種就好）'
         : '尚無可建議的 MTP/DFlash，可到搜尋下載自行勾選（MTP 優先）') +
+      statusHint('accel', ch.draftPath)) +
     row('LoRA 模型', 'lora', 'lora',
       opt(loraOpts, ch.loraPath, recLora, 'lora'), ch.loraPath,
-      recLora
+      (recLora
         ? '★ 建議使用 LoRA 模型：' + esc(recLora.name) + '（' +
           esc(auxRecommendReason(recLora, m.name, 'adapter')) + '）'
         : loraOpts.length
           ? '下載後不會自動套用；選了才套用，選「不使用」就不套用'
           : '尚無已下載的 LoRA，可到「搜尋下載」自行勾選；下載後不會自動套用') +
+      statusHint('lora', ch.loraPath)) +
     '</div>';
 }
 function renderLocal() {
@@ -1267,7 +1378,7 @@ function renderLocal() {
     box.textContent = '尚無已下載模型。先從推薦清單一鍵下載，或搜尋 HuggingFace。';
     return;
   }
-  const visible = localModels.map((m, i) => ({ m, i })).filter(x => !isAuxModelFile(x.m.name));
+  const visible = localModels.map((m, i) => ({ m, i })).filter(x => !isAuxModelFile(x.m.name, x.m.gguf));
   const stateOf = (m) => m.partial
     ? (downloadingFile === m.name ? 'downloading' : 'partial')
     : (runningInf && runningInf.kind === 'llama' && runningInf.model === m.name)
@@ -1339,17 +1450,26 @@ function renderLocal() {
   box.querySelectorAll('[data-aux-vision]').forEach(sel => sel.addEventListener('change', () => {
     setAuxChoice(localModels[Number(sel.dataset.auxVision)], { mmprojPath: sel.value });
     syncDeleteAuxBtn(sel, 'vision');
-    msg(sel.value ? '視覺模型已選：' + sel.options[sel.selectedIndex].text : '視覺模型：不使用');
+    msg(sel.value ? '視覺模型已選：' + sel.options[sel.selectedIndex].text +
+      (runningInf && runningInf.running ? '。已選但未載入，請停止後重新啟動' : '')
+      : '視覺模型：不使用' +
+      (runningInf && runningInf.running ? '。請停止後重新啟動才會生效' : ''));
   }));
   box.querySelectorAll('[data-aux-accel]').forEach(sel => sel.addEventListener('change', () => {
     setAuxChoice(localModels[Number(sel.dataset.auxAccel)], { draftPath: sel.value });
     syncDeleteAuxBtn(sel, 'accel');
-    msg(sel.value ? '加速模型已選：' + sel.options[sel.selectedIndex].text : '加速模型：不使用');
+    msg(sel.value ? '加速模型已選：' + sel.options[sel.selectedIndex].text +
+      (runningInf && runningInf.running ? '。已選但未載入，請停止後重新啟動' : '')
+      : '加速模型：不使用' +
+      (runningInf && runningInf.running ? '。請停止後重新啟動才會生效' : ''));
   }));
   box.querySelectorAll('[data-aux-lora]').forEach(sel => sel.addEventListener('change', () => {
     setAuxChoice(localModels[Number(sel.dataset.auxLora)], { loraPath: sel.value });
     syncDeleteAuxBtn(sel, 'lora');
-    msg(sel.value ? 'LoRA 已選，啟動時套用：' + sel.options[sel.selectedIndex].text : 'LoRA：不使用');
+    msg(sel.value ? 'LoRA 已選，啟動時套用：' + sel.options[sel.selectedIndex].text +
+      (runningInf && runningInf.running ? '。已選但未載入，請停止後重新啟動' : '')
+      : 'LoRA：不使用' +
+      (runningInf && runningInf.running ? '。請停止後重新啟動才會生效' : ''));
   }));
   box.querySelectorAll('[data-delete-aux]').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -1365,7 +1485,7 @@ function renderLocal() {
       try {
         if (runningInf) await stopInference();
         await window.api.modelDelete({ path: targetPath, dir: prefs().modelDir || '', auxOnly: true });
-        for (const main of localModels.filter(x => !isAuxModelFile(x.name))) {
+        for (const main of localModels.filter(x => !isAuxModelFile(x.name, x.gguf))) {
           const ch = auxChoice(main);
           const patch = {};
           for (const f of ['mmprojPath', 'draftPath', 'loraPath'])
@@ -1515,6 +1635,26 @@ async function showFiles(result) {
         cb.closest('.mm-file-opt').classList.toggle('mm-file-on', cb.checked);
       });
     });
+    /* #359 檔案清單也標相容性（只抓檔頭）；換主模型重新檢查。
+       不相容仍可勾選，只標警告；不預勾、不自動配對。 */
+    const updateCompatMarks = async (mainName) => {
+      const results = await fetchAuxCompat(
+        { repoId: detail.id || result.id, fileName: mainName },
+        auxes.map(x => ({ repoId: detail.id || result.id,
+          fileName: x.f.name,
+          kind: x.cls.auxType === 'adapter' ? 'lora' : x.cls.auxType })));
+      auxes.forEach((x, i) => {
+        const el = box.querySelector('[data-aux-mark="' + x.i + '"]');
+        if (el) el.textContent = auxMark(x, mainName) + '・' +
+          compatText(results[i] || null);
+      });
+    };
+    if (preferred && auxes.length) updateCompatMarks(preferred.f.name);
+    box.querySelectorAll('input[name="mm-file-radio"]').forEach(radio => {
+      radio.addEventListener('change', () => {
+        updateCompatMarks(detail.files[Number(radio.value)].name);
+      });
+    });
     $('#mm-file-download', box).addEventListener('click', () => {
       const f = detail.files[Number($('#mm-file-select', box).value)];
       const auxFiles = Array.from(box.querySelectorAll('input[name="mm-aux-check"]:checked'))
@@ -1529,6 +1669,74 @@ async function showFiles(result) {
 }
 
 /* ---------- 下載 ---------- */
+/* 下載模型確認框（wang 2026-12-28「沒有被選取的選項,就不要顯示了,
+   另外這個也要美化介面」）：檔案清單已先勾選輔助檔時，確認框只顯示
+   已選項目（沒選的完全不顯示），卡片式可取消勾選；沒先選過的入口
+   （推薦下載／續傳，known.auxFiles 不是陣列）仍列出全部輔助檔卡片
+   讓使用者自行挑選，建議只標註、不預勾、不自動配對/套用。
+   沿用補下載輔助檔的 aux-dl 卡片樣式與目前緊湊介面。 */
+function downloadConfirmHtml(opts) {
+  const auxPairs = opts.auxPairs || [];
+  const hasPreselection = !!opts.hasPreselection;
+  const visible = hasPreselection ? auxPairs.filter(x => x.chosen) : auxPairs;
+  const chosen = auxPairs.filter(x => x.chosen);
+  const total = (Number(opts.size) || 0) +
+    chosen.reduce((sum, x) => sum + (Number(x.file.size) || 0), 0);
+  const card = (x) => {
+    const i = auxPairs.indexOf(x);
+    const priority = auxPriorityNote(x.type, x.hasMtp);
+    const notes = [priority.startsWith(x.label) ? '' : x.label, priority,
+      x.recommended ? auxRecommendReason(x.file, opts.fileName, x.type) : '',
+      isTinyAux(x.file) ? '太小疑似不適用' : ''].filter(Boolean);
+    return '<label class="aux-dl-card' + (x.recommended ? ' aux-dl-rec' : '') +
+      (x.chosen ? ' aux-dl-on' : '') + '">' +
+      '<input type="checkbox" data-aux-dl="' + i + '"' +
+      (x.chosen ? ' checked' : '') + '>' +
+      '<span class="aux-dl-main"><b>' + esc(x.file.name) + '</b>' +
+      '<small>' + esc(notes.join('・')) + '</small></span>' +
+      '<span class="aux-dl-meta"><span class="aux-dl-size">' +
+      fmtBytes(x.file.size) + '</span>' +
+      (x.recommended ? '<span class="aux-dl-badge">★ 建議下載</span>' : '') +
+      '</span></label>';
+  };
+  let html = '<div class="dl-confirm aux-dl">' +
+    '<div class="dl-confirm-main">' +
+    '<div class="dl-confirm-head"><div class="dl-confirm-title">' +
+    '<b>' + esc(opts.fileName) + '</b>' +
+    '<small>' + esc(opts.repoId) + '</small></div>' +
+    '<span class="dl-confirm-size">' + (opts.exact ? '' : '約 ') +
+    fmtBytes(opts.size) + '</span></div>' +
+    '<div class="dl-confirm-meta">' +
+    '<span>大小</span><span>' + (opts.exact ? '' : '約 ') +
+    fmtBytes(opts.size) + '</span>' +
+    '<span>授權</span><span>' +
+    esc(opts.license || '未標示（請到模型頁確認）') + '</span>' +
+    '<span>存到</span><span class="dl-confirm-path">' +
+    esc(opts.saveTo || '預設模型資料夾') + '</span></div>' +
+    (opts.gated
+      ? '<p class="dl-confirm-warn">gated 模型：需已在 HuggingFace 同意授權且填 HF token，否則會下載失敗。</p>'
+      : '') +
+    '</div>';
+  if (visible.length) {
+    html += '<div class="aux-dl-group"><div class="aux-dl-head"><b>' +
+      (hasPreselection ? '已選輔助檔' : '輔助檔（自行勾選）') + '</b>' +
+      '<span class="aux-dl-tag">' +
+      (hasPreselection ? '只顯示已勾選的' : '自行勾選') + '</span></div>' +
+      '<p class="aux-dl-intro">' +
+      (hasPreselection
+        ? '只顯示你已勾選的輔助檔，沒勾選的不會下載；取消勾選就不下載這一項。'
+        : '自行挑選要下載的輔助檔（★ 為建議，不勾就不下載；mmproj 是視覺模型、MTP 是優先建議的加速、DFlash 是備選加速，MTP 與 DFlash 選一種就好；LoRA 下載後不會自動套用，要自行挑選）。') +
+      '</p>' + visible.map(card).join('') + '</div>';
+  } else {
+    html += '<p class="aux-dl-empty dl-confirm-none">未勾選輔助檔，只下載主模型。</p>';
+  }
+  html += '<p class="aux-dl-foot dl-confirm-foot">' +
+    '<span data-dl-confirm-summary>總大小：約 ' + fmtBytes(total) +
+    '（主模型＋已勾選輔助檔 ' + chosen.length + ' 個）</span><br>' +
+    '<span class="hint">下載可取消，取消後保留 .part 檔，下次下載自動續傳。</span>' +
+    '</p></div>';
+  return html;
+}
 async function downloadWithConfirm(repoId, fileName, known) {
   if (busy) { msg('已有下載/啟動進行中，請等它完成或先取消。'); return; }
   /* 下載前即時抓實際大小與授權顯示（抓不到用已知約略值並註明） */
@@ -1550,6 +1758,12 @@ async function downloadWithConfirm(repoId, fileName, known) {
       .map(f => ({ type: classifyModelFile(f.name).auxType,
         label: classifyModelFile(f.name).label, file: f, hasMtp,
         chosen: !!((known && known.auxFiles) || []).includes(f.name) }));
+    /* #359 下載前核相容性（主模型與輔助檔都只抓 HF 檔頭） */
+    const compatResults = await fetchAuxCompat(
+      { repoId, fileName },
+      auxPairs.map(x => ({ repoId, fileName: x.file.name,
+        kind: x.type === 'adapter' ? 'lora' : x.type })));
+    auxPairs.forEach((x, i) => { x.compat = compatResults[i] || null; });
     for (const t of ['mmproj', 'dflash', 'mtp']) {
       const rec = recommendedAux(detail.files, fileName, t);
       /* MTP 優先：有 MTP 建議時 DFlash 只標備選，不標 ★ 建議下載 */
@@ -1558,7 +1772,13 @@ async function downloadWithConfirm(repoId, fileName, known) {
         auxPairs.forEach(x => { if (x.file.name === rec.name) x.recommended = true; });
     }
   } catch (e) { /* 用約略值，確認框註明 */ }
+  /* 檔案清單入口會傳 auxFiles 陣列（已先勾選，含一個都沒勾）；
+     推薦下載／續傳沒有 auxFiles，確認框仍提供全部勾選卡片。 */
+  const hasPreselection = !!(known && Array.isArray(known.auxFiles));
   const ok = await B.showModal('下載模型確認',
+    downloadConfirmHtml({ repoId, fileName, size, exact, license, gated,
+      saveTo: prefs().modelDir || effectiveDir || '預設模型資料夾',
+      auxPairs, hasPreselection }),
     '<p><b>' + esc(repoId) + '</b><br>' + esc(fileName) + '</p>' +
     '<p>大小：' + (exact ? '' : '約 ') + fmtBytes(size) +
     '<br>授權：' + esc(license || '未標示（請到模型頁確認）') +
@@ -1571,15 +1791,29 @@ async function downloadWithConfirm(repoId, fileName, known) {
         esc(x.label) + '：' + esc(x.file.name) + '（' + fmtBytes(x.file.size) + '，' +
         esc(auxPriorityNote(x.type, x.hasMtp)) +
         (x.recommended ? '，' + esc(auxRecommendReason(x.file, fileName, x.type)) : '') +
-        (isTinyAux(x.file) ? '，太小疑似不適用' : '') + '）</label><br>').join('') : '') + '</p>' +
+        (isTinyAux(x.file) ? '，太小疑似不適用' : '') + '） ' +
+        compatBadgeHtml(x.compat) + ' ' + esc(compatText(x.compat)) +
+        '</label><br>').join('') : '') + '</p>' +
     '<p class="hint">下載可取消，取消後保留 .part 檔，下次下載自動續傳。</p>',
     '開始下載', () => {
+      const summary = document.querySelector('[data-dl-confirm-summary]');
+      const update = () => {
+        const chosen = auxPairs.filter(x => x.chosen);
+        const total = (Number(size) || 0) +
+          chosen.reduce((sum, x) => sum + (Number(x.file.size) || 0), 0);
+        if (summary) summary.textContent = '總大小：約 ' + fmtBytes(total) +
+          '（主模型＋已勾選輔助檔 ' + chosen.length + ' 個）';
+      };
       document.querySelectorAll('[data-aux-dl]').forEach(cb => {
         cb.checked = !!auxPairs[Number(cb.dataset.auxDl)].chosen;
+        cb.closest('.aux-dl-card').classList.toggle('aux-dl-on', cb.checked);
         cb.addEventListener('change', () => {
           auxPairs[Number(cb.dataset.auxDl)].chosen = cb.checked;
+          cb.closest('.aux-dl-card').classList.toggle('aux-dl-on', cb.checked);
+          update();
         });
       });
+      update();
     });
   if (!ok) return;
   auxPairs = auxPairs.filter(x => x.chosen);
@@ -1606,7 +1840,9 @@ async function runDownload(repoId, fileName, destDir) {
       id: activeId, repoId, fileName, destDir: destDir || '',
       dir: prefs().modelDir || '', token: prefs().hfToken || ''
     });
-    msg(r.alreadyComplete
+    msg(r.renamed
+      ? '同名檔案已存在，已自動改名存到：' + r.path
+      : r.alreadyComplete
       ? '模型已存在：' + r.path
       : '下載完成：' + fileName + '（' + fmtBytes(r.size) +
         (r.resumedFrom ? '，續傳自 ' + fmtBytes(r.resumedFrom) : '') +
@@ -1946,5 +2182,5 @@ if (typeof requestIdleCallback === 'function')
 else setTimeout(() => detectAiEnvironmentAtStartup(), 800);
 
 window.ModelManagerUI = { openPanel, refreshAll, detectAiEnvironmentAtStartup,
-  _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, errText, needsVcHelp, modelVerdict, specsSummary, deviceLabel,
+  _test: { isVisionModel, pairedMmproj, pairedDflash, pairedMtp, pairedLora, hasBuiltinMtp, mmprojState, classifyModelFile, isAuxModelFile, quantInfo, modelFileNote, pickAuxPair, recommendedAux, recommendedAccel, auxPriorityNote, auxRecommendReason, isTinyAux, auxSelectHtml, auxDownloadHtml, downloadConfirmHtml, compatLabel, compatText, compatBadgeHtml, runningAuxStatusText, errText, needsVcHelp, modelVerdict, specsSummary, deviceLabel,
     VC_REDIST_URL, showVcHelp, showErrorDetail, showModelLoadedToast } };

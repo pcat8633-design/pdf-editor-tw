@@ -20,6 +20,7 @@ const zlib = require('zlib');
 const net = require('net');
 const os = require('os');
 const LlmCore = require('./llm-core.js');
+const AuxCompat = require('./aux-compat-core.js');
 
 const HF_DEFAULT_BASE = 'https://huggingface.co';
 const LLAMA_DEFAULT_PORT = 8080;
@@ -345,9 +346,34 @@ function destDirPath(destDir, repoId, fileName) {
 }
 function writeModelSidecar(dest, repoId, fileName) {
   try {
-    fs.writeFileSync(path.join(path.dirname(dest), '.model.json'),
-      JSON.stringify({ repoId, fileName }));
+    const sidecar = path.join(path.dirname(dest), '.model.json');
+    /* 不覆寫既有 sidecar（可能是使用者檔案或別的 repo 記錄）：
+       同 repo 才更新檔名，不同 repo 保留原檔。 */
+    if (fs.existsSync(sidecar)) {
+      const old = JSON.parse(fs.readFileSync(sidecar, 'utf8'));
+      if (old && old.repoId && old.repoId !== repoId) return;
+    }
+    fs.writeFileSync(sidecar, JSON.stringify({ repoId, fileName }));
   } catch (e) { /* sidecar 失敗不擋下載，清單可用資料夾名還原 */ }
+}
+/* #359 下載同名不覆寫：暫存 .part 轉正時若目標已存在（同名完成檔
+   或使用者檔案），自動改名 name (1).gguf、name (2).gguf…，
+   絕不 rename 蓋掉既有檔案。回實際轉正路徑。 */
+function uniqueDestPath(dest) {
+  if (!fs.existsSync(dest)) return dest;
+  const dir = path.dirname(dest);
+  const ext = path.extname(dest);
+  const stem = path.basename(dest, ext);
+  for (let i = 1; i < 10000; i++) {
+    const cand = path.join(dir, stem + ' (' + i + ')' + ext);
+    if (!fs.existsSync(cand) && !fs.existsSync(cand + '.part')) return cand;
+  }
+  throw new Error('同名檔案太多，無法自動改名：' + dest);
+}
+function finalizePartFile(part, dest) {
+  const finalDest = uniqueDestPath(dest);
+  fs.renameSync(part, finalDest);
+  return finalDest;
 }
 function readModelSidecar(folder) {
   try {
@@ -445,6 +471,7 @@ function listActiveDownloads() {
   }));
 }
 
+
 /* downloadModel({repoId, fileName, dir, token, apiBase, fetchImpl,
      onProgress, id}) -> {path, size, resumedFrom, alreadyComplete?}
    onProgress({id, received, total, percent, speedBps, resumedFrom})
@@ -508,10 +535,12 @@ async function downloadModel(opts) {
 
     if (res.status === 416 && resumedFrom > 0) {
       /* Range 超出檔案大小：.part 已是完整檔案，直接轉正。 */
-      fs.renameSync(part, dest);
+      const finalDest416 = finalizePartFile(part, dest);
       state.received = resumedFrom; state.total = resumedFrom;
       emitProgress(true);
-      return { id, path: dest, size: resumedFrom, resumedFrom, alreadyComplete: true };
+      return { id, path: finalDest416, size: resumedFrom, resumedFrom,
+        alreadyComplete: true,
+        renamed: finalDest416 !== dest ? path.basename(finalDest416) : '' };
     }
     if (!res.ok) {
       let body = '';
@@ -565,10 +594,11 @@ async function downloadModel(opts) {
       throw new Error('下載大小不符（收到 ' + formatBytes(finalSize) + '，應為 ' +
         formatBytes(state.total) + '），已保留 .part 檔，請再按一次下載續傳。');
     }
-    fs.renameSync(part, dest);
+    const finalDest = finalizePartFile(part, dest);
     state.received = finalSize;
     emitProgress(true);
-    return { id, path: dest, size: finalSize, resumedFrom };
+    return { id, path: finalDest, size: finalSize, resumedFrom,
+      renamed: finalDest !== dest ? path.basename(finalDest) : '' };
   } finally {
     activeDownloads.delete(id);
   }
@@ -691,6 +721,148 @@ function siblingMmproj(modelPath) { return siblingAux(modelPath, isMmproj, /f16|
 function siblingDflash(modelPath) { return siblingAux(modelPath, isDflash, /q4_k_m/i); }
 function siblingMtp(modelPath) { return siblingAux(modelPath, isMtpAux, /q4_k_m/i); }
 function findMtpPair(files, mainName) { return pickAux(files, mainName, isMtpAux, /q4_k_m/i); }
+
+/* ---------- #359 GGUF 檔頭與相容檢查 ----------
+   下載前先對得上：本機檔只讀檔頭段；HF 未下載檔以 Range 只抓
+   檔頭小段（最多 64MB，多數檔頭遠小於此），不整檔下載。 */
+const GGUF_HEAD_MAX = 64 * 1024 * 1024;
+function readGgufHeaderFile(filePath, maxBytes) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const size = fs.fstatSync(fd).size;
+    let want = Math.min(size, 4 * 1024 * 1024, maxBytes || GGUF_HEAD_MAX);
+    let header = null;
+    for (;;) {
+      const buf = Buffer.alloc(want);
+      const read = fs.readSync(fd, buf, 0, want, 0);
+      header = AuxCompat.parseGgufHeader(buf.subarray(0, read));
+      if (!header.incomplete || read >= size ||
+          want >= (maxBytes || GGUF_HEAD_MAX)) break;
+      want = Math.min(size, want * 2, maxBytes || GGUF_HEAD_MAX);
+    }
+    return header;
+  } catch (e) {
+    return { ok: false, incomplete: false, metadata: {}, tensors: [],
+      error: '讀不到檔案：' + LlmCore.normalizeError(e) };
+  } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch (e) {} }
+}
+const ggufSummaryCache = new Map();
+function ggufSummaryOf(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    const key = filePath + '|' + st.size + '|' + Math.round(st.mtimeMs);
+    if (ggufSummaryCache.has(key)) return ggufSummaryCache.get(key);
+    const summary = AuxCompat.headerSummary(
+      readGgufHeaderFile(filePath, 4 * 1024 * 1024));
+    if (ggufSummaryCache.size > 500) ggufSummaryCache.clear();
+    ggufSummaryCache.set(key, summary);
+    return summary;
+  } catch (e) { return null; }
+}
+async function readResponseHead(res, cap) {
+  const chunks = [];
+  let total = 0;
+  const push = (chunk) => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    const take = Math.min(buf.length, cap - total);
+    if (take > 0) chunks.push(buf.subarray(0, take));
+    total += take;
+    return total >= cap;
+  };
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (push(value)) { try { await reader.cancel(); } catch (e) {} break; }
+    }
+  } else if (res.body) {
+    for await (const chunk of res.body) if (push(chunk)) break;
+  } else if (typeof res.arrayBuffer === 'function') {
+    push(Buffer.from(await res.arrayBuffer()));
+  }
+  return Buffer.concat(chunks);
+}
+async function fetchGgufHeaderRemote(opts) {
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  if (!fetchImpl) throw new Error('此環境沒有 fetch');
+  if (!validRepoId(opts.repoId)) throw new Error('repo id 格式不對：' + opts.repoId);
+  if (!validFileName(opts.fileName)) throw new Error('檔案名稱不合法：' + opts.fileName);
+  const url = buildResolveUrl(opts.apiBase, opts.repoId, opts.fileName);
+  let buf = Buffer.alloc(0);
+  let want = 4 * 1024 * 1024;
+  for (;;) {
+    const headers = authHeaders(opts.token,
+      { Range: 'bytes=' + buf.length + '-' + (want - 1) });
+    const res = await fetchImpl(url, { headers, redirect: 'follow' });
+    if (!res.ok && res.status !== 206)
+      throw httpError(res.status, '讀取模型檔頭', opts.token, '');
+    if (res.status === 200 && buf.length > 0) {
+      /* 伺服器忽略 Range：已抓到的前段夠用與否交給解析結果，
+         不再重抓整檔。 */
+      break;
+    }
+    const chunk = await readResponseHead(res, want - buf.length);
+    buf = Buffer.concat([buf, chunk]);
+    const header = AuxCompat.parseGgufHeader(buf);
+    if (!header.incomplete || want >= GGUF_HEAD_MAX ||
+        chunk.length === 0) return header;
+    want = Math.min(GGUF_HEAD_MAX, want * 2);
+  }
+  return AuxCompat.parseGgufHeader(buf);
+}
+async function headerForRef(ref, opts) {
+  if (ref && ref.path) return readGgufHeaderFile(ref.path);
+  return fetchGgufHeaderRemote(Object.assign({}, opts, ref));
+}
+/* auxCompatCheck({main:{path}|{repoId,fileName},
+     auxes:[{path}|{repoId,fileName}, kind], token, fetchImpl})
+   -> {main:檔頭摘要, results:[{fileName,path,kind,status,reasons}]}
+   任一檔頭讀不到標 unknown（無法確認），不假裝相容、不擋勾選。 */
+async function auxCompatCheck(opts) {
+  opts = opts || {};
+  let mainHeader = null, mainError = '';
+  try { mainHeader = await headerForRef(opts.main || {}, opts); }
+  catch (e) { mainError = redactToken(LlmCore.normalizeError(e), opts.token); }
+  const results = [];
+  for (const aux of opts.auxes || []) {
+    const fileName = aux.fileName ||
+      (aux.path ? path.basename(aux.path) : '');
+    let result;
+    try {
+      const auxHeader = await headerForRef(aux, opts);
+      result = mainHeader
+        ? AuxCompat.checkAuxCompat(mainHeader, auxHeader, aux.kind)
+        : { status: 'unknown', kind: aux.kind || 'unknown',
+            reasons: ['主模型檔頭讀不到（' + mainError + '），無法確認相容性'] };
+      result.header = AuxCompat.headerSummary(auxHeader);
+    } catch (e) {
+      result = { status: 'unknown', kind: aux.kind || 'unknown',
+        reasons: ['輔助檔檔頭讀不到（' +
+          redactToken(LlmCore.normalizeError(e), opts.token) +
+          '），無法確認相容性'] };
+    }
+    results.push(Object.assign({ fileName, path: aux.path || '' }, result));
+  }
+  return { main: AuxCompat.headerSummary(mainHeader), results };
+}
+/* 啟動後探 llama.cpp 實際狀態：LoRA /lora-adapters、加速 /slots、
+   視覺 /props。任一端點查不到回 null，解讀層標無法確認。 */
+async function probeLlamaAux(baseUrl, fetchImpl) {
+  const get = async (suffix) => {
+    try {
+      const res = await fetchImpl(baseUrl + suffix,
+        { signal: AbortSignal.timeout(2000) });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch (e) { return null; }
+  };
+  const [loraAdapters, slots, props] = await Promise.all([
+    get('/lora-adapters'), get('/slots'), get('/props')]);
+  return { loraAdapters, slots, props };
+}
+
 /* deviceOpts: {device:'cpu'|'gpu', gpuIndex, gpuLayers} 已由
    resolveDevice 驗證；此處再白名單化，避免任意參數注入。
    CPU: --n-gpu-layers 0；GPU: --device Vulkan<idx> --n-gpu-layers <n> */
@@ -704,10 +876,30 @@ function buildLlamaArgsWithNotes(modelPath, port, mmprojPath, deviceOpts, draftP
   const notes = [];
   const args = ['--model', String(modelPath), '--host', '127.0.0.1',
     '--port', String(parseInt(port, 10) || LLAMA_DEFAULT_PORT)];
-  /* 視覺/加速模型由使用者自行挑選，不自動配對：未選（null/false）就不帶入 */
+  /* #359 判斷原則：檔頭可讀時以 GGUF 檔頭為準（檔名沒關鍵字也認得），
+     檔頭讀不到才退回檔名關鍵字備援；啟動後再以 llama.cpp 回報為準。
+     視覺/加速/LoRA 由使用者自行挑選，不自動配對：未選就不帶入。 */
+  const headerOf = (file) => {
+    try {
+      if (!fs.existsSync(file)) return null;
+      return readGgufHeaderFile(file);
+    } catch (e) { return null; }
+  };
+  const mainHeader = headerOf(String(modelPath));
+  const compatOf = (file, kindHint) => {
+    const h = headerOf(file);
+    if (!h || (!h.ok && !h.partial)) return null;
+    return mainHeader
+      ? AuxCompat.checkAuxCompat(mainHeader, h, kindHint)
+      : { status: 'unknown', kind: AuxCompat.auxKindFromHeader(h),
+          reasons: ['主模型檔頭讀不到，無法確認相容性'] };
+  };
   const mm = (typeof mmprojPath === 'string' && mmprojPath) ? mmprojPath : '';
   if (mm && !isAuxModel(modelPath)) {
-    if (isMmproj(mm) && /\.gguf$/i.test(mm)) {
+    const compat = compatOf(mm, 'mmproj');
+    const headerKind = compat ? compat.kind : 'unknown';
+    if (/\.gguf$/i.test(mm) &&
+        (headerKind === 'mmproj' || (!compat && isMmproj(mm)))) {
       args.push('--mmproj', String(mm));
       /* Muse-Glimmer 官方說明：看圖需 --image-max-tokens 4096（#347） */
       if (/glimmer/i.test(path.basename(String(modelPath))))
@@ -717,20 +909,40 @@ function buildLlamaArgsWithNotes(modelPath, port, mmprojPath, deviceOpts, draftP
   }
   /* draftPath=false 明確停用（啟動失敗退回時用）。 */
   let draft = (typeof draftPath === 'string' && draftPath && draftPath !== '__builtin__') ? draftPath : '';
+  let draftIsMtp = draft ? isMtpAux(draft) : false;
   if (draft && !isAuxModel(modelPath)) {
-    const size = (() => { try { return fs.statSync(draft).size; } catch (e) { return null; } })();
-    const applicable = (isDflash(draft) || isMtpAux(draft)) && /\.gguf$/i.test(draft)
-      ? auxApplicable(path.basename(draft), path.basename(String(modelPath)), size)
-      : { ok: false, reason: '不是 dflash/mtp GGUF' };
-    if (!applicable.ok) {
-      notes.push('已略過不適用的加速檔 ' + path.basename(draft) +
-        '（' + applicable.reason + '），改為不用加速啟動');
+    const compat = compatOf(draft, isMtpAux(draft) ? 'mtp' : 'dflash');
+    if (compat && (compat.kind === 'dflash' || compat.kind === 'mtp')) {
+      draftIsMtp = compat.kind === 'mtp';
+      if (compat.status === 'incompatible') {
+        notes.push('已略過不相容的加速檔 ' + path.basename(draft) +
+          '（' + compat.reasons.join('；') + '），改為不用加速啟動');
+        draft = '';
+      } else if (compat.status === 'unknown') {
+        notes.push('加速檔 ' + path.basename(draft) +
+          ' 相容性無法確認（' + compat.reasons.join('；') +
+          '），交由 llama.cpp 載入判斷');
+      }
+    } else if (compat && compat.kind !== 'unknown') {
+      notes.push('已略過挑選的加速檔 ' + path.basename(draft) +
+        '（檔頭顯示不是加速草稿：' + compat.reasons.join('；') + '）');
       draft = '';
+    } else {
+      /* 檔頭讀不到：退回既有檔名家族/大小備援檢查（#138） */
+      const size = (() => { try { return fs.statSync(draft).size; } catch (e) { return null; } })();
+      const applicable = (isDflash(draft) || isMtpAux(draft)) && /\.gguf$/i.test(draft)
+        ? auxApplicable(path.basename(draft), path.basename(String(modelPath)), size)
+        : { ok: false, reason: '不是 dflash/mtp GGUF' };
+      if (!applicable.ok) {
+        notes.push('已略過不適用的加速檔 ' + path.basename(draft) +
+          '（' + applicable.reason + '），改為不用加速啟動');
+        draft = '';
+      }
     }
   }
   if (!isAuxModel(modelPath) && draft) {
     args.push('--model-draft', String(draft),
-      '--spec-type', isMtpAux(draft) ? 'draft-mtp' : 'draft-dflash',
+      '--spec-type', draftIsMtp ? 'draft-mtp' : 'draft-dflash',
       '--spec-draft-n-max', '15',
       '--spec-draft-ngl', deviceOpts && deviceOpts.device === 'gpu' ? '999' : '0');
   } else if (!isAuxModel(modelPath) && draftPath === '__builtin__' && hasBuiltinMtp(modelPath)) {
@@ -738,11 +950,21 @@ function buildLlamaArgsWithNotes(modelPath, port, mmprojPath, deviceOpts, draftP
     args.push('--spec-type', 'draft-mtp', '--spec-draft-n-max', '15');
   }
   /* LoRA 由使用者自行挑選：未選（null/false/空）就不套用，不自動配對。
-     明確選了就帶入 --lora；與主模型不相容導致載入失敗時，
-     startLlama 退回不用 LoRA 重啟並明說。 */
+     檔頭確認為 LoRA 就帶入（檔名沒關鍵字也行）；檔頭證明不相容就略過
+     並明說；無法確認交由 llama.cpp 載入判斷，失敗退回不用 LoRA。 */
   const lora = (typeof loraPath === 'string' && loraPath) ? loraPath : '';
   if (lora && !isAuxModel(modelPath)) {
-    if (isLora(lora) && /\.gguf$/i.test(lora)) args.push('--lora', String(lora));
+    const compat = compatOf(lora, 'lora');
+    if (compat && compat.kind === 'lora' && compat.status === 'incompatible') {
+      notes.push('已略過不相容的 LoRA 檔 ' + path.basename(lora) +
+        '（' + compat.reasons.join('；') + '），改為不用 LoRA 啟動');
+    } else if (/\.gguf$/i.test(lora) &&
+        ((compat && compat.kind === 'lora') || (!compat && isLora(lora)))) {
+      args.push('--lora', String(lora));
+      if (compat && compat.status === 'unknown')
+        notes.push('LoRA ' + path.basename(lora) + ' 相容性無法確認（' +
+          compat.reasons.join('；') + '），交由 llama.cpp 載入判斷');
+    }
     else notes.push('已略過挑選的 LoRA 檔（不是 LoRA GGUF）：' + path.basename(lora));
   }
   const d = deviceOpts || {};
@@ -925,7 +1147,9 @@ function listLocalModels(dir) {
       if (!e.isFile()) continue;
       if (/\.gguf$/i.test(e.name)) {
         out.push({ name: e.name, path: p, repoFolder: repoFolder || '',
-          size: fs.statSync(p).size, partial: false, partSize: 0, repoId });
+          size: fs.statSync(p).size, partial: false, partSize: 0, repoId,
+          /* #359 檔頭種類：檔名沒關鍵字的 LoRA/加速檔也認得 */
+          gguf: ggufSummaryOf(p) });
       } else if (/\.gguf\.part$/i.test(e.name)) {
         out.push({ name: e.name.replace(/\.part$/i, ''), path: p.replace(/\.part$/i, ''),
           repoFolder: repoFolder || '', size: 0, partial: true,
@@ -951,7 +1175,11 @@ function deleteModelFiles(opts) {
       !target.startsWith(dir + path.sep))
     throw new Error('拒絕刪除模型資料夾外的檔案');
   if (opts.auxOnly) {
-    if (!isAuxModel(path.basename(target)) || !/\.gguf$/i.test(target))
+    const summary = ggufSummaryOf(target);
+    const headerAux = summary &&
+      ['lora', 'adapter', 'dflash', 'mtp', 'mmproj'].includes(summary.auxKind);
+    if ((!isAuxModel(path.basename(target)) && !headerAux) ||
+        !/\.gguf$/i.test(target))
       throw new Error('拒絕刪除：不是視覺/加速/LoRA 輔助檔');
     fs.rmSync(target, { force: true });
     return [target];
@@ -1636,6 +1864,26 @@ function createInferenceManager(deps) {
         await new Promise(r => setTimeout(r, opts.pollMs || 500));
       }
       if (healthy) {
+        /* #359 啟動後以 llama.cpp 實際回報為準：LoRA 查
+           /lora-adapters、加速查 /slots speculative、視覺查
+           /props modalities.vision；查不到標無法確認，不宣稱已配對。 */
+        const probe = await probeLlamaAux(baseUrl, fetchImpl);
+        const selectedAux = {
+          mmprojPath: auxName('--mmproj') ? args[args.indexOf('--mmproj') + 1] : '',
+          draftPath: auxName('--model-draft')
+            ? args[args.indexOf('--model-draft') + 1]
+            : (args.includes('draft-mtp') ? '__builtin__' : ''),
+          loraPath: auxName('--lora') ? args[args.indexOf('--lora') + 1] : ''
+        };
+        const auxState = AuxCompat.interpretAuxState({
+          selected: selectedAux, running: true, probe });
+        const auxNote = (label, st) => st.status === 'not-selected' ? ''
+          : '；輔助檔・' + label + '（' + st.name + '）：' +
+            (st.status === 'loaded' ? 'llama.cpp 已載入'
+              : st.status === 'selected-not-loaded'
+                ? '已選但未載入，請停止後重新啟動'
+                : st.status === 'incompatible' ? '不相容（' + st.reason + '）'
+                : '無法確認是否已載入');
         state = {
           kind: 'llama',
           model: path.basename(modelPath),
@@ -1645,11 +1893,12 @@ function createInferenceManager(deps) {
           device: dev.device, gpuIndex: dev.gpuIndex,
           gpuLayers: dev.gpuLayers, gpuName: dev.gpuName,
           deviceNote: dev.note +
-            (usedMmproj ? '；輔助檔・視覺 mmproj 已配對（' + auxName('--mmproj') + '）' : '') +
-            (usedDflash ? '；輔助檔・' + (isMtpAux(auxName('--model-draft')) ? 'MTP' : 'DFlash') + ' 加速已配對（' + auxName('--model-draft') + '）' : '') +
-            (usedLora ? '；輔助檔・LoRA 已套用（' + auxName('--lora') + '）' : '') +
+            auxNote('視覺 mmproj', auxState.vision) +
+            auxNote('加速模型', auxState.accel) +
+            auxNote('LoRA', auxState.lora) +
             (built.notes.length ? '；' + built.notes.join('；') : ''),
           mmproj: auxName('--mmproj'), dflash: auxName('--model-draft'), lora: auxName('--lora'),
+          auxState, selectedAux,
           specType: auxName('--spec-type'),
           pid: thisChild.pid || null,
           startedAt: new Date().toISOString()
@@ -1702,6 +1951,18 @@ function createInferenceManager(deps) {
         const r = await startLlamaOnce(cur);
         if (notes.length) {
           r.fallbackNotes = notes;
+          if (r.auxState) {
+            if (cur.noDflash) r.auxState.accel = { status: 'incompatible',
+              name: r.auxState.accel.name || '',
+              reason: notes.find(n => n.includes('加速輔助檔')) || '加速檔載入失敗' };
+            if (cur.noLora) r.auxState.lora = { status: 'incompatible',
+              name: r.auxState.lora.name || '',
+              reason: notes.find(n => n.includes('LoRA 載入失敗')) || 'LoRA 載入失敗' };
+            if (cur.noMmproj) r.auxState.vision = { status: 'incompatible',
+              name: r.auxState.vision.name || '',
+              reason: notes.find(n => n.includes('mmproj 載入失敗')) || 'mmproj 載入失敗' };
+            if (state) state.auxState = r.auxState;
+          }
           r.deviceNote = (r.deviceNote ? r.deviceNote + '；' : '') + notes.join('；');
           if (state) state.deviceNote = r.deviceNote;
         }
@@ -1711,20 +1972,26 @@ function createInferenceManager(deps) {
         const exitedOrTimedOut = e &&
           (e.startFailureKind === 'exit' || e.startFailureKind === 'timeout');
         if (!cur.noDflash && e && e.usedDflash && exitedOrTimedOut) {
-          notes.push('DFlash/MTP 加速輔助檔載入失敗，已自動改為不用加速啟動' +
-            '（主模型正常使用，請確認 dflash 與主模型版本對應）');
+          const cls = AuxCompat.classifyLlamaAuxError(
+            (e.logTail || '') + ' ' + text);
+          notes.push('加速輔助檔載入失敗（' + cls.reason +
+            '），已自動改為不用加速啟動（主模型正常使用）');
           cur = Object.assign({}, cur, { noDflash: true });
           continue;
         }
         if (!cur.noLora && e && e.usedLora && exitedOrTimedOut) {
-          notes.push('LoRA 載入失敗，已自動改為不用 LoRA 啟動' +
-            '（主模型正常使用，請確認 LoRA 與主模型家族/版本對應）');
+          const cls = AuxCompat.classifyLlamaAuxError(
+            (e.logTail || '') + ' ' + text);
+          notes.push('LoRA 載入失敗（' + cls.reason +
+            '），已自動改為不用 LoRA 啟動（主模型正常使用）');
           cur = Object.assign({}, cur, { noLora: true });
           continue;
         }
         if (!cur.noMmproj && e && e.usedMmproj && exitedOrTimedOut) {
-          notes.push('視覺 mmproj 載入失敗，已自動改以純文字模式啟動' +
-            '（視覺功能不可用，請補下載相容的 mmproj）');
+          const cls = AuxCompat.classifyLlamaAuxError(
+            (e.logTail || '') + ' ' + text);
+          notes.push('視覺 mmproj 載入失敗（' + cls.reason +
+            '），已自動改以純文字模式啟動（視覺功能不可用，請補下載相容的 mmproj）');
           cur = Object.assign({}, cur, { noMmproj: true });
           continue;
         }
@@ -1810,7 +2077,7 @@ module.exports = {
   formatBytes, quantOf, licenseOf, parseSearchResults, parseModelFiles,
   buildSearchUrl, buildFilesUrl, buildResolveUrl,
   validRepoId, validFileName, localModelPath, destDirPath, decodeRepoFolder, redactToken,
-  hfSearch, hfFiles, downloadModel, cancelDownload, listActiveDownloads,
+  hfSearch, hfFiles, downloadModel, uniqueDestPath, cancelDownload, listActiveDownloads,
   listLocalModels, detectLlamaServer, probeOllama, ollamaPull,
   LLAMA_RUNTIME, LLAMA_RUNTIME_VULKAN, runtimeSpec, serverHasGpuBackend,
   parseGpuList, detectGpus, resolveDevice, GPU_DETECT_SCRIPT,
@@ -1821,6 +2088,8 @@ module.exports = {
   installLlamaRuntime, extractRuntimeZip, isRuntimeEntry, buildLlamaArgs, buildLlamaArgsWithNotes,
   isMmproj, isDflash, isMtpAux, isLora, hasBuiltinMtp, isAuxModel, deleteModelFiles, findMmprojPair, findDflashPair, findMtpPair, siblingMmproj, siblingDflash, siblingMtp, familyKey, auxApplicable, classifyAux, pruneInapplicableAux, AUX_MIN_BYTES,
   createInferenceManager, defaultInference, describeLlamaExit, systemSpecs,
+  readGgufHeaderFile, fetchGgufHeaderRemote, auxCompatCheck, probeLlamaAux,
+  finalizePartFile, AuxCompat,
   LLAMA_CORE_FILES, checkLlamaServerFiles, llamaFilesError,
   VC_REDIST_URL: LlmCore.VC_REDIST_URL
 };

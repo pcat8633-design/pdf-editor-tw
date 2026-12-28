@@ -241,7 +241,7 @@ function openEditor(block, opts) {
     underline: !!(block.ann && block.ann.underline),
     align: (block.ann && block.ann.align) || 'left',
     lineHeight: block.lineHeight || 1.3,
-    fontFamily: (block.ann && block.ann.fontFamily) || 'sans',
+    fontFamily: window.V8Core ? window.V8Core.normalizeFontId(block.ann && block.ann.fontFamily) : 'jhenghei',
     // 背景：既有值優先；編輯/覆蓋原文預設白底遮舊字，新增文字/打字機預設透明
     bg: (block.ann && block.ann.bg) ||
       (annType === 'note' ? '#fff59d'
@@ -326,8 +326,12 @@ function openEditor(block, opts) {
   const toolbar = document.createElement('div');
   toolbar.className = 'te-toolbar';
   toolbar.innerHTML =
-    '<select class="te-font"><option value="sans">微軟正黑體</option>' +
-    '<option value="serif">新細明體</option><option value="kai">標楷體</option></select>' +
+    '<select class="te-font" title="Windows 內建字型，畫面即時套用；存檔時以內建繁中字型嵌入，選非預設字型存檔前會提醒替代">' +
+    (window.V8Core ? window.V8Core.fontOptions(
+        window.FontDetect ? window.FontDetect.available() : null)
+      : [['jhenghei', '微軟正黑體']])
+      .map(([v, t]) => '<option value="' + v + '">' + t + '</option>').join('') +
+    '</select>' +
     '<input class="te-size" type="number" min="6" max="96" title="字級">' +
     '<button type="button" class="te-b" title="粗體"><b>B</b></button>' +
     '<button type="button" class="te-i" title="斜體"><i>I</i></button>' +
@@ -392,9 +396,7 @@ function openEditor(block, opts) {
     el.style.fontStyle = style.italic ? 'italic' : 'normal';
     el.style.textDecoration = style.underline ? 'underline' : 'none';
     el.style.textAlign = style.align;
-    el.style.fontFamily = style.fontFamily === 'serif'
-      ? '"PMingLiU","Noto Serif TC",serif'
-      : style.fontFamily === 'kai' ? '"DFKai-SB","KaiTi",serif'
+    el.style.fontFamily = window.V8Core ? window.V8Core.fontCss(style.fontFamily)
       : '"Microsoft JhengHei","Noto Sans TC",sans-serif';
     toolbar.querySelector('.te-b').classList.toggle('active', style.bold);
     toolbar.querySelector('.te-i').classList.toggle('active', style.italic);
@@ -464,6 +466,7 @@ function openEditor(block, opts) {
     }).catch(() => {});
   }
   toolbar.querySelector('.te-font').value = style.fontFamily;
+  if (window.FontDetect) window.FontDetect.markOptions(toolbar.querySelector('.te-font'));
   toolbar.querySelector('.te-size').value = style.size;
   toolbar.querySelector('.te-color').value = style.color;
   toolbar.querySelector('.te-bg').value = /^#[0-9a-f]{6}$/i.test(style.bg || '') ? style.bg : '#fff59d';

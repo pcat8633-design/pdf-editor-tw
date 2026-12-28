@@ -115,12 +115,15 @@
             '<p class="hint" data-row="fillhint">填滿套用到矩形/橢圓（及空心、粗箭頭內部）；粗細滑桿與數值可互相同步自訂。</p></section>' +
           '<section data-tools="text callout"><h4>標註文字</h4>' +
             '<div class="row"><input id="ie-text" type="text" placeholder="輸入文字後點圖片位置" style="flex:1;min-width:0"></div>' +
-            '<div class="row"><label>字型</label><select id="ie-text-font">' +
-            '<option value="\"Microsoft JhengHei\",\"Noto Sans TC\",sans-serif">微軟正黑體</option>' +
-            '<option value="\"DFKai-SB\",\"BiauKai\",serif">標楷體</option>' +
-            '<option value="\"PMingLiU\",\"MingLiU\",serif">新細明體</option>' +
-            '<option value="sans-serif">無襯線</option><option value="serif">襯線</option>' +
-            '<option value="monospace">等寬</option></select></div>' +
+            '<div class="row"><label>字型</label><select id="ie-text-font" title="Windows 內建字型，文字會畫進圖片像素">' +
+            (window.V8Core ? window.V8Core.fontOptions(
+                window.FontDetect ? window.FontDetect.available() : null)
+              : [['jhenghei', '微軟正黑體']])
+              .map(function (o) { return '<option value="' +
+                (window.V8Core ? window.V8Core.fontCss(o[0]) : 'sans-serif')
+                  .replace(/"/g, '&quot;') + '">' + o[1] + '</option>'; }).join('') +
+            '</select></div>' +
+            '<p class="hint">字型為 Windows 內建字型，文字直接畫進圖片；標「本機未偵測到」時以替代字型繪製。</p>' +
             '<div class="row"><label>字級</label><input id="ie-text-size" type="number" min="8" max="400" value="36"><span>像素</span>' +
             '<label class="chk"><input id="ie-text-bold" type="checkbox" checked> 粗體</label>' +
             '<label class="chk"><input id="ie-text-italic" type="checkbox"> 斜體</label></div></section>' +

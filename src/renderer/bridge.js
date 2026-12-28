@@ -10,6 +10,34 @@
   'use strict';
   var isTauri = typeof window !== 'undefined' && !!window.__TAURI__;
   window.__APP_RUNTIME__ = isTauri ? 'tauri' : 'electron';
+  /* #358 本機字型偵測（canvas 量寬，不呼叫系統命令、不彈窗）：
+     結果快取一份，偏好設定/標註/編輯文字/圖片編輯選單共用。
+     偵測不到的字型仍可選，畫面以 fallback 鏈替代。 */
+  var fontAvailCache = null;
+  window.FontDetect = {
+    available: function () {
+      if (fontAvailCache) return fontAvailCache;
+      try {
+        var c = document.createElement('canvas').getContext('2d');
+        var sample = 'mmmmmmmmmmlliWWWW0123456789';
+        fontAvailCache = window.V8Core.detectFonts(function (css) {
+          c.font = '72px ' + css;
+          return c.measureText(sample).width;
+        });
+      } catch (e) { fontAvailCache = {}; }
+      return fontAvailCache;
+    },
+    markOptions: function (sel) {
+      if (!sel || !window.V8Core) return;
+      var avail = window.FontDetect.available();
+      Array.from(sel.options).forEach(function (o) {
+        var id = window.V8Core.normalizeFontId(o.value);
+        o.style.fontFamily = window.V8Core.fontCss(id);
+        if (avail[id] === false && o.textContent.indexOf('本機未偵測到') < 0)
+          o.textContent += '（本機未偵測到）';
+      });
+    }
+  };
   if (!isTauri || window.api) return;
 
   var invoke = window.__TAURI__.core.invoke;
@@ -559,6 +587,7 @@
     modelStop: function () { return invoke('model_stop'); },
     modelDelete: function (opts) { return invoke('model_delete', { opts: opts || {} }); },
     modelStatus: function (opts) { return invoke('model_status', { opts: opts || {} }); },
+    modelAuxCompat: function (opts) { return invoke('model_aux_compat', { opts: opts || {} }); },
     modelRuntimeInstall: function (opts) {
       var onProgress = new Channel();
       onProgress.onmessage = function (p) {

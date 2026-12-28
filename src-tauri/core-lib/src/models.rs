@@ -502,6 +502,524 @@ pub fn aux_applicable(aux_name: &str, main_name: &str, size: Option<u64>) -> Res
     Ok(())
 }
 
+
+/// ---------- #359 GGUF 檔頭與相容檢查（與 src/aux-compat-core.js 同規格）----------
+/// 原則：啟動後以 llama.cpp 實際回報為準（LoRA /lora-adapters、
+/// 加速 /slots speculative、視覺 /props modalities.vision），
+/// 不再只看檔名；查不到誠實標無法確認。下載前讀檔頭核相容性，
+/// HF 未下載檔只以 Range 抓檔頭小段，不整檔下載。
+#[derive(Clone, Default)]
+pub struct GgufHeader {
+    pub ok: bool,
+    pub incomplete: bool,
+    pub partial: bool,
+    pub metadata: HashMap<String, Value>,
+    pub tensors: Vec<String>,
+    pub error: String,
+}
+
+pub fn parse_gguf_header(buf: &[u8]) -> GgufHeader {
+    let mut out = GgufHeader::default();
+    if buf.len() < 24 {
+        out.incomplete = true;
+        out.error = "檔頭太短".into();
+        return out;
+    }
+    if &buf[0..4] != b"GGUF" {
+        out.error = "不是 GGUF 檔（檔頭不符）".into();
+        return out;
+    }
+    struct Cur<'a> { buf: &'a [u8], pos: usize }
+    impl<'a> Cur<'a> {
+        fn need(&self, n: usize) -> Result<(), String> {
+            if self.pos + n > self.buf.len() { Err("incomplete".into()) } else { Ok(()) }
+        }
+        fn u32(&mut self) -> Result<u32, String> {
+            self.need(4)?;
+            let v = u32::from_le_bytes(self.buf[self.pos..self.pos + 4].try_into().unwrap());
+            self.pos += 4;
+            Ok(v)
+        }
+        fn u64(&mut self) -> Result<u64, String> {
+            self.need(8)?;
+            let v = u64::from_le_bytes(self.buf[self.pos..self.pos + 8].try_into().unwrap());
+            self.pos += 8;
+            if v > (1u64 << 53) { return Err("數值過大".into()); }
+            Ok(v)
+        }
+        fn string(&mut self) -> Result<String, String> {
+            let len = self.u64()? as usize;
+            if len > 16 * 1024 * 1024 { return Err("字串過長".into()); }
+            self.need(len)?;
+            let s = String::from_utf8_lossy(&self.buf[self.pos..self.pos + len]).into_owned();
+            self.pos += len;
+            Ok(s)
+        }
+        fn value(&mut self, ty: u32) -> Result<Value, String> {
+            match ty {
+                0 => { self.need(1)?; let v = self.buf[self.pos]; self.pos += 1; Ok(json!(v)) }
+                1 => { self.need(1)?; let v = self.buf[self.pos] as i8; self.pos += 1; Ok(json!(v)) }
+                2 => { self.need(2)?; let v = u16::from_le_bytes(self.buf[self.pos..self.pos+2].try_into().unwrap()); self.pos += 2; Ok(json!(v)) }
+                3 => { self.need(2)?; let v = i16::from_le_bytes(self.buf[self.pos..self.pos+2].try_into().unwrap()); self.pos += 2; Ok(json!(v)) }
+                4 => Ok(json!(self.u32()?)),
+                5 => Ok(json!(self.u32()? as i32)),
+                6 => { self.need(4)?; let v = f32::from_le_bytes(self.buf[self.pos..self.pos+4].try_into().unwrap()); self.pos += 4; Ok(json!(v)) }
+                7 => { self.need(1)?; let v = self.buf[self.pos] != 0; self.pos += 1; Ok(json!(v)) }
+                8 => Ok(json!(self.string()?)),
+                9 => {
+                    let elem = self.u32()?;
+                    let count = self.u64()?;
+                    if count > 2_000_000 { return Err("陣列過大".into()); }
+                    let mut arr = Vec::new();
+                    for _ in 0..count {
+                        let item = self.value(elem)?;
+                        if arr.len() < 300_000 { arr.push(item); }
+                    }
+                    Ok(Value::Array(arr))
+                }
+                10 | 11 => Ok(json!(self.u64()?)),
+                12 => { self.need(8)?; let v = f64::from_le_bytes(self.buf[self.pos..self.pos+8].try_into().unwrap()); self.pos += 8; Ok(json!(v)) }
+                _ => Err(format!("未知 GGUF 型別 {}", ty)),
+            }
+        }
+    }
+    let mut cur = Cur { buf, pos: 4 };
+    let parse = |cur: &mut Cur, out: &mut GgufHeader| -> Result<(), String> {
+        let version = cur.u32()?;
+        if !(2..=3).contains(&version) {
+            return Err(format!("GGUF 版本 {} 不支援檢查", version));
+        }
+        let tensor_count = cur.u64()?;
+        let kv_count = cur.u64()?;
+        if tensor_count > 100_000 || kv_count > 10_000 {
+            return Err("GGUF 檔頭數量異常".into());
+        }
+        for _ in 0..kv_count {
+            let key = cur.string()?;
+            let ty = cur.u32()?;
+            let val = cur.value(ty)?;
+            out.metadata.insert(key, val);
+        }
+        for _ in 0..tensor_count {
+            let name = cur.string()?;
+            let dims = cur.u32()?;
+            if dims > 8 { return Err("tensor 維度異常".into()); }
+            for _ in 0..dims { cur.u64()?; }
+            cur.u32()?;
+            cur.u64()?;
+            if out.tensors.len() < 20_000 { out.tensors.push(name); }
+        }
+        Ok(())
+    };
+    match parse(&mut cur, &mut out) {
+        Ok(()) => { out.ok = true; }
+        Err(e) if e == "incomplete" => {
+            out.incomplete = true;
+            out.partial = !out.metadata.is_empty();
+            out.error = "檔頭未讀完整".into();
+        }
+        Err(e) => { out.error = format!("GGUF 檔頭解析失敗：{}", e); }
+    }
+    out
+}
+
+fn gguf_meta<'a>(h: &'a GgufHeader, key: &str) -> Option<&'a Value> {
+    h.metadata.get(key)
+}
+fn gguf_meta_str(h: &GgufHeader, key: &str) -> String {
+    gguf_meta(h, key).and_then(|v| v.as_str()).unwrap_or("").to_string()
+}
+fn gguf_arch(h: &GgufHeader) -> String {
+    gguf_meta_str(h, "general.architecture").to_lowercase()
+}
+pub fn aux_kind_from_header(h: &GgufHeader) -> &'static str {
+    if !h.ok && !h.partial { return "unknown"; }
+    let ty = gguf_meta_str(h, "general.type").to_lowercase();
+    let adapter = gguf_meta_str(h, "adapter.type").to_lowercase();
+    let arch = gguf_arch(h);
+    if ty == "adapter" || !adapter.is_empty() {
+        return if adapter == "lora" { "lora" } else { "adapter" };
+    }
+    if arch.contains("dflash") { return "dflash"; }
+    if arch == "clip" || ty.contains("mmproj") { return "mmproj"; }
+    if arch.ends_with("mtp") || arch.contains("mtp-draft") || arch.contains("draft-mtp") {
+        return "mtp";
+    }
+    if !arch.is_empty() { return "main"; }
+    "unknown"
+}
+pub fn gguf_header_summary(h: &GgufHeader) -> Value {
+    json!({
+        "ok": h.ok, "incomplete": h.incomplete,
+        "architecture": gguf_arch(h),
+        "generalType": gguf_meta_str(h, "general.type"),
+        "adapterType": gguf_meta_str(h, "adapter.type"),
+        "auxKind": aux_kind_from_header(h),
+        "name": gguf_meta_str(h, "general.name")
+    })
+}
+const GGUF_HEAD_MAX: u64 = 64 * 1024 * 1024;
+pub fn read_gguf_header_file(path: &Path, max_bytes: u64) -> GgufHeader {
+    use std::io::{Read as _, Seek, SeekFrom};
+    let cap = if max_bytes == 0 { GGUF_HEAD_MAX } else { max_bytes };
+    let mut file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            let mut h = GgufHeader::default();
+            h.error = format!("讀不到檔案：{}", e);
+            return h;
+        }
+    };
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut want = size.min(4 * 1024 * 1024).min(cap);
+    loop {
+        let mut buf = vec![0u8; want as usize];
+        let _ = file.seek(SeekFrom::Start(0));
+        let read = file.read(&mut buf).unwrap_or(0);
+        buf.truncate(read);
+        let header = parse_gguf_header(&buf);
+        if !header.incomplete || (read as u64) >= size || want >= cap {
+            return header;
+        }
+        want = size.min(want * 2).min(cap);
+    }
+}
+fn gguf_summary_of(path: &Path) -> Value {
+    gguf_header_summary(&read_gguf_header_file(path, 4 * 1024 * 1024))
+}
+
+fn vocab_compat(main: &GgufHeader, aux: &GgufHeader) -> (String, String) {
+    let info = |h: &GgufHeader| {
+        let tokens = gguf_meta(h, "tokenizer.ggml.tokens")
+            .and_then(|v| v.as_array()).cloned();
+        let size = tokens.as_ref().map(|t| t.len() as u64).filter(|n| *n > 0)
+            .or_else(|| gguf_meta(h, &format!("{}.vocab_size", gguf_arch(h)))
+                .and_then(|v| v.as_u64()))
+            .or_else(|| gguf_meta(h, "tokenizer.ggml.vocab_size")
+                .and_then(|v| v.as_u64()));
+        (gguf_meta_str(h, "tokenizer.ggml.model"),
+         gguf_meta(h, "tokenizer.ggml.bos_token_id").and_then(|v| v.as_u64()),
+         gguf_meta(h, "tokenizer.ggml.eos_token_id").and_then(|v| v.as_u64()),
+         size, tokens)
+    };
+    let (m_model, m_bos, m_eos, m_size, m_tokens) = info(main);
+    let (a_model, a_bos, a_eos, a_size, a_tokens) = info(aux);
+    let mut checks: Vec<String> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
+    if !m_model.is_empty() && !a_model.is_empty() {
+        if m_model != a_model {
+            return ("incompatible".into(),
+                format!("詞彙類型不同（主模型 {}／加速檔 {}）", m_model, a_model));
+        }
+        checks.push("詞彙類型相同".into());
+    } else { unknown.push("詞彙類型".into()); }
+    match (m_bos, a_bos) {
+        (Some(x), Some(y)) if x != y =>
+            return ("incompatible".into(), "BOS token 不同".into()),
+        (Some(_), Some(_)) => checks.push("BOS 相同".into()),
+        _ => unknown.push("BOS".into()),
+    }
+    match (m_eos, a_eos) {
+        (Some(x), Some(y)) if x != y =>
+            return ("incompatible".into(), "EOS token 不同".into()),
+        (Some(_), Some(_)) => checks.push("EOS 相同".into()),
+        _ => unknown.push("EOS".into()),
+    }
+    match (m_size, a_size) {
+        (Some(x), Some(y)) if x.abs_diff(y) > 128 =>
+            return ("incompatible".into(),
+                format!("詞彙大小差過大（主模型 {}／加速檔 {}）", x, y)),
+        (Some(_), Some(_)) => checks.push("詞彙大小接近".into()),
+        _ => unknown.push("詞彙大小".into()),
+    }
+    match (&m_tokens, &a_tokens) {
+        (Some(mt), Some(at)) if !mt.is_empty() && !at.is_empty() => {
+            let set: std::collections::HashSet<&str> =
+                mt.iter().filter_map(|v| v.as_str()).collect();
+            let common = at.iter()
+                .filter(|v| v.as_str().map(|s| set.contains(s)).unwrap_or(false))
+                .count();
+            let ratio = common as f64 / mt.len().min(at.len()) as f64;
+            if ratio < 0.9 {
+                return ("incompatible".into(), format!(
+                    "共同 token 太少（約 {}%），詞彙不對應", (ratio * 100.0).round()));
+            }
+            checks.push(format!("共同 token 約 {}%", (ratio * 100.0).round()));
+        }
+        _ => unknown.push("共同 token".into()),
+    }
+    if !unknown.is_empty() {
+        return ("unknown".into(), format!(
+            "詞彙資料不足，無法確認（缺 {}）{}",
+            unknown.join("、"),
+            if checks.is_empty() { String::new() }
+            else { format!("；已確認 {}", checks.join("、")) }));
+    }
+    ("compatible".into(), checks.join("、"))
+}
+
+/// 下載前相容檢查（與 JS checkAuxCompat 同規格）。
+/// 回 (status, kind, reasons)，status: compatible/incompatible/unknown。
+pub fn check_aux_compat(
+    main: &GgufHeader, aux: &GgufHeader, kind_hint: &str,
+) -> (String, String, Vec<String>) {
+    if !aux.ok && !aux.partial {
+        return ("unknown".into(), kind_hint.to_string(), vec![format!(
+            "輔助檔檔頭讀不到（{}），無法確認相容性", aux.error)]);
+    }
+    if !main.ok && !main.partial {
+        return ("unknown".into(), aux_kind_from_header(aux).to_string(),
+            vec!["主模型檔頭讀不到，無法確認相容性".into()]);
+    }
+    let mut kind = aux_kind_from_header(aux).to_string();
+    if kind == "unknown" && !kind_hint.is_empty() { kind = kind_hint.to_string(); }
+    let main_arch = gguf_arch(main);
+    let aux_arch = gguf_arch(aux);
+    let mut reasons: Vec<String> = Vec::new();
+    match kind.as_str() {
+        "lora" | "adapter" => {
+            let ty = gguf_meta_str(aux, "general.type").to_lowercase();
+            let adapter = gguf_meta_str(aux, "adapter.type").to_lowercase();
+            if !ty.is_empty() && ty != "adapter" {
+                return ("incompatible".into(), kind,
+                    vec![format!("不是 LoRA 適配器（general.type={}）", ty)]);
+            }
+            if !adapter.is_empty() && adapter != "lora" {
+                return ("incompatible".into(), kind,
+                    vec![format!("適配器類型不是 LoRA（adapter.type={}）", adapter)]);
+            }
+            if ty.is_empty() || adapter.is_empty() {
+                return ("unknown".into(), kind,
+                    vec!["檔頭缺 general.type／adapter.type，無法確認是不是 LoRA".into()]);
+            }
+            reasons.push("檔頭確認為 LoRA 適配器".into());
+            if !aux_arch.is_empty() && !main_arch.is_empty() {
+                if aux_arch != main_arch {
+                    reasons.push(format!(
+                        "架構與主模型不同（LoRA {}／主模型 {}）", aux_arch, main_arch));
+                    return ("incompatible".into(), kind, reasons);
+                }
+                reasons.push(format!("架構與主模型相同（{}）", main_arch));
+            } else {
+                reasons.push("檔頭缺架構資訊，無法確認與主模型對應".into());
+                return ("unknown".into(), kind, reasons);
+            }
+            if aux.ok && main.ok && !aux.tensors.is_empty() && !main.tensors.is_empty() {
+                let main_set: std::collections::HashSet<&str> =
+                    main.tensors.iter().map(|s| s.as_str()).collect();
+                let mut missing: Option<String> = None;
+                for t in &aux.tensors {
+                    let target = [".lora_a", ".lora_b",
+                        ".lora_embedding_a", ".lora_embedding_b"]
+                        .iter().fold(t.as_str(), |acc, suf| {
+                            acc.strip_suffix(suf).unwrap_or(acc)
+                        });
+                    if !main_set.contains(target) {
+                        missing = Some(target.to_string());
+                        break;
+                    }
+                }
+                if let Some(m) = missing {
+                    reasons.push(format!("LoRA 目標張量在主模型找不到（例如 {}）", m));
+                    return ("incompatible".into(), kind, reasons);
+                }
+                reasons.push("LoRA 目標張量都存在於主模型".into());
+            } else {
+                reasons.push("檔頭未讀完整，無法確認 LoRA 目標張量".into());
+                return ("unknown".into(), kind, reasons);
+            }
+            ("compatible".into(), kind, reasons)
+        }
+        "dflash" => {
+            if !aux_arch.contains("dflash") {
+                return ("unknown".into(), kind, vec![format!(
+                    "檔頭架構不是 dflash（{}），無法確認是 DFlash 加速檔",
+                    if aux_arch.is_empty() { "未標示" } else { &aux_arch })]);
+            }
+            reasons.push("檔頭確認為 DFlash 架構".into());
+            let layers: Option<Vec<u64>> = aux.metadata.iter()
+                .find(|(k, v)| {
+                    let lk = k.to_lowercase();
+                    lk.contains("dflash")
+                        && (lk.contains("target") && lk.contains("layer")
+                            || lk.contains("layer") && lk.contains("id"))
+                        && v.is_array()
+                })
+                .and_then(|(_, v)| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_u64()).collect());
+            let blocks = gguf_meta(main, &format!("{}.block_count", main_arch))
+                .and_then(|v| v.as_u64());
+            if let (Some(layers), Some(blocks)) = (&layers, blocks) {
+                if let Some(max_layer) = layers.iter().max() {
+                    if *max_layer >= blocks {
+                        reasons.push(format!(
+                            "DFlash 目標層 {} 超出主模型層數 {}", max_layer, blocks));
+                        return ("incompatible".into(), kind, reasons);
+                    }
+                    reasons.push("DFlash 目標層在主模型層數內".into());
+                }
+            }
+            let (status, reason) = vocab_compat(main, aux);
+            reasons.push(reason);
+            if status != "compatible" { return (status, kind, reasons); }
+            if layers.is_none() {
+                reasons.push("檔頭無 DFlash 目標層資訊，無法完全確認".into());
+                return ("unknown".into(), kind, reasons);
+            }
+            ("compatible".into(), kind, reasons)
+        }
+        "mtp" => {
+            reasons.push("檔頭確認為 MTP 草稿架構".into());
+            let (status, reason) = vocab_compat(main, aux);
+            reasons.push(reason);
+            (status, kind, reasons)
+        }
+        "mmproj" => ("unknown".into(), kind, vec![
+            "檔頭確認為視覺 mmproj；與主模型是否配對要 llama.cpp 啟動載入才知道（/props modalities.vision），下載前無法完全確認".into()]),
+        "main" => ("incompatible".into(), kind, vec![format!(
+            "檔頭顯示這是主模型（架構 {}），不是輔助檔",
+            if aux_arch.is_empty() { "未標示" } else { &aux_arch })]),
+        _ => ("unknown".into(), kind,
+            vec!["檔頭無法判斷輔助檔種類，無法確認相容性".into()]),
+    }
+}
+
+/// 載入失敗依 llama.cpp 錯誤分類真因（與 JS 同規格）。
+pub fn classify_llama_aux_error(log: &str) -> &'static str {
+    let t = log.to_lowercase();
+    if t.contains("unknown model architecture")
+        || t.contains("unsupported") && t.contains("architecture") {
+        return "內建 llama.cpp 不支援這個輔助檔的架構";
+    }
+    if t.contains("vocab") && (t.contains("mismatch") || t.contains("incompatible")) {
+        return "加速檔詞彙與主模型不相容";
+    }
+    if t.contains("lora") && (t.contains("not found") || t.contains("tensor")) {
+        return "LoRA 與主模型不相容（目標張量對不上）";
+    }
+    if t.contains("dflash") || t.contains("target layer") {
+        return "DFlash 加速檔與主模型不相容（目標層或架構對不上）";
+    }
+    if t.contains("mmproj") || t.contains("projector") {
+        return "視覺 mmproj 與主模型不相容";
+    }
+    if t.contains("out of memory") || t.contains("failed to allocate") {
+        return "記憶體不足，輔助檔載入失敗";
+    }
+    if t.contains("invalid magic") || t.contains("failed to load model")
+        || t.contains("error loading model") {
+        return "輔助檔損壞或不是有效的 GGUF 檔";
+    }
+    "llama.cpp 載入失敗，原因無法從輸出確認"
+}
+
+fn probe_llama_json(base_url: &str, suffix: &str) -> Option<Value> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(2)).build();
+    let resp = agent.get(&format!("{}{}", base_url, suffix)).call().ok()?;
+    if resp.status() != 200 { return None; }
+    let mut text = String::new();
+    resp.into_reader().take(4 * 1024 * 1024)
+        .read_to_string(&mut text).ok()?;
+    serde_json::from_str(&text).ok()
+}
+fn same_file_name(a: &str, b: &str) -> bool {
+    let base = |p: &str| p.replace('\\', "/").rsplit('/').next()
+        .unwrap_or("").to_lowercase();
+    !a.is_empty() && !b.is_empty() && base(a) == base(b)
+}
+/// 啟動後探 llama.cpp 實際狀態，組 auxState（與 JS interpretAuxState 同規格）。
+pub fn probe_aux_state(
+    base_url: &str, mmproj_path: &str, draft_path: &str, lora_path: &str,
+) -> Value {
+    let adapters = probe_llama_json(base_url, "/lora-adapters");
+    let slots = probe_llama_json(base_url, "/slots");
+    let props = probe_llama_json(base_url, "/props");
+    let lora_loaded: Option<bool> = adapters.as_ref().and_then(|v| v.as_array())
+        .map(|arr| arr.iter().any(|a| {
+            let p = a.as_str().map(|s| s.to_string())
+                .or_else(|| a.get("path").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .or_else(|| a.get("name").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .unwrap_or_default();
+            same_file_name(&p, lora_path)
+        }));
+    fn scan_speculative(v: &Value, depth: u32, seen: &mut bool, active: &mut bool) {
+        if depth > 4 { return; }
+        match v {
+            Value::Object(map) => {
+                for (k, val) in map {
+                    let lk = k.to_lowercase();
+                    if lk == "speculative" || lk == "spec_type" || lk == "speculative_type" {
+                        *seen = true;
+                        let on = val.as_bool().unwrap_or(false)
+                            || val.as_str().map(|s| !s.is_empty() && s != "none")
+                                .unwrap_or(false)
+                            || val.as_object().map(|o| !o.is_empty()).unwrap_or(false);
+                        if on { *active = true; }
+                    } else {
+                        scan_speculative(val, depth + 1, seen, active);
+                    }
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr { scan_speculative(item, depth + 1, seen, active); }
+            }
+            _ => {}
+        }
+    }
+    let accel_loaded: Option<bool> = slots.as_ref().and_then(|v| {
+        if !v.is_array() { return None; }
+        let (mut seen, mut active) = (false, false);
+        scan_speculative(v, 0, &mut seen, &mut active);
+        if active { Some(true) } else if seen { Some(false) } else { None }
+    });
+    let vision_loaded: Option<bool> = props.as_ref()
+        .and_then(|p| p.get("modalities"))
+        .and_then(|m| m.get("vision"))
+        .and_then(|v| v.as_bool());
+    let one = |selected: &str, loaded: Option<bool>, loaded_reason: &str| -> Value {
+        if selected.is_empty() {
+            return json!({ "status": "not-selected", "name": "", "reason": "未選用" });
+        }
+        let name = if selected == "__builtin__" {
+            "內建 MTP".to_string()
+        } else {
+            Path::new(selected).file_name()
+                .map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        };
+        match loaded {
+            Some(true) => json!({ "status": "loaded", "name": name,
+                "reason": loaded_reason }),
+            Some(false) => json!({ "status": "selected-not-loaded", "name": name,
+                "reason": "已選用但目前運行未載入，請停止後重新啟動模型" }),
+            None => json!({ "status": "unknown", "name": name,
+                "reason": "llama.cpp 未回報此輔助檔狀態，無法確認是否已載入" }),
+        }
+    };
+    json!({
+        "vision": one(mmproj_path, vision_loaded,
+            "llama.cpp 回報視覺已載入（modalities.vision）"),
+        "accel": one(draft_path, accel_loaded,
+            "llama.cpp 回報推測解碼加速已載入（/slots speculative）"),
+        "lora": one(lora_path, lora_loaded,
+            "llama.cpp 回報 LoRA 已載入（/lora-adapters）")
+    })
+}
+fn aux_state_note(label: &str, st: &Value) -> String {
+    let status = st.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    if status == "not-selected" || status.is_empty() { return String::new(); }
+    let name = st.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let text = match status {
+        "loaded" => "llama.cpp 已載入".to_string(),
+        "selected-not-loaded" => "已選但未載入，請停止後重新啟動".to_string(),
+        "incompatible" => format!("不相容（{}）",
+            st.get("reason").and_then(|v| v.as_str()).unwrap_or("")),
+        _ => "無法確認是否已載入".to_string(),
+    };
+    format!("；輔助檔・{}（{}）：{}", label, name, text)
+}
+
+
 /// 輔助檔啟動參數（mmproj + dflash 推測解碼加速）。
 /// #168/#138：視覺/加速模型由使用者自行挑選，不自動配對——未挑選
 /// （None/空字串）就不帶入。舊版 Rust 忽略前端挑選、自動配同資料夾
@@ -532,13 +1050,25 @@ pub fn aux_llama_args(
     if is_aux_model_name(&main_name) {
         return (args, mm_name, draft_name, lora_name, notes);
     }
+    // #359 檔頭可讀以檔頭為準，讀不到才退回檔名關鍵字備援
+    let main_header = read_gguf_header_file(Path::new(model_path), 0);
+    let compat_of = |file: &str, hint: &str| -> Option<(String, String, Vec<String>)> {
+        let h = read_gguf_header_file(Path::new(file), 0);
+        if !h.ok && !h.partial { return None; }
+        Some(check_aux_compat(&main_header, &h, hint))
+    };
     if !no_mmproj {
         if let Some(mm) = mmproj_choice.map(str::trim).filter(|x| !x.is_empty()) {
             let name = Path::new(mm)
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            if name.to_lowercase().contains("mmproj") && name.to_lowercase().ends_with(".gguf") {
+            let compat = compat_of(mm, "mmproj");
+            let header_mmproj = compat.as_ref()
+                .map(|(_, k, _)| k == "mmproj").unwrap_or(false);
+            if name.to_lowercase().ends_with(".gguf")
+                && (header_mmproj
+                    || compat.is_none() && name.to_lowercase().contains("mmproj")) {
                 mm_name = name;
                 args.push("--mmproj".to_string());
                 args.push(mm.to_string());
@@ -571,10 +1101,50 @@ pub fn aux_llama_args(
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
-                let is_dflash = name.to_lowercase().contains("dflash");
-                let is_mtp = is_mtp_aux_name(&name);
+                let compat = compat_of(draft,
+                    if is_mtp_aux_name(&name) { "mtp" } else { "dflash" });
+                let header_kind = compat.as_ref()
+                    .map(|(_, k, _)| k.clone()).unwrap_or_default();
+                let is_dflash = header_kind == "dflash"
+                    || compat.is_none() && name.to_lowercase().contains("dflash");
+                let is_mtp = header_kind == "mtp"
+                    || compat.is_none() && is_mtp_aux_name(&name);
                 let size = std::fs::metadata(draft).map(|m| m.len()).ok();
-                if (!is_dflash && !is_mtp) || !name.to_lowercase().ends_with(".gguf") {
+                if let Some((status, kind, reasons)) = &compat {
+                    if (kind == "dflash" || kind == "mtp")
+                        && status == "incompatible" {
+                        notes.push(format!(
+                            "已略過不相容的加速檔 {}（{}），改為不用加速啟動",
+                            name, reasons.join("；")));
+                    } else if kind != "dflash" && kind != "mtp" && kind != "unknown" {
+                        notes.push(format!(
+                            "已略過挑選的加速檔 {}（檔頭顯示不是加速草稿：{}）",
+                            name, reasons.join("；")));
+                    } else if status == "unknown" {
+                        notes.push(format!(
+                            "加速檔 {} 相容性無法確認（{}），交由 llama.cpp 載入判斷",
+                            name, reasons.join("；")));
+                        draft_name = name.clone();
+                        args.push("--model-draft".to_string());
+                        args.push(draft.to_string());
+                        args.push("--spec-type".to_string());
+                        args.push(if is_mtp { "draft-mtp" } else { "draft-dflash" }.to_string());
+                        args.push("--spec-draft-n-max".to_string());
+                        args.push("15".to_string());
+                        args.push("--spec-draft-ngl".to_string());
+                        args.push(if gpu { "999".to_string() } else { "0".to_string() });
+                    } else {
+                        draft_name = name.clone();
+                        args.push("--model-draft".to_string());
+                        args.push(draft.to_string());
+                        args.push("--spec-type".to_string());
+                        args.push(if is_mtp { "draft-mtp" } else { "draft-dflash" }.to_string());
+                        args.push("--spec-draft-n-max".to_string());
+                        args.push("15".to_string());
+                        args.push("--spec-draft-ngl".to_string());
+                        args.push(if gpu { "999".to_string() } else { "0".to_string() });
+                    }
+                } else if (!is_dflash && !is_mtp) || !name.to_lowercase().ends_with(".gguf") {
                     notes.push(format!(
                         "已略過挑選的加速檔（不是 dflash/mtp GGUF）：{}",
                         name
@@ -607,7 +1177,26 @@ pub fn aux_llama_args(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            if is_lora_name(&name) && name.to_lowercase().ends_with(".gguf") {
+            let compat = compat_of(lora, "lora");
+            if let Some((status, kind, reasons)) = &compat {
+                if kind == "lora" && status == "incompatible" {
+                    notes.push(format!(
+                        "已略過不相容的 LoRA 檔 {}（{}），改為不用 LoRA 啟動",
+                        name, reasons.join("；")));
+                } else if kind == "lora" && name.to_lowercase().ends_with(".gguf") {
+                    if status == "unknown" {
+                        notes.push(format!(
+                            "LoRA {} 相容性無法確認（{}），交由 llama.cpp 載入判斷",
+                            name, reasons.join("；")));
+                    }
+                    lora_name = name;
+                    args.push("--lora".to_string());
+                    args.push(lora.to_string());
+                } else {
+                    notes.push(format!(
+                        "已略過挑選的 LoRA 檔（不是 LoRA GGUF）：{}", name));
+                }
+            } else if is_lora_name(&name) && name.to_lowercase().ends_with(".gguf") {
                 lora_name = name;
                 args.push("--lora".to_string());
                 args.push(lora.to_string());
@@ -898,11 +1487,45 @@ pub fn dest_dir_path(dest_dir: &str, repo_id: &str, file_name: &str) -> Result<O
 
 fn write_model_sidecar(dest: &Path, repo_id: &str, file_name: &str) {
     if let Some(parent) = dest.parent() {
+        let sidecar = parent.join(".model.json");
+        // 不覆寫既有 sidecar（不同 repo 保留原檔）
+        if sidecar.exists() {
+            let old = std::fs::read_to_string(&sidecar).unwrap_or_default();
+            let v: Value = serde_json::from_str(&old).unwrap_or(Value::Null);
+            let old_repo = v.get("repoId").and_then(|x| x.as_str()).unwrap_or("");
+            if !old_repo.is_empty() && old_repo != repo_id { return; }
+        }
         let _ = std::fs::write(
-            parent.join(".model.json"),
+            sidecar,
             json!({ "repoId": repo_id, "fileName": file_name }).to_string(),
         );
     }
+}
+/// #359 下載同名不覆寫：.part 轉正時目標已存在就自動改名
+/// name (1).gguf、name (2).gguf…，絕不蓋掉既有檔案。
+fn unique_dest_path(dest: &Path) -> PathBuf {
+    if !dest.exists() { return dest.to_path_buf(); }
+    let dir = dest.parent().unwrap_or_else(|| Path::new(""));
+    let stem = dest.file_stem().map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = dest.extension().map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for i in 1..10000 {
+        let cand = if ext.is_empty() {
+            dir.join(format!("{} ({})", stem, i))
+        } else {
+            dir.join(format!("{} ({}).{}", stem, i, ext))
+        };
+        let part = PathBuf::from(format!("{}.part", cand.to_string_lossy()));
+        if !cand.exists() && !part.exists() { return cand; }
+    }
+    dest.to_path_buf()
+}
+fn finalize_part_file(part: &Path, dest: &Path) -> Result<PathBuf, String> {
+    let final_dest = unique_dest_path(dest);
+    std::fs::rename(part, &final_dest)
+        .map_err(|e| format!("模型檔轉正失敗：{}", e))?;
+    Ok(final_dest)
 }
 
 fn read_model_sidecar(folder: &Path) -> String {
@@ -1004,6 +1627,15 @@ fn http_get(
     range_from: Option<u64>,
     overall_timeout: Option<Duration>,
 ) -> Result<ureq::Response, String> {
+    http_get_span(url, token, range_from, None, overall_timeout)
+}
+fn http_get_span(
+    url: &str,
+    token: &str,
+    range_from: Option<u64>,
+    range_span: Option<(u64, u64)>,
+    overall_timeout: Option<Duration>,
+) -> Result<ureq::Response, String> {
     let mut current = url.to_string();
     let mut send_token = !token.is_empty();
     for _ in 0..=5 {
@@ -1023,6 +1655,9 @@ fn http_get(
             if from > 0 {
                 req = req.set("Range", &format!("bytes={}-", from));
             }
+        }
+        if let Some((from, to)) = range_span {
+            req = req.set("Range", &format!("bytes={}-{}", from, to));
         }
         let resp = match req.call() {
             Ok(r) => r,
@@ -1090,6 +1725,108 @@ pub fn hf_files(opts: &Value) -> Result<Value, String> {
     Ok(parse_model_files(&json))
 }
 
+/// #359 HF 未下載檔只抓檔頭小段（Range，最多 64MB），不整檔下載。
+fn fetch_gguf_header_remote(
+    base: &str, repo_id: &str, file_name: &str, token: &str,
+) -> Result<GgufHeader, String> {
+    if !valid_repo_id(repo_id) {
+        return Err(format!("repo id 格式不對：{}", repo_id));
+    }
+    if !valid_file_name(file_name) {
+        return Err(format!("檔案名稱不合法：{}", file_name));
+    }
+    let url = format!("{}/{}/resolve/main/{}",
+        base.trim_end_matches('/'), enc_path(repo_id), enc_path(file_name));
+    let mut buf: Vec<u8> = Vec::new();
+    let mut want: u64 = 4 * 1024 * 1024;
+    loop {
+        let resp = http_get_span(&url, token, None,
+            Some((buf.len() as u64, want - 1)),
+            Some(Duration::from_secs(60)))?;
+        let status = resp.status();
+        if status != 200 && status != 206 {
+            return Err(http_error(status, "讀取模型檔頭", token, ""));
+        }
+        if status == 200 && !buf.is_empty() { break; }
+        let cap = (want as usize).saturating_sub(buf.len());
+        let mut chunk = Vec::new();
+        let _ = resp.into_reader().take(cap as u64).read_to_end(&mut chunk);
+        let got = chunk.len();
+        buf.extend(chunk);
+        let header = parse_gguf_header(&buf);
+        if !header.incomplete || want >= GGUF_HEAD_MAX || got == 0 {
+            return Ok(header);
+        }
+        want = (want * 2).min(GGUF_HEAD_MAX);
+    }
+    Ok(parse_gguf_header(&buf))
+}
+fn header_for_ref(opts: &Value, r: &Value) -> Result<GgufHeader, String> {
+    let path = get_str(r, "path");
+    if !path.is_empty() {
+        return Ok(read_gguf_header_file(Path::new(path), 0));
+    }
+    let base = {
+        let b = get_str(opts, "apiBase");
+        if b.is_empty() { HF_DEFAULT_BASE } else { b }
+    };
+    fetch_gguf_header_remote(base, get_str(r, "repoId"),
+        get_str(r, "fileName"), get_str(opts, "token"))
+}
+/// aux_compat_check（與 JS auxCompatCheck 同規格）：下載前標
+/// 相容／不相容／無法確認＋原因；讀不到標 unknown，不擋勾選。
+pub fn aux_compat_check(opts: &Value) -> Result<Value, String> {
+    let main_ref = opts.get("main").cloned().unwrap_or(json!({}));
+    let (main_header, main_error) = match header_for_ref(opts, &main_ref) {
+        Ok(h) => (Some(h), String::new()),
+        Err(e) => (None, redact_token(&e, get_str(opts, "token"))),
+    };
+    let mut results = Vec::new();
+    if let Some(auxes) = opts.get("auxes").and_then(|v| v.as_array()) {
+        for aux in auxes {
+            let file_name = {
+                let f = get_str(aux, "fileName");
+                if !f.is_empty() { f.to_string() } else {
+                    Path::new(get_str(aux, "path")).file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                }
+            };
+            let kind_hint = get_str(aux, "kind");
+            let (status, kind, reasons, header_json) =
+                match header_for_ref(opts, aux) {
+                    Ok(aux_header) => {
+                        let hj = gguf_header_summary(&aux_header);
+                        match &main_header {
+                            Some(main) => {
+                                let (st, k, rs) =
+                                    check_aux_compat(main, &aux_header, kind_hint);
+                                (st, k, rs, hj)
+                            }
+                            None => ("unknown".to_string(), kind_hint.to_string(),
+                                vec![format!("主模型檔頭讀不到（{}），無法確認相容性",
+                                    main_error)], hj),
+                        }
+                    }
+                    Err(e) => ("unknown".to_string(), kind_hint.to_string(),
+                        vec![format!("輔助檔檔頭讀不到（{}），無法確認相容性",
+                            redact_token(&e, get_str(opts, "token")))],
+                        Value::Null),
+                };
+            results.push(json!({
+                "fileName": file_name, "path": get_str(aux, "path"),
+                "kind": kind, "status": status, "reasons": reasons,
+                "header": header_json
+            }));
+        }
+    }
+    Ok(json!({
+        "main": main_header.as_ref().map(gguf_header_summary)
+            .unwrap_or(Value::Null),
+        "results": results
+    }))
+}
+
 /* ---------- 下載（進度/速度/取消/Range 續傳） ---------- */
 
 fn downloads_registry() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
@@ -1122,6 +1859,7 @@ fn cancelled_error() -> String {
 
 /// opts: {id, repoId, fileName, dir, token, apiBase}
 /// on_progress 收到 {kind:"download", id, received, total, percent, speedBps, resumedFrom}
+
 pub fn download_model(
     opts: &Value,
     mut on_progress: impl FnMut(Value),
@@ -1210,15 +1948,19 @@ fn download_inner(
     let status = resp.status();
 
     if status == 416 && *resumed_from > 0 {
-        std::fs::rename(part, dest).map_err(|e| format!("模型檔轉正失敗：{}", e))?;
+        let final_dest = finalize_part_file(part, dest)?;
         on_progress(json!({
             "kind": "download", "id": id, "repoId": repo_id, "fileName": file_name,
             "received": *resumed_from, "total": *resumed_from, "percent": 100.0,
             "speedBps": 0, "resumedFrom": *resumed_from
         }));
         return Ok(json!({
-            "id": id, "path": dest.to_string_lossy(), "size": *resumed_from,
-            "resumedFrom": *resumed_from, "alreadyComplete": true
+            "id": id, "path": final_dest.to_string_lossy(), "size": *resumed_from,
+            "resumedFrom": *resumed_from, "alreadyComplete": true,
+            "renamed": if final_dest != dest {
+                final_dest.file_name().map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else { String::new() }
         }));
     }
     if !(200..300).contains(&status) {
@@ -1301,15 +2043,19 @@ fn download_inner(
             ));
         }
     }
-    std::fs::rename(part, dest).map_err(|e| format!("模型檔轉正失敗：{}", e))?;
+    let final_dest = finalize_part_file(part, dest)?;
     on_progress(json!({
         "kind": "download", "id": id, "repoId": repo_id, "fileName": file_name,
         "received": final_size, "total": total.or(Some(final_size)), "percent": 100.0,
         "speedBps": speed_bps, "resumedFrom": *resumed_from
     }));
     Ok(json!({
-        "id": id, "path": dest.to_string_lossy(), "size": final_size,
-        "resumedFrom": *resumed_from
+        "id": id, "path": final_dest.to_string_lossy(), "size": final_size,
+        "resumedFrom": *resumed_from,
+        "renamed": if final_dest != dest {
+            final_dest.file_name().map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else { String::new() }
     }))
 }
 
@@ -1346,7 +2092,8 @@ pub fn list_local_models(dir: &Path) -> Value {
                 out.push(json!({
                     "name": name, "path": path.to_string_lossy(),
                     "repoFolder": repo_folder, "repoId": repo_id, "size": size,
-                    "partial": false, "partSize": 0
+                    "partial": false, "partSize": 0,
+                    "gguf": gguf_summary_of(&path)
                 }));
             } else if lower.ends_with(".gguf.part") {
                 let full = path.to_string_lossy().into_owned();
@@ -1390,7 +2137,11 @@ pub fn delete_model_files(dir: &Path, target: &Path, aux_only: bool)
     }
     if aux_only {
         let name = canon.file_name().unwrap_or_default().to_string_lossy();
-        if !is_aux_model_name(&name)
+        let header_kind = aux_kind_from_header(
+            &read_gguf_header_file(&canon, 4 * 1024 * 1024));
+        let header_aux = ["lora", "adapter", "dflash", "mtp", "mmproj"]
+            .contains(&header_kind);
+        if (!is_aux_model_name(&name) && !header_aux)
             || !name.to_lowercase().ends_with(".gguf") {
             return Err("拒絕刪除：不是視覺/加速/LoRA 輔助檔".to_string());
         }
@@ -1965,6 +2716,7 @@ struct Inference {
     mmproj: String,
     dflash: String,
     lora: String,
+    aux_state: Value,
     pid: Option<u32>,
     started_at: String,
     child: Option<Child>,
@@ -1991,7 +2743,8 @@ fn status_json(inf: &Inference) -> Value {
         "bundled": inf.bundled, "pid": inf.pid, "startedAt": inf.started_at,
         "device": inf.device, "gpuIndex": inf.gpu_index,
         "gpuLayers": inf.gpu_layers, "gpuName": inf.gpu_name,
-        "deviceNote": inf.device_note, "mmproj": inf.mmproj, "dflash": inf.dflash, "lora": inf.lora
+        "deviceNote": inf.device_note, "mmproj": inf.mmproj, "dflash": inf.dflash, "lora": inf.lora,
+        "auxState": inf.aux_state
     })
 }
 
@@ -2166,8 +2919,33 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
                         format!("{}；{}", prev, note)
                     });
                     r["fallbackNotes"] = json!(notes);
+                    if no_dflash {
+                        r["auxState"]["accel"] = json!({ "status": "incompatible",
+                            "name": Path::new(get_str(opts, "draftPath")).file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            "reason": notes.iter().find(|n| n.contains("加速輔助檔"))
+                                .cloned().unwrap_or_default() });
+                    }
+                    if no_lora {
+                        r["auxState"]["lora"] = json!({ "status": "incompatible",
+                            "name": Path::new(get_str(opts, "loraPath")).file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            "reason": notes.iter().find(|n| n.contains("LoRA 載入失敗"))
+                                .cloned().unwrap_or_default() });
+                    }
+                    if no_mmproj {
+                        r["auxState"]["vision"] = json!({ "status": "incompatible",
+                            "name": Path::new(get_str(opts, "mmprojPath")).file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                            "reason": notes.iter().find(|n| n.contains("mmproj 載入失敗"))
+                                .cloned().unwrap_or_default() });
+                    }
                     if let Some(inf) = inference_slot().lock().unwrap().as_mut() {
                         inf.device_note = r["deviceNote"].as_str().unwrap_or("").to_string();
+                        inf.aux_state = r["auxState"].clone();
                     }
                 }
                 return Ok(r);
@@ -2175,19 +2953,19 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
             Err(e) => {
                 match aux_fallback_for(&e, no_dflash, no_mmproj, no_lora) {
                     Some(AuxFallback::Draft) => {
-                        notes.push("DFlash/MTP 加速輔助檔載入失敗，已自動改為不用加速啟動（主模型正常使用，請確認 dflash 與主模型版本對應）".to_string());
+                        notes.push(format!("加速輔助檔載入失敗（{}），已自動改為不用加速啟動（主模型正常使用）", classify_llama_aux_error(&e.message)));
                         no_dflash = true;
                         cur["noDflash"] = json!(true);
                         continue;
                     }
                     Some(AuxFallback::Lora) => {
-                        notes.push("LoRA 載入失敗，已自動改為不用 LoRA 啟動（主模型正常使用，請確認 LoRA 與主模型家族/版本對應）".to_string());
+                        notes.push(format!("LoRA 載入失敗（{}），已自動改為不用 LoRA 啟動（主模型正常使用）", classify_llama_aux_error(&e.message)));
                         no_lora = true;
                         cur["noLora"] = json!(true);
                         continue;
                     }
                     Some(AuxFallback::Mmproj) => {
-                        notes.push("視覺 mmproj 載入失敗，已自動改以純文字模式啟動（視覺功能不可用，請補下載相容的 mmproj）".to_string());
+                        notes.push(format!("視覺 mmproj 載入失敗（{}），已自動改以純文字模式啟動（視覺功能不可用，請補下載相容的 mmproj）", classify_llama_aux_error(&e.message)));
                         no_mmproj = true;
                         cur["noMmproj"] = json!(true);
                         continue;
@@ -2458,6 +3236,13 @@ fn start_llama_once(opts: &Value) -> Result<Value, LlamaStartError> {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
+            // #359 啟動後以 llama.cpp 實際回報為準，不宣稱已配對
+            let aux_state = probe_aux_state(&base_url,
+                if aux_mmproj.is_empty() { "" } else { mmproj_choice },
+                if aux_dflash.is_empty() { "" }
+                    else if aux_dflash == "內建 MTP" { "__builtin__" }
+                    else { draft_choice },
+                if aux_lora.is_empty() { "" } else { lora_choice });
             let inf = Inference {
                 kind: "llama".into(),
                 model: model.clone(),
@@ -2470,15 +3255,13 @@ fn start_llama_once(opts: &Value) -> Result<Value, LlamaStartError> {
                 device: device.clone(), gpu_index, gpu_layers,
                 gpu_name: gpu_name.clone(),
                 device_note: format!("{}{}{}{}{}", device_note,
-                    if aux_mmproj.is_empty() { String::new() }
-                    else { format!("；輔助檔・視覺 mmproj 已配對（{}）", aux_mmproj) },
-                    if aux_dflash.is_empty() { String::new() }
-                    else { format!("；輔助檔・DFlash/MTP 加速已配對（{}）", aux_dflash) },
-                    if aux_lora.is_empty() { String::new() }
-                    else { format!("；輔助檔・LoRA 已套用（{}）", aux_lora) },
+                    aux_state_note("視覺 mmproj", &aux_state["vision"]),
+                    aux_state_note("加速模型", &aux_state["accel"]),
+                    aux_state_note("LoRA", &aux_state["lora"]),
                     if aux_notes.is_empty() { String::new() }
                     else { format!("；{}", aux_notes.join("；")) }),
                 mmproj: aux_mmproj.clone(), dflash: aux_dflash.clone(), lora: aux_lora.clone(),
+                aux_state,
                 pid: Some(pid),
                 started_at: now_string(),
                 child: Some(child),
@@ -2625,6 +3408,7 @@ fn start_ollama(
         device: String::new(), gpu_index: 0, gpu_layers: 0,
         gpu_name: String::new(), device_note: String::new(),
         mmproj: String::new(), dflash: String::new(), lora: String::new(),
+        aux_state: json!({}),
         pid: None,
         started_at: now_string(),
         child: None,
@@ -2932,6 +3716,22 @@ mod tests {
         assert!(recommended_json()[0]["label"].as_str().unwrap().contains("gemma-4-E2B"));
         assert!(!recommended_json().to_string().contains("Qwen"));
         assert!(!redact_token("hf_abcdefgh12345678", "").contains("abcdefgh"));
+    }
+
+    #[test]
+    fn unique_dest_path_never_overwrites() {
+        // #332：同名完成檔已存在時自動改名，不覆寫使用者檔案
+        let dir = std::env::temp_dir().join(format!("dl-unique-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("m-q4.gguf");
+        assert_eq!(unique_dest_path(&dest), dest);
+        std::fs::write(&dest, b"old").unwrap();
+        assert_eq!(unique_dest_path(&dest), dir.join("m-q4 (1).gguf"));
+        std::fs::write(dir.join("m-q4 (1).gguf"), b"old1").unwrap();
+        assert_eq!(unique_dest_path(&dest), dir.join("m-q4 (2).gguf"));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3533,6 +4333,104 @@ HTTPServer(('127.0.0.1', port), H).serve_forever()
         assert!(notes[1].as_str().unwrap().contains("純文字"), "{:?}", notes);
         assert!(started2["deviceNote"].as_str().unwrap().contains("不用加速"));
         assert_eq!(stop_inference()["stopped"], "llama");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #359 GGUF 檔頭相容檢查＋同名不覆寫（與 JS 同規格）。
+    #[test]
+    fn gguf_aux_compat_and_no_overwrite() {
+        fn gguf(meta: &[(&str, Value)], tensors: &[&str]) -> Vec<u8> {
+            let mut buf = Vec::new();
+            let mut u32v = |buf: &mut Vec<u8>, v: u32| buf.extend(v.to_le_bytes());
+            let mut u64v = |buf: &mut Vec<u8>, v: u64| buf.extend(v.to_le_bytes());
+            let mut s = |buf: &mut Vec<u8>, v: &str| {
+                buf.extend((v.len() as u64).to_le_bytes());
+                buf.extend(v.as_bytes());
+            };
+            buf.extend(b"GGUF");
+            u32v(&mut buf, 3);
+            u64v(&mut buf, tensors.len() as u64);
+            u64v(&mut buf, meta.len() as u64);
+            for (k, v) in meta {
+                s(&mut buf, k);
+                match v {
+                    Value::String(t) => { u32v(&mut buf, 8); s(&mut buf, t); }
+                    Value::Number(n) => {
+                        u32v(&mut buf, 4);
+                        u32v(&mut buf, n.as_u64().unwrap() as u32);
+                    }
+                    Value::Array(a) => {
+                        let elem = if a.first().map(|x| x.is_string()).unwrap_or(false) { 8 } else { 4 };
+                        u32v(&mut buf, 9);
+                        u32v(&mut buf, elem);
+                        u64v(&mut buf, a.len() as u64);
+                        for item in a {
+                            if elem == 8 { s(&mut buf, item.as_str().unwrap()); }
+                            else { u32v(&mut buf, item.as_u64().unwrap() as u32); }
+                        }
+                    }
+                    _ => panic!("bad meta"),
+                }
+            }
+            for t in tensors {
+                s(&mut buf, t);
+                u32v(&mut buf, 1);
+                u64v(&mut buf, 4);
+                u32v(&mut buf, 0);
+                u64v(&mut buf, 0);
+            }
+            buf
+        }
+        let tokens: Vec<Value> = (0..200).map(|i| json!(format!("tok{}", i))).collect();
+        let main = parse_gguf_header(&gguf(&[
+            ("general.architecture", json!("llama")),
+            ("llama.block_count", json!(32)),
+            ("tokenizer.ggml.model", json!("llama-bpe")),
+            ("tokenizer.ggml.bos_token_id", json!(1)),
+            ("tokenizer.ggml.eos_token_id", json!(2)),
+            ("tokenizer.ggml.tokens", Value::Array(tokens.clone())),
+        ], &["blk.0.attn_q.weight"]));
+        assert!(main.ok);
+        let lora = parse_gguf_header(&gguf(&[
+            ("general.architecture", json!("llama")),
+            ("general.type", json!("adapter")),
+            ("adapter.type", json!("lora")),
+        ], &["blk.0.attn_q.weight.lora_a"]));
+        assert_eq!(aux_kind_from_header(&lora), "lora");
+        let (status, _, _) = check_aux_compat(&main, &lora, "lora");
+        assert_eq!(status, "compatible");
+        let bad = parse_gguf_header(&gguf(&[
+            ("general.architecture", json!("qwen2")),
+            ("general.type", json!("adapter")),
+            ("adapter.type", json!("lora")),
+        ], &["blk.0.attn_q.weight.lora_a"]));
+        assert_eq!(check_aux_compat(&main, &bad, "lora").0, "incompatible");
+        let dflash = parse_gguf_header(&gguf(&[
+            ("general.architecture", json!("dflash")),
+            ("dflash.target_layer_ids", json!([0, 8, 31])),
+            ("tokenizer.ggml.model", json!("llama-bpe")),
+            ("tokenizer.ggml.bos_token_id", json!(1)),
+            ("tokenizer.ggml.eos_token_id", json!(2)),
+            ("tokenizer.ggml.tokens", Value::Array(tokens)),
+        ], &[]));
+        assert_eq!(check_aux_compat(&main, &dflash, "dflash").0, "compatible");
+        let unknown = parse_gguf_header(b"not a gguf file at all......");
+        assert_eq!(check_aux_compat(&main, &unknown, "lora").0, "unknown");
+        assert!(classify_llama_aux_error("unknown model architecture: x")
+            .contains("不支援"));
+        // 同名轉正不覆寫
+        let dir = std::env::temp_dir()
+            .join(format!("aux359-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("same.gguf");
+        std::fs::write(&dest, "使用者原檔").unwrap();
+        let part = dir.join("same.gguf.part");
+        std::fs::write(&part, "新下載內容").unwrap();
+        let final_dest = finalize_part_file(&part, &dest).unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "使用者原檔");
+        assert_ne!(final_dest, dest);
+        assert_eq!(std::fs::read_to_string(&final_dest).unwrap(), "新下載內容");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

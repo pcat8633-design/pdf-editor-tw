@@ -910,6 +910,15 @@ pub fn start_startup_detection(app: &tauri::AppHandle) {
     }));
 }
 
+/// #359 下載前相容檢查（只讀檔頭；HF 未下載檔只抓檔頭小段）。
+#[tauri::command]
+pub async fn model_aux_compat(mut opts: Value) -> Result<Value, String> {
+    if let Some(obj) = opts.as_object_mut() { obj.remove("apiBase"); }
+    tauri::async_runtime::spawn_blocking(move || models::aux_compat_check(&opts))
+        .await
+        .map_err(|e| format!("相容檢查工作失敗：{}", e))?
+}
+
 #[tauri::command]
 pub async fn model_status(app: tauri::AppHandle, mut opts: Value) -> Result<Value, String> {
     let dir = model_dir_of(&app, &opts)?;

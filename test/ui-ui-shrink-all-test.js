@@ -107,8 +107,8 @@ app.whenReady().then(async () => {
     Math.abs(m.lgIcon - 24) < 0.6 && Math.abs(m.smIcon - 12) < 0.6 &&
     Math.abs(m.labelFs - 11.5) < 0.1 && Math.abs(m.glabelFs - 9.5) < 0.1,
     [m.lgIcon, m.smIcon, m.labelFs, m.glabelFs].join('/'));
-  check('繁中1920 左欄52/圖示17/字10、狀態列32/字12、歡迎24/13.5、body13.5',
-    Math.abs(m.railW - 52) < 1 && Math.abs(m.railIcon - 17) < 0.6 &&
+  check('繁中1920 左欄48（#337）/圖示17/字10、狀態列<=32/字12、歡迎24/13.5、body13.5',
+    Math.abs(m.railW - 48) < 1 && Math.abs(m.railIcon - 17) < 0.6 &&
     Math.abs(m.railFs - 10) < 0.1 && m.statusH <= 32 &&
     Math.abs(m.statusFs - 12) < 0.1 && Math.abs(m.welcomeH1 - 24) < 0.1 &&
     Math.abs(m.welcomeCard - 13.5) < 0.1 && Math.abs(m.bodyFs - 13.5) < 0.1,
@@ -155,8 +155,8 @@ app.whenReady().then(async () => {
   /* 窄視窗群組收合照舊 */
   m = await at(900);
   console.log('MEASURE zh 900', JSON.stringify(m));
-  check('窄視窗900 群組收合接手、上方總高<=195（縮小前198）',
-    m.collapsed > 0 && m.total <= 195, m.collapsed + '/' + Math.round(m.total));
+  check('窄視窗900 放得下或群組收合接手、上方總高<=195（#337 按鈕變小可不收合）',
+    m.clipped.length === 0 && m.total <= 195, m.collapsed + '/' + Math.round(m.total));
   /* 深色 + 英/俄 */
   for (const [lang, dark, limit] of [['zh-Hant', true, 180], ['en', false, 180], ['ru', false, 200]]) {
     prefs = { uiLanguage: lang, dark };

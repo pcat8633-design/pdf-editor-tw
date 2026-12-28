@@ -56,17 +56,210 @@
     if (e.target.closest('[data-act]')) setTimeout(closeBackstage, 60);
   });
 
-  /* ---------- Ribbon 收合 ---------- */
+  /* ---------- Ribbon 收合＋收合時 hover 頁籤浮動展開（#357） ----------
+     wang 2026-12-28：收起時滑鼠移到頁籤展開該頁籤功能，離開頁籤與
+     展開區就關閉，移到另一頁籤顯示該頁籤功能。浮動展開用 fixed
+     覆蓋文件區（styles.css .ribbon-hover-open），不移除
+     ribbon-collapsed、不擠壓文件區、不造成版面跳動；點頁籤/展開鈕
+     既有行為不變（點頁籤＝永久展開）。未收合時完全不介入。 */
+  const HOVER_OPEN_DELAY = 70;   /* 移入意圖延遲，掃過頁籤列不閃爍 */
+  const HOVER_CLOSE_DELAY = 350; /* 離開延遲，頁籤↔展開區之間移動不斷開 */
+  let hoverOpenTimer = null;
+  let hoverCloseTimer = null;
+  let hoverPointerInSafe = false;
+  let hoverPointerDownInPanel = false;
+  let hoverSuppressUntilLeave = false; /* 剛收合/Esc 時指標還停在頁籤上不立刻重開 */
+  let hoverComposing = false;
+  let hoverKeyboardNav = false; /* Tab 鍵盤導覽中：焦點在展開區不因滑鼠離開而關 */
+  let hoverSuppressFocusOpen = false; /* Esc 後焦點回頁籤不立刻重開 */
+  const isCollapsed = () => document.body.classList.contains('ribbon-collapsed');
+  const isHoverOpen = () => document.body.classList.contains('ribbon-hover-open');
+
+  function syncCollapseAria() {
+    const collapsed = isCollapsed();
+    const btn = $('#ribbon-collapse');
+    if (btn) btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    $$('#tabs .tab:not(.tab-file)').forEach((t) => {
+      if (!collapsed) t.removeAttribute('aria-expanded');
+      else t.setAttribute('aria-expanded',
+        isHoverOpen() && t.classList.contains('active') ? 'true' : 'false');
+    });
+  }
+  function positionHoverPanel() {
+    const tabs = $('#tabs');
+    if (tabs) {
+      document.body.style.setProperty('--ribbon-hover-top',
+        Math.round(tabs.getBoundingClientRect().bottom) + 'px');
+    }
+  }
+  function activateHoverTab(tab) {
+    $$('#tabs .tab').forEach((t) => t.classList.toggle('active', t === tab));
+    $$('#ribbon .panel').forEach((p) =>
+      p.classList.toggle('active', p.dataset.panel === tab.dataset.tab));
+  }
+  function openHoverPanel(tab) {
+    if (!isCollapsed() || !tab || tab.hidden) return;
+    clearTimeout(hoverCloseTimer); hoverCloseTimer = null;
+    activateHoverTab(tab);
+    positionHoverPanel();
+    document.body.classList.add('ribbon-hover-open');
+    syncCollapseAria();
+    /* 浮動寬度＝全寬，群組收合（窄視窗）依此重算，自訂頁籤同路徑 */
+    if (window.RibbonOverflow && window.RibbonOverflow.sync) {
+      requestAnimationFrame(() => window.RibbonOverflow.sync());
+    }
+  }
+  function closeHoverPanel() {
+    clearTimeout(hoverOpenTimer); hoverOpenTimer = null;
+    clearTimeout(hoverCloseTimer); hoverCloseTimer = null;
+    if (isHoverOpen()) document.body.classList.remove('ribbon-hover-open');
+    syncCollapseAria();
+  }
+  /* 展開區內操作中不誤關：下拉/分割選單、群組浮層、色票盤、右鍵選單
+     開著，或焦點在展開區內（鍵盤操作/打字/選取），或正按住拖曳。 */
+  function hoverBusy() {
+    if (hoverPointerDownInPanel || hoverComposing) return true;
+    if ($$('.split-menu').some((m) => !m.hidden)) return true;
+    const fly = $('#ribbon-group-flyout');
+    if (fly && !fly.hidden) return true;
+    if (document.querySelector('.color-picker-pop')) return true;
+    const ctx = $('#ribbon-ctx-menu');
+    if (ctx && !ctx.hidden) return true;
+    const ae = document.activeElement;
+    if (ae && ae.closest && ae.closest('#ribbon .panel.active') &&
+        (hoverKeyboardNav || ae.matches('input, select, textarea, [contenteditable]'))) return true;
+    return false;
+  }
+  function scheduleHoverClose() {
+    if (!isHoverOpen() || hoverCloseTimer) return;
+    hoverCloseTimer = setTimeout(() => {
+      hoverCloseTimer = null;
+      if (hoverPointerInSafe) return;
+      if (hoverBusy()) { scheduleHoverClose(); return; } /* 操作完再關 */
+      closeHoverPanel();
+    }, HOVER_CLOSE_DELAY);
+  }
+  function hoverSafeZone(el) {
+    if (!el || !el.closest) return null;
+    const tab = el.closest('#tabs .tab:not(.tab-file)');
+    if (tab && !tab.hidden) return { tab };
+    if (el.closest('#ribbon .panel.active, #ribbon-group-flyout, ' +
+      '.color-picker-pop, #ribbon-ctx-menu, .split-menu')) return { panel: true };
+    return null;
+  }
   function toggleCollapse(force) {
+    const was = isCollapsed();
     document.body.classList.toggle('ribbon-collapsed', force);
+    if (!isCollapsed()) closeHoverPanel(); /* 永久展開：浮動狀態清掉 */
+    else if (!was) { /* 剛收合：指標還在頁籤上，先不 hover 重開 */
+      closeHoverPanel();
+      hoverSuppressUntilLeave = hoverPointerInSafe;
+    }
+    syncCollapseAria();
   }
   $('#ribbon-collapse').addEventListener('click', () => toggleCollapse());
   $$('.tab:not(.tab-file)').forEach((t) => {
     t.addEventListener('dblclick', () => toggleCollapse());
     t.addEventListener('click', () => {
-      if (document.body.classList.contains('ribbon-collapsed')) toggleCollapse(false);
+      if (isCollapsed()) toggleCollapse(false);
     });
   });
+  /* 自訂功能區等其他模組直接改 ribbon-collapsed 時同步浮動狀態/aria */
+  new MutationObserver(() => {
+    if (!isCollapsed() && isHoverOpen()) closeHoverPanel();
+    else syncCollapseAria();
+  }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  const tabsBar = $('#tabs');
+  if (tabsBar) {
+    new MutationObserver(syncCollapseAria)
+      .observe(tabsBar, { childList: true }); /* 自訂頁籤建立後補 aria */
+  }
+
+  document.addEventListener('pointerover', (e) => {
+    if (e.pointerType === 'touch') return; /* 觸控點按走既有點擊展開 */
+    const zone = isCollapsed() ? hoverSafeZone(e.target) : null;
+    hoverPointerInSafe = !!zone;
+    if (!zone) {
+      hoverSuppressUntilLeave = false;
+      clearTimeout(hoverOpenTimer); hoverOpenTimer = null;
+      scheduleHoverClose();
+      return;
+    }
+    clearTimeout(hoverCloseTimer); hoverCloseTimer = null;
+    if (zone.tab && !hoverSuppressUntilLeave) {
+      if (isHoverOpen()) openHoverPanel(zone.tab); /* 移到另一頁籤立即切換 */
+      else if (!hoverOpenTimer) {
+        const tab = zone.tab;
+        hoverOpenTimer = setTimeout(() => {
+          hoverOpenTimer = null;
+          if (hoverPointerInSafe) openHoverPanel(tab);
+        }, HOVER_OPEN_DELAY);
+      }
+    }
+  });
+  document.addEventListener('pointerout', (e) => {
+    if (!e.relatedTarget) { /* 指標離開視窗 */
+      hoverPointerInSafe = false;
+      hoverSuppressUntilLeave = false;
+      scheduleHoverClose();
+    }
+  });
+  document.addEventListener('pointerdown', (e) => {
+    hoverKeyboardNav = false;
+    if (isHoverOpen() && e.target.closest &&
+        e.target.closest('#ribbon .panel.active')) {
+      hoverPointerDownInPanel = true;
+    }
+    /* 點文件區（安全區外）立即關閉；點頁籤走既有永久展開不攔 */
+    if (isHoverOpen() && !hoverSafeZone(e.target) &&
+        !(e.target.closest && e.target.closest('#tabs .tab, #ribbon-collapse'))) {
+      closeHoverPanel();
+    }
+  });
+  document.addEventListener('pointerup', () => {
+    hoverPointerDownInPanel = false;
+    if (!hoverPointerInSafe) scheduleHoverClose();
+  });
+  document.addEventListener('compositionstart', () => { hoverComposing = true; });
+  document.addEventListener('compositionend', () => { hoverComposing = false; });
+  /* 鍵盤：焦點到頁籤即展開該頁籤；焦點在功能區內不關；離開功能區才關 */
+  document.addEventListener('focusin', (e) => {
+    if (!isCollapsed()) return;
+    const tab = e.target.closest && e.target.closest('#tabs .tab:not(.tab-file)');
+    if (tab && !tab.hidden) {
+      if (hoverSuppressFocusOpen) { hoverSuppressFocusOpen = false; return; }
+      hoverSuppressUntilLeave = false; openHoverPanel(tab);
+    }
+    else if (e.target.closest && e.target.closest('#ribbon')) {
+      clearTimeout(hoverCloseTimer); hoverCloseTimer = null;
+    }
+  });
+  document.addEventListener('focusout', (e) => {
+    if (!isHoverOpen()) return;
+    const next = e.relatedTarget;
+    if (next && next.closest && next.closest('#ribbon, #ribbon-group-flyout, .color-picker-pop')) return;
+    if (!hoverPointerInSafe) scheduleHoverClose();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') hoverKeyboardNav = true;
+    if (e.key !== 'Escape' || !isHoverOpen() || hoverComposing) return;
+    /* 分割選單/群組浮層開著時 Esc 先關它們（各自 handler），不連帶關展開區 */
+    if ($$('.split-menu').some((m) => !m.hidden)) return;
+    const fly = $('#ribbon-group-flyout');
+    if (fly && !fly.hidden) return;
+    closeHoverPanel();
+    hoverSuppressUntilLeave = hoverPointerInSafe;
+    const tab = $('#tabs .tab.active:not(.tab-file)');
+    if (tab && document.activeElement &&
+        document.activeElement.closest &&
+        document.activeElement.closest('#ribbon .panel')) {
+      hoverSuppressFocusOpen = true;
+      tab.focus();
+    }
+  });
+  window.addEventListener('resize', () => { if (isHoverOpen()) positionHoverPanel(); });
+  window.addEventListener('blur', () => closeHoverPanel());
+  syncCollapseAria();
 
   /* ---------- 分割按鈕選單 ----------
      wang 定案：下拉箭頭本身不需要功能，只顯示下拉選單；

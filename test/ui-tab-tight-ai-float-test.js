@@ -113,8 +113,8 @@ app.whenReady().then(async () => {
   await sleep(2400);
   let m = await ev(MEASURE);
   console.log('MEASURE zh 1920 tabs', JSON.stringify(m));
-  check('頁籤左右內距<=6px、上下<=2px（修前 9/2/3）',
-    m.tabPad === '1px/6px/2px/6px', m.tabPad);
+  check('頁籤左右內距<=5px、上下<=2px（#333 修前 9/2/3，#337 再收 1px）',
+    m.tabPad === '1px/5px/2px/5px', m.tabPad);
   check('頁籤列高<=26（修前約28）', m.tabsH <= 26, m.tabsH);
   await shot('tab-tight-home-1920.png');
   const viewerNoDock = m.viewerW;

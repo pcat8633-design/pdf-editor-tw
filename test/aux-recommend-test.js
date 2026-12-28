@@ -4,7 +4,8 @@ let n=0;const ok=(c,m)=>{assert(c,m);n++;console.log('ok',m)};
 const src=fs.readFileSync('src/renderer/model-manager.js','utf8');
 ok(src.includes('★ 建議下載'), '下載確認框標註建議下載');
 ok(src.includes('★ 建議・'), '已下載下拉標註建議');
-ok(!/data-aux-dl[^>]*checked/.test(src), '建議不預勾，維持自行挑選');
+ok(src.includes("(x.chosen ? ' checked' : '')"),
+  '建議不預勾自行挑選；只有使用者已勾選的才呈勾選（確認框只顯示已選，見 download-confirm-test）');
 ok(!src.includes('會自動配對下載') && !src.includes('啟動時會自動配對帶入'), '舊自動配對文案已移除');
 /* 用 vm 載入 renderer 純函式驗證判定邏輯 */
 const vm=require('vm');

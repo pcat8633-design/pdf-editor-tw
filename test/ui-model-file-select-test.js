@@ -106,26 +106,49 @@ app.whenReady().then(async () => {
     '量化白話說明');
   ok(!/dflash[^\n]*\n推薦/.test(st.text) && !st.text.includes('品質較好，檔案較大'),
     '輔助檔不再標推薦/品質較好');
+  /* #332：檔案清單先勾選 mmproj Q4＋mtp＋LoRA（不勾 dflash／Q8） */
+  await js(`document.querySelectorAll('input[name="mm-aux-check"]').forEach(cb=>{
+    const t=cb.closest('label').textContent;
+    if (t.includes('mmproj-Muse-Glimmer-1.5-30B-Q4_K_M') ||
+        t.includes('mtp-Muse-Glimmer-1.5-30B-Q4_K_M') ||
+        t.includes('LoRA.gguf')) {
+      cb.checked=true; cb.dispatchEvent(new Event('change',{bubbles:true})); }});0`);
   await js(`document.getElementById('mm-file-download').click();0`);
   await sleep(800);
   const modal = await js(`document.getElementById('modal-body').innerText`);
-  ok(modal.includes('自行挑選要下載的輔助檔') && modal.includes('mmproj-Muse')
-    && modal.includes('dflash-Muse') && modal.includes('mtp-Muse')
-    && modal.includes('LoRA') && modal.includes('不會自動套用'),
-    '下載確認列出可挑選輔助檔含 LoRA（不自動配對/套用）');
+  ok(modal.includes('已選輔助檔') && modal.includes('只顯示已勾選的')
+    && modal.includes('mmproj-Muse-Glimmer-1.5-30B-Q4_K_M')
+    && modal.includes('mtp-Muse') && modal.includes('LoRA')
+    && modal.includes('總大小') && modal.includes('授權') && modal.includes('存到'),
+    '下載確認只顯示已選輔助檔＋主模型資訊卡＋總大小');
+  ok(!modal.includes('dflash-Muse') && !modal.includes('Q8_0.gguf'),
+    '下載確認不顯示沒勾選的 dflash／Q8 輔助檔（wang 2026-12-28）');
+  const modalState = await js(`(()=>{const cbs=[...document.querySelectorAll('[data-aux-dl]')];
+    return {count:cbs.length, checked:cbs.filter(c=>c.checked).length,
+      cards:document.querySelectorAll('.dl-confirm .aux-dl-card').length,
+      summary:document.querySelector('[data-dl-confirm-summary]').textContent};})()`);
+  ok(modalState.count === 3 && modalState.checked === 3 && modalState.cards === 3
+    && modalState.summary.includes('已勾選輔助檔 3 個'),
+    '確認框 3 張已勾選卡片＋總大小摘要 ' + JSON.stringify(modalState));
+  /* 取消勾選 LoRA：總大小與數量即時更新；再勾回 */
   await js(`document.querySelectorAll('[data-aux-dl]').forEach(cb=>{
-    const t=cb.closest('label').textContent;
-    if (t.includes('Q4_K_M') || t.includes('LoRA.gguf')) {
+    if (cb.closest('label').textContent.includes('LoRA.gguf')) {
+      cb.checked=false; cb.dispatchEvent(new Event('change',{bubbles:true})); }});0`);
+  const summaryAfter = await js(
+    `document.querySelector('[data-dl-confirm-summary]').textContent`);
+  ok(summaryAfter.includes('已勾選輔助檔 2 個') && summaryAfter !== modalState.summary,
+    '取消勾選後總大小更新 ' + summaryAfter);
+  await js(`document.querySelectorAll('[data-aux-dl]').forEach(cb=>{
+    if (cb.closest('label').textContent.includes('LoRA.gguf')) {
       cb.checked=true; cb.dispatchEvent(new Event('change',{bubbles:true})); }});0`);
   await js(`document.getElementById('modal-ok').click();0`);
   await sleep(2500);
   ok(JSON.stringify(downloads) === JSON.stringify([
     'Muse-Glimmer-1.5-30B-Q4_K_M.gguf',
     'mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf',
-    'dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf',
     'mtp-Muse-Glimmer-1.5-30B-Q4_K_M.gguf',
     'Muse-Glimmer-1.5-30B-LoRA.gguf']),
-    '主模型+勾選的 mmproj+dflash+mtp+LoRA 下載 ' + downloads.join(','));
+    '主模型+已勾選的 mmproj+mtp+LoRA 下載（沒勾的 dflash 不下載） ' + downloads.join(','));
   const local = await js(`document.getElementById('mm-local').innerText`);
   ok(local.includes('輔助檔可用') && local.includes('輔助檔')
     && local.includes('自行挑選，不自動套用') && local.includes('刪除模型')

@@ -269,12 +269,12 @@ app.whenReady().then(async () => {
     const shapeRows = await ev(`document.querySelectorAll('.v8-shape-row').length`);
     check('內容樹列出向量形狀', shapeRows >= 2, String(shapeRows));
     await clickSel('.v8-shape-row');
-    check('形狀編輯器開啟', await waitFor(`!!document.querySelector('#v8-sh-apply')`));
+    check('形狀編輯器開啟', await waitFor(`!!document.querySelector('#v8-sh-stroke')`));
     await ev(`(() => {
       document.querySelector('#v8-sh-stroke').value = '#00aa00';
       document.querySelector('#v8-sh-dx').value = '20';
     })()`);
-    await clickSel('#v8-sh-apply');
+    await ev(`document.querySelector('#v8-sh-dx').dispatchEvent(new Event('change',{bubbles:true}))`);
     check('向量編輯已記錄', await waitFor(
       `window.AppBridge.pages[0].vectorEdits && window.AppBridge.pages[0].vectorEdits.length === 1`));
     /* 刪除第二個形狀 */

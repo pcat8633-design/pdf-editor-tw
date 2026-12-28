@@ -21,6 +21,8 @@ async function savePrefs() {
 function applyPrefs(startup) {
   const p = prefs();
   document.body.classList.toggle('dark', !!p.dark);
+  /* #358 介面字型（Windows 內建）：CSS 變數套全介面，fallback 鏈防亂碼/裁切 */
+  document.documentElement.style.setProperty('--ui-font', V8.fontCss(p.uiFont));
   if (B.syncThemeButtons) B.syncThemeButtons(); /* #147 按鈕啟用狀態跟著偏好 */
   const setVal = (id, v) => { const el = $(id); if (el && v != null) el.value = v; };
   const setChk = (id, v) => { const el = $(id); if (el) el.checked = !!v; };
@@ -185,6 +187,8 @@ async function openPrefs(initialCat) {
     '</div></div>';
   const okPromise = B.showModal('偏好設定', body, '儲存');
   syncAiEngineRows();
+  /* #358 介面字型選單：標示本機未偵測到的字型、選項以該字型預覽 */
+  if (window.FontDetect) window.FontDetect.markOptions($('#pref-uiFont'));
   const engSel = $('#pref-llmEngine');
   if (engSel) engSel.addEventListener('change', syncAiEngineRows);
   const prefSearch = $('#v8-prefs-search');
@@ -668,18 +672,21 @@ function renderShapeEditor(pg, sh) {
         '<input class="v8-sh-px" type="number" step="1" value="' + Math.round(p[0]) + '">' +
         '<input class="v8-sh-py" type="number" step="1" value="' + Math.round(p[1]) + '"></div>').join('')
       : '') +
-    '<div class="row"><button type="button" id="v8-sh-apply">套用編輯</button>' +
+     '<div class="row">' +
     '<button type="button" id="v8-sh-delete">刪除此形狀</button>' +
     '<button type="button" id="v8-sh-clear">取消編輯</button></div>' +
-    '<p class="hint">套用後另存新檔即寫入內容串流；原圖形會被改寫，不是疊加註解。</p>';
-  const setEdit = (edit) => {
+     '<p class="hint">改色/線寬/移動隨選即時預覽；存檔寫入內容串流，原圖形真改寫，不是疊加註解。限制：Form XObject 內圖形、裁切路徑、圖層/混色效果不支援編輯。</p>';
+  const setEdit = (edit, keepPane) => {
     B.pushHistory();
+    const prev = (pg.vectorEdits || []).find(e => e.index === sh.index) || {};
     pg.vectorEdits = (pg.vectorEdits || []).filter(e => e.index !== sh.index);
-    if (edit) pg.vectorEdits.push(Object.assign({ index: sh.index }, edit));
+    if (edit) pg.vectorEdits.push(Object.assign({}, prev, edit, { index: sh.index }));
     B.markDirty();
-    buildContentTreePane(B.pages.indexOf(pg));
+    if (B.selectVector) B.selectVector(B.pages.indexOf(pg), sh);
+    if (!keepPane) buildContentTreePane(B.pages.indexOf(pg));
+    else if (B.drawOverlay) B.drawOverlay();
   };
-  $('#v8-sh-apply').addEventListener('click', () => {
+  const applyNow = () => {
     const px = [...document.querySelectorAll('.v8-sh-px')];
     const py = [...document.querySelectorAll('.v8-sh-py')];
     const points = px.length
@@ -693,9 +700,13 @@ function renderShapeEditor(pg, sh) {
       dy: parseFloat($('#v8-sh-dy').value) || 0
     };
     if (points) edit.points = points;
-    setEdit(edit);
-    B.status('向量形狀 ' + (sh.index + 1) + ' 編輯已套用，另存時寫入內容串流');
-  });
+    setEdit(edit, true);
+    B.status('向量形狀 ' + (sh.index + 1) + ' 已即時預覽，存檔時寫入內容串流');
+  };
+  ['#v8-sh-stroke','#v8-sh-fill','#v8-sh-lw','#v8-sh-dx','#v8-sh-dy']
+    .forEach(sel => { const el = $(sel); if (el) el.addEventListener('change', applyNow); });
+  document.querySelectorAll('.v8-sh-px,.v8-sh-py')
+    .forEach(el => el.addEventListener('change', applyNow));
   $('#v8-sh-delete').addEventListener('click', () => {
     setEdit({ delete: true });
     B.status('向量形狀 ' + (sh.index + 1) + ' 已標記刪除，另存時自內容串流移除');

@@ -808,7 +808,7 @@ async function runTranslateReplace() {
         /* #151 譯文不繼承斜體：中文無斜體字面，存檔以剪切矩陣模擬
            會讓字形歪斜（畫面正常、重開才歪）；粗體維持層級感。 */
         bold: !!p.bold || (p.fontSize || 0) >= 15, italic: false,
-        fontFamily: 'sans', cover: true,
+        fontFamily: 'jhenghei', cover: true,
         bg, preserveBackground: p.source !== 'image',
         coverPolys: (p.coverPolys && p.coverPolys.length) ? p.coverPolys : null,
         origAngle: p.angle || 0,

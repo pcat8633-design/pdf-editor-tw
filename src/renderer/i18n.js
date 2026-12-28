@@ -25,7 +25,8 @@
     if (m) return Core.t(locale, m[1]) + ' (' + m[2].slice(1, -1) + ')';
     // 「（無設定）」等括號後綴：括號內也要翻；尾隨省略號保留
     m = /^(.+?)(\s*（([^）]*)）|\.\.\.|…)$/.exec(zh);
-    if (m && Core.t(locale, m[1]) !== m[1]) {
+    if (m && (Core.t(locale, m[1]) !== m[1] ||
+        (m[3] !== undefined && Core.t(locale, m[3]) !== m[3]))) {
       if (m[3] !== undefined) return Core.t(locale, m[1]) + ' (' + Core.t(locale, m[3]) + ')';
       return Core.t(locale, m[1]) + m[2];
     }
@@ -91,7 +92,9 @@
     document.documentElement.lang = current;
     if (document.body) {
       document.body.dataset.uiLanguage = current;
-      document.body.style.fontFamily = current === 'ru'
+      /* #358 使用者選了介面字型就尊重選擇（--ui-font），俄文預設才用 Segoe UI 鏈 */
+      var uiFont = prefs && prefs.uiFont;
+      document.body.style.fontFamily = current === 'ru' && (!uiFont || uiFont === 'jhenghei')
         ? '"Segoe UI", "Noto Sans", "Microsoft JhengHei", sans-serif' : '';
     }
     applying = true;

@@ -8,6 +8,120 @@
   /* ================= 偏好設定 =================
      分類照手冊附錄偏好設定章節的分類方式（自己的措辭）；
      每類只放真的會生效的設定，沒有對應功能的類別標 note 誠實說明。 */
+
+  /* ================= Windows 內建字型（#358） =================
+     清單以微軟官方字型庫/Windows 內建字型為準（繁中常用＋常見西文），
+     不編造不存在的字型名。介面字型、文字標註、編輯文字、圖片編輯共用
+     同一份清單；每種字型都帶 fallback 鏈（繁中→微軟正黑體/Noto Sans TC，
+     襯線→新細明體/Noto Serif TC），本機沒該字型時自動替代、不亂碼不裁切。
+     存檔誠實原則：PDF 內嵌的是程式內建繁中字型（Noto Sans TC 子集），
+     不嵌入 Windows 字型檔本身；選了非預設字型的標註存檔前會明說替代。 */
+  var WINDOWS_FONTS = [
+    { id: 'jhenghei', label: '微軟正黑體', family: 'Microsoft JhengHei', kind: 'sans' },
+    { id: 'jhenghei-ui', label: '微軟正黑體 UI', family: 'Microsoft JhengHei UI', kind: 'sans' },
+    { id: 'dfkai', label: '標楷體', family: 'DFKai-SB', kind: 'serif' },
+    { id: 'pmingliu', label: '新細明體', family: 'PMingLiU', kind: 'serif' },
+    { id: 'mingliu', label: '細明體', family: 'MingLiU', kind: 'serif' },
+    { id: 'yahei', label: '微軟雅黑', family: 'Microsoft YaHei', kind: 'sans' },
+    { id: 'simsun', label: '宋體', family: 'SimSun', kind: 'serif' },
+    { id: 'segoe-ui', label: 'Segoe UI', family: 'Segoe UI', kind: 'sans' },
+    { id: 'segoe-ui-variable', label: 'Segoe UI Variable Text', family: 'Segoe UI Variable Text', kind: 'sans' },
+    { id: 'arial', label: 'Arial', family: 'Arial', kind: 'sans' },
+    { id: 'calibri', label: 'Calibri', family: 'Calibri', kind: 'sans' },
+    { id: 'verdana', label: 'Verdana', family: 'Verdana', kind: 'sans' },
+    { id: 'tahoma', label: 'Tahoma', family: 'Tahoma', kind: 'sans' },
+    { id: 'trebuchet', label: 'Trebuchet MS', family: 'Trebuchet MS', kind: 'sans' },
+    { id: 'comic-sans', label: 'Comic Sans MS', family: 'Comic Sans MS', kind: 'sans' },
+    { id: 'impact', label: 'Impact', family: 'Impact', kind: 'sans' },
+    { id: 'times', label: 'Times New Roman', family: 'Times New Roman', kind: 'serif' },
+    { id: 'cambria', label: 'Cambria', family: 'Cambria', kind: 'serif' },
+    { id: 'georgia', label: 'Georgia', family: 'Georgia', kind: 'serif' },
+    { id: 'palatino', label: 'Palatino Linotype', family: 'Palatino Linotype', kind: 'serif' },
+    { id: 'consolas', label: 'Consolas', family: 'Consolas', kind: 'mono' },
+    { id: 'courier-new', label: 'Courier New', family: 'Courier New', kind: 'mono' },
+    { id: 'lucida-console', label: 'Lucida Console', family: 'Lucida Console', kind: 'mono' },
+    { id: 'generic-sans', label: '無襯線', family: 'sans-serif', kind: 'sans', generic: true },
+    { id: 'generic-serif', label: '襯線', family: 'serif', kind: 'serif', generic: true },
+    { id: 'generic-mono', label: '等寬', family: 'monospace', kind: 'mono', generic: true }
+  ];
+  var DEFAULT_FONT_ID = 'jhenghei';
+  function fontById(id) {
+    for (var i = 0; i < WINDOWS_FONTS.length; i++)
+      if (WINDOWS_FONTS[i].id === id) return WINDOWS_FONTS[i];
+    return WINDOWS_FONTS[0];
+  }
+  /* 舊值正規化：編輯文字舊代號 sans/serif/kai、屬性面板舊 CSS 堆疊、
+     字型家族名都對回 id；未知/空值回預設微軟正黑體。 */
+  function normalizeFontId(v) {
+    if (!v) return DEFAULT_FONT_ID;
+    v = String(v).trim();
+    for (var i = 0; i < WINDOWS_FONTS.length; i++)
+      if (WINDOWS_FONTS[i].id === v) return v;
+    if (v === 'sans') return 'jhenghei';       // 編輯文字舊代號（標籤為微軟正黑體）
+    if (v === 'kai') return 'dfkai';
+    if (v === 'serif') return 'pmingliu';      // 編輯文字舊代號（標籤為新細明體）
+    if (v === 'sans-serif') return 'generic-sans';
+    if (v === 'monospace') return 'generic-mono';
+    var byLen = WINDOWS_FONTS.filter(function (f) { return !f.generic; })
+      .sort(function (a, b) { return b.family.length - a.family.length; });
+    for (var j = 0; j < byLen.length; j++)
+      if (v.indexOf(byLen[j].family) >= 0) return byLen[j].id;
+    return DEFAULT_FONT_ID;
+  }
+  function fontCss(v) {
+    var f = fontById(normalizeFontId(v));
+    if (f.generic) return f.family;
+    var chain = ['"' + f.family + '"'];
+    if (f.kind === 'serif') chain.push('"PMingLiU"', '"Noto Serif TC"', 'serif');
+    else if (f.kind === 'mono') chain.push('"Microsoft JhengHei"', '"Noto Sans TC"', 'monospace');
+    else chain.push('"Microsoft JhengHei"', '"Noto Sans TC"', 'sans-serif');
+    return chain.filter(function (x, i) { return chain.indexOf(x) === i; }).join(',');
+  }
+  function fontLabel(v) { return fontById(normalizeFontId(v)).label; }
+  /* 選單選項：avail 為 {id:boolean} 偵測結果（可省略）；
+     未偵測到的字型標「（本機未偵測到）」，仍可選（fallback 替代顯示）。 */
+  function fontOptions(avail) {
+    return WINDOWS_FONTS.map(function (f) {
+      var label = f.label;
+      if (avail && avail[f.id] === false) label += '（本機未偵測到）';
+      return [f.id, label];
+    });
+  }
+  /* 本機字型偵測（純邏輯）：measure(cssFamily) 回測試字串寬度。
+     與三種 generic 基準寬度都不同才算偵測到；generic 永遠可用。
+     偵測不到不代表一定沒安裝（寬度巧合相同會漏判），故文案用「未偵測到」。 */
+  function detectFonts(measure) {
+    var out = {};
+    var base = {};
+    ['sans-serif', 'serif', 'monospace'].forEach(function (g) {
+      try { base[g] = measure(g); } catch (e) { base[g] = null; }
+    });
+    WINDOWS_FONTS.forEach(function (f) {
+      if (f.generic) { out[f.id] = true; return; }
+      try {
+        var w = measure('"' + f.family + '",' + (f.kind === 'serif' ? 'serif' : f.kind === 'mono' ? 'monospace' : 'sans-serif'));
+        out[f.id] = ['sans-serif', 'serif', 'monospace'].every(function (g) {
+          return base[g] == null || Math.abs(w - base[g]) > 0.5;
+        });
+      } catch (e) { out[f.id] = false; }
+    });
+    return out;
+  }
+  /* 存檔替代提醒清單：標註選了非預設字型時，存檔嵌入的是內建繁中字型，
+     回傳需明說的字型標籤（去重、照清單順序）。預設微軟正黑體不提醒。 */
+  function substitutedFontLabels(pages) {
+    var used = {};
+    (pages || []).forEach(function (pg) {
+      ((pg && pg.anns) || []).forEach(function (a) {
+        if (!a || !a.fontFamily) return;
+        var id = normalizeFontId(a.fontFamily);
+        if (id !== DEFAULT_FONT_ID) used[id] = true;
+      });
+    });
+    return WINDOWS_FONTS.filter(function (f) { return used[f.id]; })
+      .map(function (f) { return f.label; });
+  }
+
   function S(key, label, type, def, options, meta) {
     var o = { key: key, label: label, type: type, def: def, options: options || null };
     if (meta) { o.group = meta.group || null; o.engine = meta.engine || null; }
@@ -97,8 +211,10 @@
     ], note: '介面語言：切換後立即套用到整個介面（含偏好設定與對話框），文件內容不翻譯。' },
     { id: 'appearance', name: '外觀', settings: [
       S('dark', '深色模式', 'checkbox', false),
-      S('accentColor', '強調色', 'color', '#1565c0')
-    ] },
+      S('accentColor', '強調色', 'color', '#1565c0'),
+      S('uiFont', '介面字型（Windows 內建）', 'select', DEFAULT_FONT_ID,
+        WINDOWS_FONTS.map(function (f) { return [f.id, f.label]; }))
+    ], note: '介面字型可選 Windows 內建字型，選擇會記住、重開保留；本機沒有該字型時自動以微軟正黑體等替代字型顯示，不會亂碼。標「本機未偵測到」的字型仍可選，畫面會用替代字型。' },
     { id: 'toolbar', name: '工具列/版面', settings: [
       S('layout', '版面配置預設', 'select', 'standard', [['standard', '標準版面'], ['reading', '閱讀模式'], ['editing', '編輯模式'], ['forms', '表單模式'], ['minimal', '精簡模式']]),
       S('ribbonCollapsed', '啟動時收合功能區', 'checkbox', false),
@@ -129,7 +245,7 @@
       note: '本程式無 ICC 色彩轉換管線，色彩意圖設定改了不會有效果，故移除假選項；灰階轉換與預檢可用。' },
     { id: 'fonts', name: '字型', settings: [
       S('embedFonts', '另存時嵌入字型子集（關閉=完整嵌入，檔案較大）', 'checkbox', true)
-    ] },
+    ], note: '文字標註、編輯文字、圖片編輯的字型選單支援 Windows 內建字型，畫面即時套用；圖片編輯的文字會畫進圖片像素。存檔/匯出 PDF 時，標註文字以程式內建繁中字型嵌入（不嵌入 Windows 字型檔），選了非預設字型時存檔前會提醒替代，開啟端看到的會是替代字型。' },
     { id: 'measurement', name: '測量', settings: [
       S('measureUnit', '測量顯示單位', 'select', 'pt', [['pt', 'pt'], ['mm', 'mm'], ['cm', 'cm'], ['in', '英吋']]),
       S('measureDecimals', '測量小數位數', 'number', 1)
@@ -227,6 +343,7 @@
       else if (out.layout === 'wide') out.layout = 'standard';
       else if (['standard', 'reading', 'editing', 'forms', 'minimal'].indexOf(out.layout) < 0)
         out.layout = 'standard';
+      out.uiFont = normalizeFontId(out.uiFont);
       if (out.ribbonButtonSizes !== undefined)
         out.ribbonButtonSizes = sanitizeRibbonButtonSizes(out.ribbonButtonSizes);
     }
@@ -488,7 +605,7 @@
     var toks = tokenizeContent(s);
     var shapes = [], operands = [];
     var ctm = IDENT.slice(), stack = [];
-    var stroke = [0, 0, 0], fill = [0, 0, 0], lineWidth = 1;
+    var stroke = [0, 0, 0], fill = [0, 0, 0], lineWidth = 1, dash = null, cap = 0, join = 0;
     var path = null; // {segments:[], start:Number, hasClip}
     var xf = function (x, y) {
       return [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]];
@@ -503,10 +620,13 @@
       var nums = numsOf();
       var last = function (k) { return nums.slice(nums.length - k); };
       switch (t.value) {
-        case 'q': stack.push([ctm.slice(), stroke.slice(), fill.slice(), lineWidth]); break;
-        case 'Q': { var st = stack.pop(); if (st) { ctm = st[0]; stroke = st[1]; fill = st[2]; lineWidth = st[3]; } break; }
+        case 'q': stack.push([ctm.slice(), stroke.slice(), fill.slice(), lineWidth, dash, cap, join]); break;
+        case 'Q': { var st = stack.pop(); if (st) { ctm = st[0]; stroke = st[1]; fill = st[2]; lineWidth = st[3]; dash = st[4]; cap = st[5]; join = st[6]; } break; }
         case 'cm': if (nums.length >= 6) ctm = mulMat(ctm, last(6)); break;
         case 'w': if (nums.length) lineWidth = nums[nums.length - 1]; break;
+        case 'd': dash = nums.length ? { array: nums.slice(0, -1), phase: nums[nums.length - 1] } : null; break;
+        case 'J': if (nums.length) cap = nums[nums.length - 1]; break;
+        case 'j': if (nums.length) join = nums[nums.length - 1]; break;
         case 'RG': if (nums.length >= 3) stroke = last(3); break;
         case 'rg': if (nums.length >= 3) fill = last(3); break;
         case 'G': if (nums.length) { var g = nums[nums.length - 1]; stroke = [g, g, g]; } break;
@@ -549,7 +669,7 @@
               index: shapes.length, kind: kind, segments: path.segments,
               points: pts, closed: closed, hasClip: !!path.hasClip,
               bbox: [minx, miny, Math.max.apply(null, xs) - minx, Math.max.apply(null, ys) - miny],
-              stroke: stroke.slice(), fill: fill.slice(), lineWidth: lineWidth,
+              stroke: stroke.slice(), fill: fill.slice(), lineWidth: lineWidth, dash: dash, cap: cap, join: join,
               paint: ['S', 's'].indexOf(t.value) >= 0 ? 'stroke'
                 : ['f', 'F', 'f*'].indexOf(t.value) >= 0 ? 'fill' : 'fillStroke',
               paintOp: t.value, start: path.start, end: t.end
@@ -596,16 +716,25 @@
     var fill = edit.fill ? hexToRgbArr(edit.fill) : shape.fill;
     var lw = edit.lineWidth != null ? edit.lineWidth : shape.lineWidth;
     var pointIdx = 0;
+    var sx = edit.scaleX != null ? edit.scaleX : 1;
+    var sy = edit.scaleY != null ? edit.scaleY : 1;
+    var ox = shape.bbox ? shape.bbox[0] : 0;
+    var oy = shape.bbox ? shape.bbox[1] : 0;
     var pt = function (p) {
-      var q = p;
+      var q = p, useScale = !edit.points;
       if (edit.points && pointIdx < edit.points.length) q = edit.points[pointIdx];
       pointIdx++;
-      return fmtNum(q[0] + dx) + ' ' + fmtNum(q[1] + dy);
+      var x = useScale ? ox + (q[0] - ox) * sx : q[0];
+      var y = useScale ? oy + (q[1] - oy) * sy : q[1];
+      return fmtNum(x + dx) + ' ' + fmtNum(y + dy);
     };
     var out = ['q'];
     if (shape.paint !== 'fill') out.push(stroke.map(fmtNum).join(' ') + ' RG');
     if (shape.paint !== 'stroke') out.push(fill.map(fmtNum).join(' ') + ' rg');
     out.push(fmtNum(lw) + ' w');
+    if (shape.dash) out.push('[' + shape.dash.array.map(fmtNum).join(' ') + '] ' + fmtNum(shape.dash.phase) + ' d');
+    if (shape.cap) out.push(shape.cap + ' J');
+    if (shape.join) out.push(shape.join + ' j');
     shape.segments.forEach(function (seg) {
       if (seg.op === 'h') { out.push('h'); return; }
       if (seg.op === 're') {
@@ -802,7 +931,11 @@
     evalArithmetic: evalArithmetic, evalDocScript: evalDocScript,
     formatStampDate: formatStampDate, measureConvert: measureConvert,
     blankPageSize: blankPageSize, PAGE_SIZES: PAGE_SIZES, bookmarkZoomValue: bookmarkZoomValue, clampNum: clampNum,
-    PASSWORD_POLICIES: PASSWORD_POLICIES, validatePasswordPolicy: validatePasswordPolicy
+    PASSWORD_POLICIES: PASSWORD_POLICIES, validatePasswordPolicy: validatePasswordPolicy,
+    WINDOWS_FONTS: WINDOWS_FONTS, DEFAULT_FONT_ID: DEFAULT_FONT_ID,
+    fontById: fontById, normalizeFontId: normalizeFontId, fontCss: fontCss,
+    fontLabel: fontLabel, fontOptions: fontOptions, detectFonts: detectFonts,
+    substitutedFontLabels: substitutedFontLabels
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.V8Core = api;

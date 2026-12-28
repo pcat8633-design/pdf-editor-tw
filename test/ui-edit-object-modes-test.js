@@ -105,7 +105,7 @@ app.whenReady().then(async () => {
   await js(`document.querySelector('[data-tool="editobjects"]').click()`);
   await sleep(250);
   await clickPdf('#overlay', 220, 380, false);
-  ok(await js(`!!document.querySelector('#side-content.active #v8-shape-editor #v8-sh-apply')`),
+  ok(await js(`!!document.querySelector('#side-content.active #v8-shape-editor #v8-sh-stroke')`),
     '單頁 editobjects 點向量線條開啟內容窗格底層編輯器');
   await js(`window.AppBridge.addAnnToPage({type:'rect',x:400,y:450,w:80,h:50,color:'#d32f2f',lineWidth:2},0)`);
   await sleep(300);
@@ -136,7 +136,7 @@ app.whenReady().then(async () => {
   await js(`document.querySelector('[data-tool="editobjects"]').click()`);
   await sleep(250);
   await clickPdf('#scroll-view .scroll-page canvas.ann', 220, 380, false);
-  ok(await js(`!!document.querySelector('#side-content.active #v8-shape-editor #v8-sh-apply')`),
+  ok(await js(`!!document.querySelector('#side-content.active #v8-shape-editor #v8-sh-stroke')`),
     '連續模式 editobjects 點向量線條開啟內容窗格底層編輯器');
   await js(`document.querySelector('[data-tool="editimage"]').click()`);
   await sleep(250);
@@ -160,7 +160,7 @@ app.whenReady().then(async () => {
   await js(`document.querySelector('[data-tool="editobjects"]').click()`);
   await sleep(250);
   await clickPdf('#overlay2', 220, 380, false);
-  ok(await js(`!!document.querySelector('#side-content.active #v8-shape-editor #v8-sh-apply')`),
+  ok(await js(`!!document.querySelector('#side-content.active #v8-shape-editor #v8-sh-stroke')`),
     '雙頁模式右頁 editobjects 點向量開啟內容窗格底層編輯器');
   await js(`document.querySelector('[data-tool="editimage"]').click()`);
   await sleep(250);
