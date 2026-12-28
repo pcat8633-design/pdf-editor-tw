@@ -329,6 +329,19 @@
     return { 1: 25.4, 2: 304.8, 4: 1, 5: 10, 6: 1000 }[u] || 1;
   }
 
+  function rgbToTrueColor(c) {
+    if (!Array.isArray(c) || c.length < 3) return null;
+    var v = c.slice(0, 3).map(function (x) {
+      return Math.max(0, Math.min(255, Math.round((+x || 0) * 255)));
+    });
+    return (v[0] << 16) | (v[1] << 8) | v[2];
+  }
+  function stylePairs(pair, e) {
+    if (e.linetype && !/^continuous$/i.test(e.linetype)) pair(6, e.linetype);
+    var tc = e.trueColor != null ? e.trueColor : rgbToTrueColor(e.color);
+    if (tc != null) pair(420, tc);
+    if (e.lineweight != null && e.lineweight > 0) pair(370, Math.round(e.lineweight));
+  }
   /* ---------- DXF 寫出（標準結構） ---------- */
   function dxfDocument(entities, opts) {
     opts = opts || {};
@@ -347,12 +360,40 @@
     pair(9, '$ACADVER'); pair(1, 'AC1015');
     pair(9, '$INSUNITS'); pair(70, insUnits);
     endsec();
+    var layerStyle = {}, linetypes = { Continuous: null }, styles = {};
+    entities.forEach(function (e) {
+      var L = e.layer || '0';
+      if (!layerStyle[L] && (e.layerColor || e.color)) layerStyle[L] = e.layerColor || e.color;
+      if (e.linetype) linetypes[e.linetype] = e.dashPattern || null;
+      if (e.style || e.font) styles[e.style || e.font] = e.font || e.style;
+    });
     section('TABLES');
+    pair(0, 'TABLE'); pair(2, 'LTYPE'); pair(70, Object.keys(linetypes).length);
+    Object.keys(linetypes).forEach(function (name) {
+      var pat = linetypes[name] || [];
+      pair(0, 'LTYPE'); pair(5, H()); pair(330, 0);
+      pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbLinetypeTableRecord');
+      pair(2, name); pair(70, 0); pair(3, name); pair(72, 65);
+      pair(73, pat.length); pair(40, pat.reduce(function (a, b) { return a + Math.abs(b); }, 0));
+      pat.forEach(function (d) { pair(49, d); pair(74, 0); });
+    });
+    pair(0, 'ENDTAB');
+    pair(0, 'TABLE'); pair(2, 'STYLE'); pair(70, Object.keys(styles).length + 1);
+    [['Standard', 'txt']].concat(Object.keys(styles).map(function (k) { return [k, styles[k]]; }))
+      .forEach(function (st) {
+        pair(0, 'STYLE'); pair(5, H()); pair(330, 0);
+        pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbTextStyleTableRecord');
+        pair(2, st[0]); pair(70, 0); pair(40, 0); pair(41, 1); pair(50, 0);
+        pair(71, 0); pair(42, 2.5); pair(3, st[1]); pair(4, '');
+      });
+    pair(0, 'ENDTAB');
     pair(0, 'TABLE'); pair(2, 'LAYER'); pair(70, Object.keys(layerSet).length);
     Object.keys(layerSet).forEach(function (L) {
       pair(0, 'LAYER'); pair(5, H()); pair(330, 0);
       pair(100, 'AcDbSymbolTableRecord'); pair(100, 'AcDbLayerTableRecord');
-      pair(2, L); pair(70, 0); pair(62, LAYER_COLORS[L] || 7); pair(6, 'Continuous');
+      pair(2, L); pair(70, 0); pair(62, LAYER_COLORS[L] || 7);
+      var tc = rgbToTrueColor(layerStyle[L]); if (tc != null) pair(420, tc);
+      pair(6, 'Continuous');
     });
     pair(0, 'ENDTAB');
     endsec();
@@ -379,12 +420,12 @@
     var layer = e.layer || '0';
     if (e.type === 'circle') {
       pair(0, 'CIRCLE'); pair(5, H()); pair(330, 0);
-      pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbCircle');
+      pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbCircle');
       pair(10, e.cx); pair(20, e.cy); pair(30, 0); pair(40, e.r); return true;
     }
     if (e.type === 'arc') {
       pair(0, 'ARC'); pair(5, H()); pair(330, 0);
-      pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbCircle');
+      pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbCircle');
       pair(10, e.cx); pair(20, e.cy); pair(30, 0); pair(40, e.r);
       pair(100, 'AcDbArc'); pair(50, e.startDeg || 0); pair(51, e.endDeg || 360); return true;
     }
@@ -409,7 +450,7 @@
         mx = e.rx >= e.ry ? major : 0; my = e.rx >= e.ry ? 0 : major;
       }
       pair(0, 'ELLIPSE'); pair(5, H()); pair(330, 0);
-      pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbEllipse');
+      pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbEllipse');
       pair(10, e.cx); pair(20, e.cy); pair(30, 0);
       pair(11, mx); pair(21, my); pair(31, 0);
       pair(40, major ? +(minor / major).toFixed(6) : 1); pair(41, 0); pair(42, 6.283185307179586);
@@ -417,26 +458,53 @@
     }
     if (e.type === 'text') {
       pair(0, 'MTEXT'); pair(5, H()); pair(330, 0);
-      pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbMText');
+      pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbMText');
       pair(10, e.x); pair(20, e.y); pair(30, 0);
-      pair(40, e.height || 2.5); pair(41, 0); pair(71, 1); pair(72, 1);
+      pair(40, e.height || 2.5); pair(41, e.width || 0); pair(71, 1); pair(72, 1);
+      if (e.rotation) pair(50, e.rotation);
+      pair(7, e.style || e.font || 'Standard');
       pair(1, String(e.text || '').replace(/\n/g, '\\P')); return true;
     }
     if (e.type === 'line') {
       pair(0, 'LINE'); pair(5, H()); pair(330, 0);
-      pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbLine');
+      pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbLine');
       pair(10, e.points[0][0]); pair(20, e.points[0][1]); pair(30, 0);
       pair(11, e.points[1][0]); pair(21, e.points[1][1]); pair(31, 0); return true;
     }
     if (e.type === 'point') {
       pair(0, 'POINT'); pair(5, H()); pair(330, 0);
-      pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbPoint');
+      pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbPoint');
       pair(10, e.x); pair(20, e.y); pair(30, 0); return true;
+    }
+    if (e.type === 'spline' && Array.isArray(e.controlPoints) && e.controlPoints.length >= 4) {
+      pair(0, 'SPLINE'); pair(5, H()); pair(330, 0);
+      pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbSpline');
+      pair(210, 0); pair(220, 0); pair(230, 1);
+      pair(70, e.closed ? 11 : 8); pair(71, 3);
+      pair(72, e.controlPoints.length + 4); pair(73, e.controlPoints.length); pair(74, 0);
+      pair(42, 0.0000001); pair(43, 0.0000001); pair(44, 0.0000001);
+      var nSeg = e.controlPoints.length - 3;
+      [0,0,0,0].forEach(function (k) { pair(40, k); });
+      for (var ki = 1; ki < nSeg; ki++) pair(40, ki);
+      [nSeg,nSeg,nSeg,nSeg].forEach(function (k) { pair(40, k); });
+      e.controlPoints.forEach(function (pt) { pair(10, pt[0]); pair(20, pt[1]); pair(30, 0); });
+      return true;
+    }
+    if (e.type === 'hatch' && Array.isArray(e.points) && e.points.length >= 3) {
+      pair(0, 'HATCH'); pair(5, H()); pair(330, 0);
+      pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbHatch');
+      pair(10, 0); pair(20, 0); pair(30, 0);
+      pair(210, 0); pair(220, 0); pair(230, 1);
+      pair(2, 'SOLID'); pair(70, 1); pair(71, 0); pair(91, 1);
+      pair(92, 7); pair(72, 0); pair(73, 1); pair(93, e.points.length);
+      e.points.forEach(function (pt) { pair(10, pt[0]); pair(20, pt[1]); });
+      pair(97, 0); pair(75, 0); pair(76, 1); pair(98, 0);
+      return true;
     }
     /* 未知型別或點數不足直接略過，不中斷整批匯出（遺失清單會列出） */
     if (!Array.isArray(e.points) || e.points.length < 2) return false;
     pair(0, 'LWPOLYLINE'); pair(5, H()); pair(330, 0);
-    pair(100, 'AcDbEntity'); pair(8, layer); pair(100, 'AcDbPolyline');
+    pair(100, 'AcDbEntity'); pair(8, layer); stylePairs(pair, e); pair(100, 'AcDbPolyline');
     pair(90, e.points.length); pair(70, e.closed ? 1 : 0);
     e.points.forEach(function (pt, pi) {
       pair(10, pt[0]); pair(20, pt[1]);
@@ -478,33 +546,79 @@
       if (layer !== rawLayer)
         diag.add('normalized', 'layer-name-sanitized', '圖層名稱已修正',
           '圖層名稱含 DXF 不允許的字元，已換成底線。', { layer: layer });
-      var curveSegs = (sh.segments || []).filter(function (sg) {
-        return sg.op === 'c' || sg.op === 'v' || sg.op === 'y';
-      }).length;
-      if (curveSegs)
-        diag.add('approx', 'curve-polyline', '曲線以控制點折線近似',
-          '貝茲曲線在 DXF 內以控制點連成的折線表示，不是真正的曲線。',
-          { layer: layer, count: curveSegs });
-      if (sh.paint === 'fill' || sh.paint === 'fillStroke')
-        diag.add('approx', 'fill-lost', '填色未保留，只留外框',
-          'PDF 形狀的填色不寫入 DXF，只轉出外框線條。', { layer: layer });
-      if (sh.hasClip)
+      var isFill = sh.paint === 'fill' || sh.paint === 'fillStroke';
+      var isStroke = sh.paint !== 'fill';
+      var dashPat = sh.dash && sh.dash.array && sh.dash.array.length
+        ? sh.dash.array.map(function (d, i) { return (i % 2 ? -1 : 1) * Math.abs(d) * perPt; }) : null;
+      var baseStyle = { layer: layer, layerColor: sh.stroke || sh.fill,
+        color: isStroke ? sh.stroke : sh.fill,
+        lineweight: sh.lineWidth ? Math.max(0, Math.round(sh.lineWidth * perPt * 100)) : null,
+        linetype: dashPat ? 'PDF-DASH-' + dashPat.map(function (d) { return Math.round(Math.abs(d) * 100); }).join('-') : null,
+        dashPattern: dashPat };
+      if (sh.clipRect && sh.bbox) {
+        var cr = sh.clipRect, bb = sh.bbox;
+        if (bb[0] + bb[2] < cr[0] || bb[1] + bb[3] < cr[1] || bb[0] > cr[0] + cr[2] || bb[1] > cr[1] + cr[3]) {
+          diag.add('skipped', 'clipped-out', '裁切範圍外形狀已跳過',
+            '形狀完全在 PDF 裁切範圍外，不寫入 DXF。', { layer: layer }); return;
+        }
+        if (bb[0] < cr[0] || bb[1] < cr[1] || bb[0] + bb[2] > cr[0] + cr[2] || bb[1] + bb[3] > cr[1] + cr[3])
+          diag.add('approx', 'clip-partial', '裁切邊界未精確套用',
+            '形狀跨越裁切邊界，DXF 保留完整形狀，邊界外部分可能出現。', { layer: layer });
+      } else if (sh.hasClip && !sh.clipRect)
         diag.add('approx', 'clip-lost', '裁切範圍未保留',
           'PDF 裁切路徑不寫入 DXF，被裁掉的部分可能完整出現。', { layer: layer });
-      diag.add('approx', 'shape-style', '顏色與線寬未寫入',
-        '形狀的描邊顏色與線寬不寫入 DXF，圖層與座標保留。', { layer: layer });
-      // 近圓封閉形狀擬合真圓（圓度達標才換，不硬猜）
       var circle = sh.closed ? fitCircle(pts) : null;
-      if (circle) {
+      if (circle && !isFill) {
         diag.add('normalized', 'circle-fitted', '近圓形狀擬合為真圓',
           '封閉形狀圓度達標，改以真正的 CIRCLE 圖元輸出。', { layer: layer });
-        entities.push({ type: 'circle', layer: layer,
-          cx: X(circle.cx), cy: Y(circle.cy), r: circle.r * perPt });
+        entities.push(Object.assign({}, baseStyle, { type: 'circle',
+          cx: X(circle.cx), cy: Y(circle.cy), r: circle.r * perPt }));
         return;
       }
-      entities.push({ type: 'polyline', layer: layer, closed: !!sh.closed,
-        points: pts.map(function (p) { return [X(p[0]), Y(p[1])]; }),
-        bulges: sh.bulges || [] });
+      // 依 segments 拆：直線段 LWPOLYLINE、貝茲段真 SPLINE（控制點不折線化）
+      var segs = sh.segments || [];
+      var emitted = false;
+      if (segs.length) {
+        var cur = null, run = [];
+        var flushRun = function () {
+          if (run.length >= 2) { entities.push(Object.assign({}, baseStyle,
+            { type: 'polyline', closed: false, points: run })); emitted = true; }
+          run = [];
+        };
+        segs.forEach(function (sg) {
+          if (sg.op === 'm') { flushRun(); cur = sg.pts[0]; run = [[X(cur[0]), Y(cur[1])]]; }
+          else if (sg.op === 'l' || sg.op === 're') {
+            (sg.pts || []).forEach(function (pt) { run.push([X(pt[0]), Y(pt[1])]); cur = pt; });
+          } else if (sg.op === 'c' || sg.op === 'v' || sg.op === 'y') {
+            flushRun();
+            if (!cur) return;
+            var c1 = sg.op === 'v' ? cur : sg.pts[0];
+            var c2 = sg.op === 'y' ? sg.pts[1] : sg.pts[1];
+            var end = sg.pts[sg.pts.length - 1];
+            entities.push(Object.assign({}, baseStyle, { type: 'spline',
+              controlPoints: [cur, c1, c2, end].map(function (pt) { return [X(pt[0]), Y(pt[1])]; }) }));
+            emitted = true; cur = end; run = [[X(cur[0]), Y(cur[1])]];
+          } else if (sg.op === 'h') { /* 封閉由 hatch/closed 處理 */ }
+        });
+        flushRun();
+      }
+      if (!emitted)
+        entities.push(Object.assign({}, baseStyle, { type: 'polyline', closed: !!sh.closed,
+          points: pts.map(function (pt) { return [X(pt[0]), Y(pt[1])]; }),
+          bulges: sh.bulges || [] }));
+      else if (sh.closed && isStroke && segs.length && !segs.some(function (sg) {
+          return sg.op === 'c' || sg.op === 'v' || sg.op === 'y'; })) {
+        // 純直線封閉形狀：最後一條 polyline 標封閉
+        var lastE = entities[entities.length - 1];
+        if (lastE && lastE.type === 'polyline') lastE.closed = true;
+      }
+      if (isFill && sh.closed && pts.length >= 3) {
+        entities.push(Object.assign({}, baseStyle, { type: 'hatch',
+          color: sh.fill, points: pts.map(function (pt) { return [X(pt[0]), Y(pt[1])]; }) }));
+        if (segs.some(function (sg) { return sg.op === 'c' || sg.op === 'v' || sg.op === 'y'; }))
+          diag.add('approx', 'hatch-boundary', '填色邊界以折線近似',
+            '填色本身以 SOLID HATCH 保留，曲線邊界在 HATCH 內以折線表示。', { layer: layer });
+      }
     });
     (texts || []).forEach(function (t) {
       if (!t.text || !String(t.text).trim()) {
@@ -512,12 +626,15 @@
           '沒有內容的文字段落不寫入 DXF。', { layer: t.layer || '' });
         return;
       }
-      diag.add('approx', 'text-style', '文字字型與樣式未保留',
-        '文字轉為 MTEXT，只保留內容、位置與字高；字型、顏色與旋轉不保留。',
-        { layer: sanitizeLayer(t.layer || 'ANNOTATION') });
+      if (!t.font && !t.fontName)
+        diag.add('approx', 'text-style', '文字字型未保留',
+          '來源未提供字型名稱，文字以 Standard 樣式輸出；顏色與旋轉保留。',
+          { layer: sanitizeLayer(t.layer || 'ANNOTATION') });
       entities.push({ type: 'text', layer: sanitizeLayer(t.layer || 'ANNOTATION'),
         x: X(t.x), y: Y(t.y), height: Math.max(0.5, (t.height || 10) * perPt),
-        text: String(t.text) });
+        text: String(t.text), rotation: t.rotation || 0, color: t.color || null,
+        font: sanitizeLayer(t.font || t.fontName || 'Standard'),
+        style: sanitizeLayer(t.font || t.fontName || 'Standard') });
     });
     diag.add('normalized', 'unit-converted', '座標單位已換算',
       'PDF pt 座標已換算為選定的 CAD 單位，圖層名稱保留。');

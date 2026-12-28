@@ -458,7 +458,7 @@ ipcMain.handle('cad-dwg-to-pdf', async (_e, name, bytes) => {
     dxfText: Buffer.from(bytes).toString('utf8'),
     title: String(name).replace(/\.[^.]+$/, ''),
     note: '已用內建 DXF 渲染轉 PDF（線條/圓/文字/圖層）。' };
-  throw new Error('Electron 備援版無法直接轉 DWG。請用 Windows Tauri 版並安裝免費 ODA File Converter，或在偏好設定「CAD 轉換」指定 AutoCAD 路徑；DXF 檔可直接轉。原檔未被刪除或覆寫。');
+  throw new Error('Electron 備援版無法直接轉 DWG。請用 Windows Tauri 版並自行安裝 ODA File Converter（非會員僅非商業用途免費，商業使用需其授權），或在偏好設定「CAD 轉換」指定 AutoCAD 路徑；DXF 檔可直接轉。原檔未被刪除或覆寫。');
 });
 ipcMain.handle('cad-dxf-to-dwg', async (_e, name) => ({ engine: 'builtin', ext: 'dxf',
   title: String(name).replace(/\.[^.]+$/, ''),

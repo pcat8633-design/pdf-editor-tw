@@ -8142,6 +8142,8 @@ Object.assign(actions, {
         const { items } = await pageText(pg);
         texts = items.filter(it => it.str && it.str.trim()).map(it => ({
           text: it.str, x: it.transform[4], y: it.transform[5],
+          fontName: it.fontName || '',
+          rotation: Math.atan2(it.transform[1], it.transform[0]) * 180 / Math.PI,
           height: Math.abs(it.transform[3]) || it.height || 10 }));
       }
       if (!shapes.length && !texts.length) {
@@ -8154,13 +8156,13 @@ Object.assign(actions, {
       }
       const ok = await showModal('PDF 轉 DWG/DXF',
         '<div class="row"><label>輸出格式</label><select id="cad-out">' +
-        '<option value="dxf" selected>DXF</option><option value="dwg">DWG（需 ODA File Converter）</option></select></div>' +
+        '<option value="dxf" selected>DXF</option><option value="dwg">DWG（需自行安裝 ODA File Converter，非商業用途免費）</option></select></div>' +
         '<div class="row"><label>座標單位</label><select id="cad-unit">' +
         ['mm', 'cm', 'm'].map(u => '<option value="' + u + '"' +
           ((prefs.cadScaleUnit || 'mm') === u ? ' selected' : '') + '>' + u + '</option>').join('') +
         '</select></div>' +
         '<p class="hint">本頁向量形狀 ' + shapes.length + ' 個、文字 ' + texts.length +
-        ' 段，照 PDF 座標轉換（曲線以控制點折線近似，近圓形狀擬合真圓）。' +
+        ' 段，照 PDF 座標轉換（顏色線寬圖層、真曲線 SPLINE、填色 HATCH、文字樣式保留）。' +
         '原 PDF 不會刪除或覆寫；同名輸出自動改新檔名。</p>');
       if (!ok) return;
       const unit = $('#cad-unit').value || 'mm';
@@ -8199,7 +8201,7 @@ Object.assign(actions, {
           '本頁內容串流超過讀取上限，超過部分的形狀與文字沒有轉換；可在偏好設定調高上限後重轉。');
       if (wantDwg && !saved.endsWith('.dwg'))
         diag.add('normalized', 'dwg-fallback-dxf', 'DWG 改存 DXF',
-          '沒有可用的 ODA File Converter 封裝 DWG，已誠實改存 DXF，內容相同。');
+          '沒有可用的 ODA File Converter 封裝 DWG，已誠實改存 DXF，內容相同。ODA 非會員僅供非商業用途，商業使用需其授權。');
       await showModal('PDF 轉 DWG/DXF 完成',
         '<p>檔案已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
         '<p class="hint">' + esc(note) + '</p>' + conversionLossHtml(diag.list(), {
@@ -8247,7 +8249,7 @@ Object.assign(actions, {
       '<option value="dxf">DXF 圖塊</option>' +
       '<option value="both" selected>DXF 圖塊＋AutoCAD script</option>' +
       '<option value="scr">AutoCAD script</option>' +
-      '<option value="dwg">DWG（需 ODA File Converter）</option></select></div>' +
+      '<option value="dwg">DWG（需自行安裝 ODA File Converter，非商業用途免費）</option></select></div>' +
       '<div class="row"><label>物體類型</label><select id="icb-kind">' +
       '<option value="general" selected>通用物體</option>' +
       '<option value="equipment">水處理設備</option>' +
@@ -8348,7 +8350,7 @@ Object.assign(actions, {
         diag.add('info', 'ai-note', '本地 AI 使用情形', aiNote + '。');
       if (icbOutput === 'dwg' && !saved.endsWith('.dwg'))
         diag.add('normalized', 'dwg-fallback-dxf', 'DWG 改存 DXF',
-          '沒有可用的 ODA File Converter 封裝 DWG，已誠實改存 DXF，內容相同。');
+          '沒有可用的 ODA File Converter 封裝 DWG，已誠實改存 DXF，內容相同。ODA 非會員僅供非商業用途，商業使用需其授權。');
       await showModal('圖片轉圖塊完成',
         '<p>圖塊檔案已儲存到：</p><p style="word-break:break-all"><b>' + esc(saved) + '</b></p>' +
         '<p class="hint">圖塊「' + esc(r.block.name) + '」：外形 ' + r.stats.outline + ' 條、細節 ' +
