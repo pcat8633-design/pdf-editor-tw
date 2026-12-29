@@ -333,7 +333,9 @@ const v6actions = {
     const drawPreview = () => {
       const cv = $('#rz-canvas'); if (!cv || !previewVs) return;
       const plan = V6.resizePlan({ w: previewVs.w, h: previewVs.h }, collect());
-      const boxW = Math.max(180, cv.parentElement.clientWidth - 24), boxH = 420;
+      const bodyEl = document.getElementById('modal-body');
+      const boxW = Math.max(180, cv.parentElement.clientWidth - 24),
+        boxH = Math.max(420, (bodyEl ? bodyEl.clientHeight : 720) - 96);
       const s = Math.min(boxW / plan.w, boxH / plan.h);
       cv.width = Math.max(40, Math.round(plan.w * s));
       cv.height = Math.max(40, Math.round(plan.h * s));
@@ -403,7 +405,7 @@ const v6actions = {
         try {
           const pg = B.pages[B.current];
           const vs = B.pageViewSize(pg);
-          const rendered = await B.renderPageToCanvas(pg, Math.min(2, 700 / Math.max(vs.w, vs.h)));
+          const rendered = await B.renderPageToCanvas(pg, Math.min(3, 1600 / Math.max(vs.w, vs.h)));
           previewImg = rendered.canvas; previewVs = rendered.vs;
         } catch (e) { previewVs = B.pageViewSize(B.pages[B.current]); }
         drawPreview();

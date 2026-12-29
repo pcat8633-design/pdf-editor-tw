@@ -70,6 +70,20 @@ ok(src.includes("summary.textContent = '總大小：約 '") &&
    src.includes("addEventListener('change'"),
   '確認框勾選變更即時更新總大小（onShow 綁定）');
 
+/* #399 回歸：showModal 只收 4 參數。舊版確認 HTML 多傳時被當按鈕
+   文字（標籤原樣顯示）、「開始下載」被忽略、勾選回呼被丟掉。
+   驗參數位置：內容後直接是按鈕純文字與 onShow 回呼。 */
+const callStart = src.indexOf("B.showModal('下載模型確認'");
+const callEnd = src.indexOf('if (!ok) return;', callStart);
+const call = src.slice(callStart, callEnd);
+ok(callStart >= 0 && callEnd > callStart, '#399 找到下載確認 showModal 呼叫');
+ok(call.includes("auxPairs, hasPreselection }),") &&
+   /hasPreselection \}\),[\s\S]*?'開始下載', \(\) => \{/.test(call),
+  '#399 按鈕文字是「開始下載」純文字、勾選回呼在 onShow 位置');
+ok(!call.includes("'<p><b>' + esc(repoId)") &&
+   !call.includes('compatBadgeHtml(x.compat)'),
+  '#399 舊版確認 HTML 已移除，不會再變成按鈕標籤文字');
+
 /* 預選但一個都沒勾：不列任何輔助檔，只提示只下載主模型 */
 const none = pairs().map(x => Object.assign({}, x, { chosen: false }));
 const noneHtml = T.downloadConfirmHtml(Object.assign({}, base,

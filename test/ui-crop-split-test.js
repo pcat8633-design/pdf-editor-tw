@@ -48,6 +48,10 @@ app.whenReady().then(async () => {
      !!document.getElementById('cs-img') &&
      document.getElementById('cs-result').textContent.includes('共 4 塊')`));
 
+  const csRatio = await js(`(()=>{const a=document.querySelector('.cs-layout').getBoundingClientRect();
+    const b=document.querySelector('.cs-preview-pane').getBoundingClientRect();return b.width/a.width;})()`);
+  check('裁切分割預覽占60-70%', csRatio>=0.6 && csRatio<=0.72, 'ratio='+csRatio.toFixed(2));
+
   /* 拖拉 X 線：pointerdown/move/up 真實事件序列 */
   const dragOk = await js(`(()=>{const wrap=document.getElementById('cs-preview');
     const lines=[...document.querySelectorAll('#cs-overlay > div')].filter(e=>e.title.startsWith('X '));
@@ -55,12 +59,13 @@ app.whenReady().then(async () => {
     const r=wrap.getBoundingClientRect(), el=lines[0];
     el.dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerId:1,bubbles:true,
       clientX:r.left+r.width/2,clientY:r.top+50}));
-    el.dispatchEvent(new PointerEvent('pointermove',{pointerId:1,bubbles:true,
-      clientX:r.left+r.width*0.25,clientY:r.top+50}));
-    el.dispatchEvent(new PointerEvent('pointerup',{pointerId:1,bubbles:true}));
+    for(const f of [0.4,0.3,0.25,0.45,0.63])
+      window.dispatchEvent(new PointerEvent('pointermove',{pointerId:1,bubbles:true,
+        clientX:r.left+r.width*f,clientY:r.top+50}));
+    window.dispatchEvent(new PointerEvent('pointerup',{pointerId:1,bubbles:true}));
     const now=[...document.querySelectorAll('#cs-overlay > div')].filter(e=>e.title.startsWith('X '));
-    return now.length===1 && now[0].title.includes('25%');})()`);
-  check('拖拉 X 線到 25%', dragOk);
+    return now.length===1 && now[0].title.includes('63%');})()`);
+  check('自由連續拖拉 X 線到 63%（不受1%限制）', dragOk);
 
   /* 右鍵刪 Y 線 */
   const delOk = await js(`(()=>{const lines=[...document.querySelectorAll('#cs-overlay > div')]
@@ -82,6 +87,11 @@ app.whenReady().then(async () => {
   check('分割後4頁', await js(`window.AppBridge.pages.length===4`));
   check('每塊保持原尺寸分塊', await js(
     `window.AppBridge.pages.every(p=>p.crop && p.crop.w>0 && p.crop.h===400)`));
+  await js(`window.AppBridge.goPage(0)`); await sleep(800);
+  const dims = await js(`(()=>{const c=document.getElementById('page-canvas');
+    return {w:parseFloat(c.style.width),h:parseFloat(c.style.height)};})()`);
+  check('真分割主畫面只顯示該塊（寬高約半頁）',
+    Math.abs(dims.w/dims.h - 378/400) < 0.05, JSON.stringify(dims));
 
   /* 邊距裁切分頁開窗並套用 */
   await js(`window.AppBridge.actions.cropSplit('crop'); true`);

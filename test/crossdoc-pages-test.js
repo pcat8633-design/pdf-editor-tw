@@ -19,7 +19,7 @@ check('Tauri攔截HTML5改指標拖曳', app.includes("div.draggable = false") &
 check('指標拖曳放開複製到分頁文件', app.includes('copyPagesToDoc(fromDoc, sel, toIdx, null)'));
 check('Ctrl+V跨分頁貼頁面標記', app.includes('PWD-Editor頁面剪貼簿:') && app.includes('pastePagesFromClipboard(current + 1)'));
 check('無重複單頁複製項目蓋掉多選', !ux.includes('複製此頁到剪貼簿') && !ux.includes('複製所選'));
-check('鍵盤Ctrl+C/V縮圖區多頁', ux.includes('thumbPaneFocus') && ux.includes('B.actions.pastePages()'));
+check('鍵盤Ctrl+C/V最後複製優先', ux.includes('!textSel') && ux.includes('B.actions.pasteClipboard()') && !ux.includes('inThumbs && B.actions.hasPageClipboard'));
 check('單點設Shift錨點', ux.includes('thumbAnchor = $$'));
 check('Esc/點空白取消多選', ux.includes('已取消多選') && ux.includes('點縮圖區空白取消多選'));
 check('刪除多頁+Delete鍵', ux.includes("'刪除頁面'") && ux.includes("e.key !== 'Delete'") && app.includes('deletePages:'));

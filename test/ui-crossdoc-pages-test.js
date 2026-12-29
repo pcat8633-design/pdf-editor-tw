@@ -281,6 +281,24 @@ app.whenReady().then(async () => {
   await sleep(200);
   check('點縮圖區空白取消多選', await js(`window.__thumbSel.size===0`));
 
+  /* 文字優先（wang 實機）：縮圖多選還在、又選了文字，Ctrl+C 要複製
+     文字不是頁面，頁面剪貼簿清掉，貼上不會變頁面標記 */
+  await js(`(()=>{const t=document.querySelectorAll('.thumb');
+    t[0].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));
+    t[1].dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true}));
+    window.AppBridge.copyPagesToClipboard([0]);
+    window.AppBridge.setTextSelection({text:'HELLO-TEXT',page:window.AppBridge.current,
+      rects:[{x:40,y:440,w:100,h:24}]},true);
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'c',ctrlKey:true,bubbles:true,cancelable:true}));})()`);
+  await sleep(500);
+  check('縮圖多選+文字選取Ctrl+C複製文字非頁面',
+    await js(`window.AppBridge.pageClipboardCount===0 &&
+      document.querySelector('#status-msg').textContent.includes('已複製')`),
+    await js(`document.querySelector('#status-msg').textContent`));
+  await js(`window.AppBridge.setTextSelection(null,true);
+    document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
+  await sleep(200);
+
   check('無console錯誤', errs.length === 0, errs.slice(0, 3).join(' | '));
   console.log(results.filter(Boolean).length + '/' + results.length + ' PASS');
   app.exit(results.every(Boolean) ? 0 : 1);

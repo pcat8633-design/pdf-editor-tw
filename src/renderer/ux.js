@@ -562,14 +562,18 @@
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
     if (!$('#modal-back').hidden) return;
     const a = selectedAnn();
-    /* 鍵盤複製/貼上頁面全域穩定（wang 實機間歇性：點回編輯區、
-       切分頁清多選後就失效）：不以焦點在縮圖區為條件。
-       Ctrl+C 優先序：多選頁面 > 文字選取/圖片註解 > 目前頁。
+    /* Ctrl+C 優先序：文字選取/圖片註解 > 多選頁面 > 目前頁
+       （wang 實機：縮圖多選還在時複製文字，貼上卻變頁面標記，
+       真因舊優先序多選頁面壓過文字、標記寫入系統剪貼簿蓋掉文字）。
+       有文字/圖片選取就不攔截，交 app.js 複製文字/圖片。
        輸入框/彈窗中維持原生（上方已 return）。 */
     const inThumbs = thumbSel.size > 0 || thumbPaneFocus ||
       (e.target.closest && e.target.closest('#side-thumbs'));
-    const pageCopy = B.pages && B.pages.length &&
-      (thumbSel.size > 0 || inThumbs || (!B.selection && !a));
+    const textSel = (B.selection && B.selection.text) ||
+      (window.getSelection && String(window.getSelection()).trim());
+    const pageCopy = B.pages && B.pages.length && !textSel &&
+      !(a && a.dataUrl) &&
+      (thumbSel.size > 0 || inThumbs || !a);
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && pageCopy) {
       e.preventDefault();
       const sel = thumbSel.size ? [...thumbSel].sort((x, y) => x - y) : [B.current];
@@ -578,8 +582,8 @@
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
       e.preventDefault();
-      if (inThumbs && B.actions.hasPageClipboard && B.actions.hasPageClipboard() &&
-          B.actions.pastePages) { B.actions.pastePages(); return; }
+      /* 一律以系統剪貼簿實際內容決定貼文字/圖片/頁面，
+         縮圖焦點不再強制貼頁面（複製文字後在縮圖區貼上要貼文字）。 */
       if (B.actions.pasteClipboard) B.actions.pasteClipboard();
       return;
     }

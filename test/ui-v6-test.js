@@ -119,6 +119,10 @@ app.whenReady().then(async () => {
       document.querySelector('#v6-swap-b').value = '3';`);
     check('交換頁面後目前頁', await ev('window.AppBridge.current') === 2);
     await clickSel('.panel[data-panel="organize"] [data-act="v6Normalize"]');
+    await sleep(900);
+    const rzRatio = await ev(`(()=>{const a=document.querySelector('.resize-layout').getBoundingClientRect();
+      const b=document.querySelector('.resize-preview').getBoundingClientRect();return b.width/a.width;})()`);
+    check('調整尺寸預覽占60-70%', rzRatio>=0.6 && rzRatio<=0.72, 'ratio='+rzRatio.toFixed(2));
     await modalOk();
     check('正規化 targetSize', await ev(`window.AppBridge.pages.every(p => p.targetSize && p.targetSize.w === 595)`) === true);
     await clickSel('.panel[data-panel="organize"] [data-act="v6FindDup"]');

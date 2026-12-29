@@ -2607,13 +2607,20 @@ body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
 .modal-win-max{right:44px}.modal-win-close{right:8px}
 #modal.modal-maximized{width:98vw!important;height:96vh!important;max-width:98vw;max-height:96vh}
 #modal.modal-maximized #modal-body{max-height:calc(96vh - 110px)}
-.resize-layout{display:flex;gap:16px;align-items:flex-start}
-.resize-settings{flex:1;min-width:0}
-.resize-preview{flex:0 0 300px;background:#6b7280;border-radius:8px;padding:12px;color:#fff;position:sticky;top:0}
+.resize-layout{display:flex;gap:16px;align-items:stretch}
+.resize-settings{flex:0 1 35%;min-width:320px}
+.resize-preview{flex:1 1 65%;min-width:0;background:#6b7280;border-radius:8px;padding:12px;color:#fff;position:sticky;top:0;display:flex;flex-direction:column;align-items:center}
+.resize-preview canvas{flex:none}
+/* 裁切／分割同族：預覽占 65% */
+.cs-layout{display:flex;gap:18px;align-items:flex-start}
+.cs-settings{flex:0 1 35%;min-width:300px}
+.cs-preview-pane{flex:1 1 65%;min-width:0;text-align:center}
+#cs-preview{position:relative;display:block;width:100%;border:1px solid #8aa;touch-action:none;user-select:none}
+#cs-img{display:block;width:100%;height:auto}
 .resize-preview canvas{display:block;margin:0 auto;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.35);max-width:100%}
 .resize-preview .rp-cap{text-align:center;margin-top:10px;font-size:13px;line-height:1.5}
 .resize-layout fieldset{margin:0 0 12px;border:1px solid var(--border);border-radius:8px;padding:10px 12px}
 .resize-modes{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
 .resize-modes button{padding:6px 12px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text);cursor:pointer}
 .resize-modes button.on{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:700}
-@media (max-width:900px){.resize-layout{flex-direction:column}.resize-preview{flex:none;width:100%}}
+@media (max-width:900px){.resize-layout,.cs-layout{flex-direction:column}.resize-preview,.cs-preview-pane{flex:none;width:100%}.resize-settings,.cs-settings{min-width:0;width:100%}}

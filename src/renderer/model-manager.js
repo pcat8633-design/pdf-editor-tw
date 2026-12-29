@@ -1779,22 +1779,8 @@ async function downloadWithConfirm(repoId, fileName, known) {
     downloadConfirmHtml({ repoId, fileName, size, exact, license, gated,
       saveTo: prefs().modelDir || effectiveDir || '預設模型資料夾',
       auxPairs, hasPreselection }),
-    '<p><b>' + esc(repoId) + '</b><br>' + esc(fileName) + '</p>' +
-    '<p>大小：' + (exact ? '' : '約 ') + fmtBytes(size) +
-    '<br>授權：' + esc(license || '未標示（請到模型頁確認）') +
-    (gated ? '<br>gated 模型：需已在 HuggingFace 同意授權且填 HF token，否則會下載失敗。' : '') +
-    '<br>存到：' + esc(prefs().modelDir || effectiveDir || '預設模型資料夾') +
-    (auxPairs.length ? '<br>自行挑選要下載的輔助檔（★ 為建議，不勾就不下載；' +
-      'mmproj 是視覺模型、MTP 是優先建議的加速、DFlash 是備選加速，MTP 與 DFlash 選一種就好；LoRA 下載後不會自動套用，要自行挑選）：<br>' +
-      auxPairs.map((x, i) => '<label><input type="checkbox" data-aux-dl="' + i + '"> ' +
-        (x.recommended ? '★ 建議下載・' : '') +
-        esc(x.label) + '：' + esc(x.file.name) + '（' + fmtBytes(x.file.size) + '，' +
-        esc(auxPriorityNote(x.type, x.hasMtp)) +
-        (x.recommended ? '，' + esc(auxRecommendReason(x.file, fileName, x.type)) : '') +
-        (isTinyAux(x.file) ? '，太小疑似不適用' : '') + '） ' +
-        compatBadgeHtml(x.compat) + ' ' + esc(compatText(x.compat)) +
-        '</label><br>').join('') : '') + '</p>' +
-    '<p class="hint">下載可取消，取消後保留 .part 檔，下次下載自動續傳。</p>',
+    /* #399：showModal 只收 4 參數（標題/內容/按鈕純文字/onShow）；
+       舊版確認 HTML 殘留多傳會被當按鈕文字顯示標籤、勾選回呼被丟掉。 */
     '開始下載', () => {
       const summary = document.querySelector('[data-dl-confirm-summary]');
       const update = () => {
