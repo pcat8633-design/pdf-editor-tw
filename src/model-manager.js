@@ -913,7 +913,9 @@ function buildLlamaArgsWithNotes(modelPath, port, mmprojPath, deviceOpts, draftP
     const compat = compatOf(draft, isMtpAux(draft) ? 'mtp' : 'dflash');
     /* wang 原則：程式不預判跳過。使用者選的加速檔一律交 llama.cpp
        實際載入，成功失敗看 llama log；檔頭只用來決定 spec-type。 */
-    if (compat && (compat.kind === 'dflash' || compat.kind === 'mtp'))
+    /* #404 明確檔名優先於檔頭 main 判定（mtp- 檔頭架構常與主模型相同） */
+    if (!isMtpAux(draft) && !isDflash(draft) && compat &&
+        (compat.kind === 'dflash' || compat.kind === 'mtp'))
       draftIsMtp = compat.kind === 'mtp';
     if (/\.gguf$/i.test(draft))
       notes.push('加速檔 ' + path.basename(draft) +

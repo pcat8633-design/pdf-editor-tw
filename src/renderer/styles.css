@@ -2605,22 +2605,25 @@ body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
 .modal-win-btn{position:absolute;top:8px;z-index:6;width:34px;height:30px;border:0;background:transparent;color:var(--text);font-size:15px;cursor:pointer;border-radius:4px}
 .modal-win-btn:hover{background:var(--border)}
 .modal-win-max{right:44px}.modal-win-close{right:8px}
-#modal.modal-maximized{width:98vw!important;height:96vh!important;max-width:98vw;max-height:96vh}
-#modal.modal-maximized #modal-body{max-height:calc(96vh - 110px)}
-.resize-layout{display:flex;gap:16px;align-items:stretch}
-.resize-settings{flex:0 1 35%;min-width:320px}
-.resize-preview{flex:1 1 65%;min-width:0;background:#6b7280;border-radius:8px;padding:12px;color:#fff;position:sticky;top:0;display:flex;flex-direction:column;align-items:center}
+#modal.modal-maximized{width:98vw!important;height:96vh!important;max-width:98vw;max-height:96vh;display:flex;flex-direction:column}
+#modal.modal-maximized #modal-body{flex:1 1 auto;min-height:0;max-height:none}
+/* #401 wang：左側選項固定寬度、清晰可見，不隨視窗縮放；多出/減少的
+   空間全給右邊預覽，預覽跟著視窗縮放。版面吃滿對話框高度。 */
+.resize-layout{display:flex;gap:16px;align-items:stretch;height:100%;min-height:0}
+.resize-settings{flex:0 0 460px;width:460px;min-height:0;overflow-y:auto;padding-right:4px;box-sizing:border-box}
+.resize-preview{flex:1 1 auto;min-width:240px;min-height:0;background:#6b7280;border-radius:8px;padding:12px;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden}
 .resize-preview canvas{flex:none}
-/* 裁切／分割同族：預覽占 65% */
-.cs-layout{display:flex;gap:18px;align-items:flex-start}
-.cs-settings{flex:0 1 35%;min-width:300px}
-.cs-preview-pane{flex:1 1 65%;min-width:0;text-align:center}
-#cs-preview{position:relative;display:block;width:100%;border:1px solid #8aa;touch-action:none;user-select:none}
-#cs-img{display:block;width:100%;height:auto}
+/* 裁切／分割同族：左固定 400px，右預覽縮放 */
+.cs-layout{display:flex;gap:18px;align-items:stretch;height:100%;min-height:0}
+.cs-settings{flex:0 0 400px;width:400px;min-height:0;overflow-y:auto;padding-right:4px;box-sizing:border-box}
+.cs-preview-pane{flex:1 1 auto;min-width:240px;min-height:0;text-align:center;display:flex;flex-direction:column;align-items:center;overflow:hidden}
+#cs-preview{position:relative;display:block;margin:auto;border:1px solid #8aa;touch-action:none;user-select:none;background:#fff}
+#cs-img{display:block;width:100%;height:100%}
 .resize-preview canvas{display:block;margin:0 auto;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.35);max-width:100%}
 .resize-preview .rp-cap{text-align:center;margin-top:10px;font-size:13px;line-height:1.5}
 .resize-layout fieldset{margin:0 0 12px;border:1px solid var(--border);border-radius:8px;padding:10px 12px}
 .resize-modes{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
 .resize-modes button{padding:6px 12px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text);cursor:pointer}
 .resize-modes button.on{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:700}
-@media (max-width:900px){.resize-layout,.cs-layout{flex-direction:column}.resize-preview,.cs-preview-pane{flex:none;width:100%}.resize-settings,.cs-settings{min-width:0;width:100%}}
+/* 視窗本身很窄時左欄仍固定，預覽縮小，不擠亂選項（#401） */
+@media (max-width:900px){.resize-settings{flex-basis:400px;width:400px}.cs-settings{flex-basis:360px;width:360px}}

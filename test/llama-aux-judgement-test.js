@@ -203,6 +203,18 @@ built = MM.buildLlamaArgsWithNotes(mainPath, 8080, null,
   { device: 'cpu' }, oddDraft, null);
 ok(built.args.includes('--model-draft') && built.args.includes('draft-mtp'),
   'gemma4-assistant 不預判跳過，帶 draft-mtp 交 llama.cpp');
+/* #404 wang 情境：mtp-Qwen 檔頭架構 qwen35（判 main）仍須 draft-mtp，
+   不能誤用 draft-dflash 再報 DFlash 不相容 */
+const qwenMtp = path.join(dir, 'mtp-Qwen3.8-27B-Q4_0.gguf');
+fs.writeFileSync(qwenMtp, gguf({ 'general.architecture': 'qwen35' }, []));
+built = MM.buildLlamaArgsWithNotes(mainPath, 8080, null,
+  { device: 'cpu' }, qwenMtp, null);
+ok(built.args.includes('draft-mtp') && !built.args.includes('draft-dflash'),
+  '#404 mtp- 檔名優先於檔頭 main，spec-type=draft-mtp');
+const AuxCompat = require('../src/aux-compat-core.js');
+ok(AuxCompat.classifyLlamaAuxError(
+  'loading draft model mtp-Qwen3.8-27B-Q4_0.gguf --spec-type draft-mtp')
+  .reason.includes('MTP'), '#404 MTP 失敗不報成 DFlash');
 built = MM.buildLlamaArgsWithNotes(mainPath, 8080, null,
   { device: 'cpu' }, null, null);
 ok(!built.args.includes('--lora') && !built.args.includes('--model-draft'),

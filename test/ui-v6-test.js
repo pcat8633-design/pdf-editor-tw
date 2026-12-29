@@ -11,7 +11,7 @@ app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();
 if (process.env.UI_DPR) app.commandLine.appendSwitch('force-device-scale-factor', process.env.UI_DPR);
 
-let store = {};
+let store = { prefs: { uiLanguage: 'zh-Hant' } };
 let savedFiles = [];
 ipcMain.handle('read-file-path', async (_e, p) => fs.existsSync(p)
   ? { name: path.basename(p), path: p, bytes: new Uint8Array(fs.readFileSync(p)) } : null);
@@ -123,6 +123,26 @@ app.whenReady().then(async () => {
     const rzRatio = await ev(`(()=>{const a=document.querySelector('.resize-layout').getBoundingClientRect();
       const b=document.querySelector('.resize-preview').getBoundingClientRect();return b.width/a.width;})()`);
     check('調整尺寸預覽占60-70%', rzRatio>=0.6 && rzRatio<=0.72, 'ratio='+rzRatio.toFixed(2));
+    /* #401 拉伸：左欄固定、預覽跟著縮放；最小尺寸欄位不擠亂 */
+    const rz1 = await ev(`(()=>({set:document.querySelector('.resize-settings').getBoundingClientRect().width,
+      cv:document.getElementById('rz-canvas').width}))()`);
+    await ev(`(()=>{const m=document.querySelector('#modal');
+      m.style.width='1500px';m.style.height='920px';})()`);
+    await sleep(600);
+    const rz2 = await ev(`(()=>({set:document.querySelector('.resize-settings').getBoundingClientRect().width,
+      cv:document.getElementById('rz-canvas').width}))()`);
+    check('拉大視窗左欄固定、預覽畫布跟著放大',
+      Math.abs(rz2.set - rz1.set) < 2 && rz2.cv > rz1.cv + 40,
+      JSON.stringify({ rz1, rz2 }));
+    await ev(`(()=>{const m=document.querySelector('#modal');
+      m.style.width='860px';m.style.height='560px';})()`);
+    await sleep(600);
+    const rz3 = await ev(`(()=>({set:document.querySelector('.resize-settings').getBoundingClientRect().width,
+      paper:document.getElementById('rz-paper').getBoundingClientRect().width,
+      cv:document.getElementById('rz-canvas').width}))()`);
+    check('最小尺寸左欄仍固定、欄位清晰、預覽縮小',
+      Math.abs(rz3.set - rz1.set) < 2 && rz3.paper > 60 && rz3.cv < rz2.cv,
+      JSON.stringify(rz3));
     await modalOk();
     check('正規化 targetSize', await ev(`window.AppBridge.pages.every(p => p.targetSize && p.targetSize.w === 595)`) === true);
     await clickSel('.panel[data-panel="organize"] [data-act="v6FindDup"]');

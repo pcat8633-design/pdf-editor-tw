@@ -428,6 +428,8 @@
         'lora-incompatible', 'LoRA 與主模型不相容（目標張量對不上）'],
       [/not a lora|adapter\.type|general\.type.*adapter/i,
         'not-lora', '選到的檔案不是 LoRA 適配器'],
+      [/draft-mtp|(^|[/\\_-])mtp[-_]/i,
+        'mtp-incompatible', 'MTP 加速檔與主模型不相容（架構或詞彙對不上）'],
       [/dflash|target layer|layer.*out of/i,
         'dflash-incompatible', 'DFlash 加速檔與主模型不相容（目標層或架構對不上）'],
       [/mmproj|clip|projector|vision/i,

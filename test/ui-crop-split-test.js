@@ -93,12 +93,69 @@ app.whenReady().then(async () => {
   check('真分割主畫面只顯示該塊（寬高約半頁）',
     Math.abs(dims.w/dims.h - 378/400) < 0.05, JSON.stringify(dims));
 
-  /* 邊距裁切分頁開窗並套用 */
+  /* 邊距裁切：方框（非全長線）、拖角、套用即裁、重開還原（#402）
+     目前頁是分割塊（crop 300x400，完整原頁 600x800）。 */
   await js(`window.AppBridge.actions.cropSplit('crop'); true`);
   await sleep(900);
   check('邊距裁切分頁', await js(
     `!document.getElementById('cs-pane-crop').hidden &&
      !!document.getElementById('cs-mg-l')`));
+  const frameInfo = await js(`(()=>{const f=document.getElementById('cs-crop-frame');
+    const e=document.querySelector('.cs-frame-edge[data-side="left"]');
+    const w=document.getElementById('cs-preview').getBoundingClientRect();
+    const er=e.getBoundingClientRect();
+    return {frame:!!f, corners:document.querySelectorAll('.cs-frame-corner').length,
+      edgeH:er.height, wrapH:w.height,
+      mgL:parseFloat(document.getElementById('cs-mg-l').value)};})()`);
+  check('裁切是方框＋四角拖把，邊拖把非全長線',
+    frameInfo.frame && frameInfo.corners === 4 && frameInfo.edgeH < frameInfo.wrapH * 0.9,
+    JSON.stringify(frameInfo));
+  /* 拉伸視窗：左欄固定、預覽跟著長大（#401） */
+  const size1 = await js(`(()=>({set:document.querySelector('.cs-settings').getBoundingClientRect().width,
+    prev:document.getElementById('cs-preview').getBoundingClientRect().width}))()`);
+  await js(`(()=>{const m=document.getElementById('modal');
+    m.style.width='1360px';m.style.height='900px';})()`);
+  await sleep(500);
+  const size2 = await js(`(()=>({set:document.querySelector('.cs-settings').getBoundingClientRect().width,
+    prev:document.getElementById('cs-preview').getBoundingClientRect().width}))()`);
+  check('拉大視窗左欄固定、預覽跟著放大',
+    Math.abs(size2.set - size1.set) < 2 && size2.prev > size1.prev + 40,
+    JSON.stringify({ size1, size2 }));
+  /* 拖左上角往右下，左/上邊距變大 */
+  const cornerDrag = await js(`(()=>{const c=document.querySelector(
+      '.cs-frame-corner[data-side="left,top"]');
+    const w=document.getElementById('cs-preview').getBoundingClientRect();
+    const before=parseFloat(document.getElementById('cs-mg-l').value);
+    c.dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerId:2,bubbles:true,
+      clientX:w.left+w.width*0.1,clientY:w.top+w.height*0.1}));
+    window.dispatchEvent(new PointerEvent('pointermove',{pointerId:2,bubbles:true,
+      clientX:w.left+w.width*0.25,clientY:w.top+w.height*0.2}));
+    window.dispatchEvent(new PointerEvent('pointerup',{pointerId:2,bubbles:true}));
+    return {before, after:parseFloat(document.getElementById('cs-mg-l').value)};})()`);
+  check('拖方框左上角左邊距變大', cornerDrag.after > cornerDrag.before + 5,
+    JSON.stringify(cornerDrag));
+  /* 設定邊距套用預設 CropBox：畫面立即只顯示框內 */
+  await js(`(()=>{const set=(id,v)=>{const e=document.getElementById(id);
+      e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}));};
+    set('cs-mg-l','52.9');set('cs-mg-r','105.8');
+    set('cs-mg-t','0');set('cs-mg-b','141.1');})()`);
+  await sleep(200);
+  await js(`document.getElementById('modal-ok').click()`);
+  await sleep(800);
+  const cropDims = await js(`(()=>{const c=document.getElementById('page-canvas');
+    const pg=window.AppBridge.pages[window.AppBridge.current];
+    return {w:parseFloat(c.style.width),h:parseFloat(c.style.height),
+      cropW:pg.crop&&pg.crop.w, boxes:pg.cropBoxes};})()`);
+  check('套用 CropBox 立即裁切（寬約150pt比例）',
+    Math.abs(cropDims.cropW - 150) < 3 &&
+    Math.abs(cropDims.w / cropDims.h - 150 / 400) < 0.05,
+    JSON.stringify(cropDims));
+  /* 重開裁切：完整原頁預覽＋還原既有邊距，不二次裁切 */
+  await js(`window.AppBridge.actions.cropSplit('crop'); true`);
+  await sleep(900);
+  const reopenMg = await js(`parseFloat(document.getElementById('cs-mg-l').value)`);
+  check('重開裁切還原左邊距約52.9mm', Math.abs(reopenMg - 52.9) < 1.5,
+    'mgL=' + reopenMg);
   await js(`document.getElementById('modal-cancel').click()`);
   await sleep(300);
   check('無主控台錯誤', errs.length === 0, errs.slice(0, 2).join(' | '));

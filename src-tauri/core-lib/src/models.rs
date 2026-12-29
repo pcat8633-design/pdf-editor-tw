@@ -928,6 +928,9 @@ pub fn classify_llama_aux_error(log: &str) -> &'static str {
     if t.contains("lora") && (t.contains("not found") || t.contains("tensor")) {
         return "LoRA 與主模型不相容（目標張量對不上）";
     }
+    if t.contains("draft-mtp") || t.contains("mtp-") || t.contains("mtp_") {
+        return "MTP 加速檔與主模型不相容（架構或詞彙對不上）";
+    }
     if t.contains("dflash") || t.contains("target layer") {
         return "DFlash 加速檔與主模型不相容（目標層或架構對不上）";
     }
@@ -1059,6 +1062,15 @@ fn aux_state_note(label: &str, st: &Value) -> String {
 /// 家族不對應/太小的加速檔直接略過並回傳說明，不讓它弄壞啟動；
 /// 挑選且適用但載入仍失敗時，由 start_llama 退回不用加速重啟。
 /// 回傳 (args, mmproj 名, draft 名, LoRA 名, 說明)。
+/// #404 加速類型判定：明確檔名（mtp-/dflash-）優先於檔頭；
+/// MTP 檔檔頭架構常與主模型相同（如 qwen35 判 main），不能因此誤用 draft-dflash。
+pub fn draft_spec_type(name: &str, header_kind: &str) -> &'static str {
+    let name_l = name.to_lowercase();
+    if is_mtp_aux_name(name) { return "draft-mtp"; }
+    if name_l.contains("dflash") { return "draft-dflash"; }
+    if header_kind == "mtp" { return "draft-mtp"; }
+    "draft-dflash"
+}
 pub fn aux_llama_args(
     model_path: &str,
     mmproj_choice: Option<&str>,
@@ -1135,10 +1147,10 @@ pub fn aux_llama_args(
                     if is_mtp_aux_name(&name) { "mtp" } else { "dflash" });
                 let header_kind = compat.as_ref()
                     .map(|(_, k, _)| k.clone()).unwrap_or_default();
-                let is_dflash = header_kind == "dflash"
-                    || compat.is_none() && name.to_lowercase().contains("dflash");
-                let is_mtp = header_kind == "mtp"
-                    || compat.is_none() && is_mtp_aux_name(&name);
+                // #404 明確檔名優先：mtp- 開頭的 MTP 檔檔頭架構常與主模型
+                // 相同（如 qwen35），檔頭判 main 不能蓋掉檔名，否則誤用
+                // draft-dflash；檔名沒標示才看檔頭種類。
+                let spec_type = draft_spec_type(&name, &header_kind);
                 // wang 原則：不預判跳過，選了就交 llama.cpp 實際載入，
                 // 成功失敗看 llama log；檔頭只決定 spec-type。
                 if name.to_lowercase().ends_with(".gguf") {
@@ -1149,7 +1161,7 @@ pub fn aux_llama_args(
                     args.push("--model-draft".to_string());
                     args.push(draft.to_string());
                     args.push("--spec-type".to_string());
-                    args.push(if is_mtp { "draft-mtp" } else { "draft-dflash" }.to_string());
+                    args.push(spec_type.to_string());
                     args.push("--spec-draft-n-max".to_string());
                     args.push("15".to_string());
                     args.push("--spec-draft-ngl".to_string());
@@ -4410,6 +4422,13 @@ HTTPServer(('127.0.0.1', port), H).serve_forever()
         assert_eq!(check_aux_compat(&main, &unknown, "lora").0, "unknown");
         assert!(classify_llama_aux_error("unknown model architecture: x")
             .contains("不支援"));
+        // #404 wang 情境：mtp-Qwen 檔頭架構 qwen35 判 main，仍須 draft-mtp
+        assert_eq!(draft_spec_type("mtp-Qwen3.8-27B-Q4_0.gguf", "main"), "draft-mtp");
+        assert_eq!(draft_spec_type("dflash-m-Q4_K_M.gguf", "main"), "draft-dflash");
+        assert_eq!(draft_spec_type("draft.gguf", "mtp"), "draft-mtp");
+        assert!(classify_llama_aux_error(
+            "loading draft model mtp-Qwen3.8-27B-Q4_0.gguf --spec-type draft-mtp")
+            .contains("MTP"));
         // 同名轉正不覆寫
         let dir = std::env::temp_dir()
             .join(format!("aux359-{}", std::process::id()));

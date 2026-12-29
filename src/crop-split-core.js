@@ -98,6 +98,19 @@
     return viewRectToPdfCrop(
       { x0: l / vs.w, x1: 1 - r / vs.w, y0: t / vs.h, y1: 1 - b / vs.h }, vs);
   }
+  /* 裁切框 -> 邊距（pt，檢視方向）：marginsToCrop 的反函數，
+     重開裁切對話框還原既有邊距用（#402）。vs 為完整原頁檢視尺寸。 */
+  function cropToMargins(crop, vs) {
+    var W = vs.baseW, H = vs.baseH, rot = ((vs.rot % 360) + 360) % 360;
+    var x = crop.x - (vs.ox || 0), y = crop.y - (vs.oy || 0);
+    var vx0, vy0, vx1, vy1;
+    if (rot === 90) { vx0 = y; vy0 = x; vx1 = y + crop.h; vy1 = x + crop.w; }
+    else if (rot === 180) { vx0 = W - x - crop.w; vy0 = y; vx1 = W - x; vy1 = y + crop.h; }
+    else if (rot === 270) { vx0 = H - y - crop.h; vy0 = W - x - crop.w; vx1 = H - y; vy1 = W - x; }
+    else { vx0 = x; vy0 = H - y - crop.h; vx1 = x + crop.w; vy1 = H - y; }
+    return { left: Math.max(0, vx0), right: Math.max(0, vs.w - vx1),
+      top: Math.max(0, vy0), bottom: Math.max(0, vs.h - vy1) };
+  }
   /* 去白邊：掃描 RGBA 像素找非白內容邊界，回傳分數邊距（找不到回 null） */
   function whiteMargins(data, w, h, threshold) {
     var th = threshold == null ? 248 : threshold;
@@ -171,6 +184,7 @@
     removeLine: removeLine, quickBlocks: quickBlocks, toggleHalf: toggleHalf,
     hasHalf: hasHalf, distribute: distribute, cells: cells,
     viewRectToPdfCrop: viewRectToPdfCrop, marginsToCrop: marginsToCrop,
+    cropToMargins: cropToMargins,
     whiteMargins: whiteMargins, rangeIndices: rangeIndices,
     splitPageList: splitPageList, bookmarkShift: bookmarkShift };
 });

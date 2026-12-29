@@ -52,6 +52,16 @@ ok(r.pages.length === 6 && r.added === 3, '一頁切4塊共6頁');
 const bms = C.bookmarkShift([{ page: 0 }, { page: 1 }, { page: 2 }], [1], 4);
 ok(bms[0].page === 0 && bms[1].page === 1 && bms[2].page === 5, '書籤位移');
 
+/* #402 cropToMargins 反函數：四種旋轉 roundtrip */
+for (const rot of [0, 90, 180, 270]) {
+  const v = rot % 180
+    ? { w: 800, h: 600, rot, baseW: 600, baseH: 800, ox: 0, oy: 0 }
+    : { w: 600, h: 800, rot, baseW: 600, baseH: 800, ox: 0, oy: 0 };
+  const mg = { left: 60, right: 90, top: 80, bottom: 120 };
+  const back = C.cropToMargins(C.marginsToCrop(mg, v), v);
+  ok(['left','right','top','bottom'].every(k => Math.abs(back[k] - mg[k]) < 0.01),
+    'rot' + rot + ' 邊距還原 ' + JSON.stringify(back));
+}
 /* 存檔重開：分割塊寫入 PDF 後每頁尺寸＝塊尺寸、內容不縮放 */
 (async () => {
   const fs = require('fs'), path = require('path');

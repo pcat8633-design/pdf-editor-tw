@@ -333,9 +333,11 @@ const v6actions = {
     const drawPreview = () => {
       const cv = $('#rz-canvas'); if (!cv || !previewVs) return;
       const plan = V6.resizePlan({ w: previewVs.w, h: previewVs.h }, collect());
-      const bodyEl = document.getElementById('modal-body');
-      const boxW = Math.max(180, cv.parentElement.clientWidth - 24),
-        boxH = Math.max(420, (bodyEl ? bodyEl.clientHeight : 720) - 96);
+      /* 右邊預覽跟著視窗縮放（#401）：依預覽窗實際可用寬高，
+         不再用固定下限 420 撐版面、也不讀 body 高度猜。 */
+      const pane = cv.parentElement;
+      const boxW = Math.max(160, pane.clientWidth - 24),
+        boxH = Math.max(160, pane.clientHeight - 96);
       const s = Math.min(boxW / plan.w, boxH / plan.h);
       cv.width = Math.max(40, Math.round(plan.w * s));
       cv.height = Math.max(40, Math.round(plan.h * s));
@@ -357,7 +359,7 @@ const v6actions = {
     };
     const ok = await B.showModal('調整頁面尺寸', body, '確定', {
       wide: true, windowControls: true,
-      resizable: { storageKey: 'resizeModalSize', minW: 860, minH: 560, defaultW: 1060, defaultH: 720 },
+      resizable: { storageKey: 'resizeModalSize', minW: 860, minH: 560, defaultW: 1280, defaultH: 780 },
       onResize: drawPreview,
       onShow: async () => {
         refreshPresets();
