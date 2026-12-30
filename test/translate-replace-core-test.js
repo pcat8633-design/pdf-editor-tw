@@ -259,5 +259,30 @@ check('#193 標題安全擴寬不亂縮', !layoutHeading.overflow &&
     'Проверка камеры и линзы',cell(60,700,90,11),{w:612,h:792});
   check('放寬：窄欄譯文縮字一行放下', !narrow.overflow);
 })();
+/* 誤判放不下（wang 2026-12-30 投影片段落，自己複製貼上明明
+   放得下）：斜置照片外框/設計線本來就擦到原文框，安全框不得
+   切到比原框小、原框候選不得全被拒；障礙只擋擴出原框之外。
+   截圖不上傳，本測試以合成幾何重現。 */
+(function(){
+  const zh='Skydio X2E 是企業應用的頂尖智能空中工具，將突破性的自主性軟體與堅固可摺疊的機身設計結合，方便打包即走，並具備高達三十五分鐘的飛行時間，配備六支航拍導航鏡頭，實現障礙避開，並搭載雙感測器負載。無論是情境感知、資產檢視、安全與巡邏等應用，都能讓企業與民間機構輕鬆擴充無人機隊，且僅需少量訓練，徹底消除進入無人機革命的門檻。';
+  const seg={x:55,y:300,w:460,h:180,fontSize:16,lineHeight:1.25,
+    lines:Array.from({length:11},()=>({}))};
+  const slide=A.planTranslateLayout(seg,zh,
+    [{x:150,y:400,w:760,h:140,kind:'image'},
+     {x:55,y:255,w:460,h:30,kind:'text'}],{w:960,h:540});
+  check('誤判修正：斜置圖片外框擦原框不判放不下',
+    !slide.overflow && slide.w<=460 && slide.h<=180 && slide.size>=12);
+  const line=A.planTranslateLayout(seg,zh,
+    [{x:40,y:320,w:500,h:1,kind:'line'}],{w:960,h:540});
+  check('誤判修正：設計線穿原框留在原框不亂擴',
+    !line.overflow && line.w<=460 && line.h<=180);
+  const tight=A.planTranslateLayout(
+    {x:60,y:700,w:200,h:60,fontSize:20,lineHeight:1.3,lines:[{},{},{}]},
+    '這是企業應用的頂尖智能空中工具，具備自主性軟體與堅固可摺疊的機身設計，方便打包即走，飛行時間長，配備航拍導航鏡頭與雙感測器負載，適用於資產檢視、安全與巡邏等應用，訓練需求少量。',
+    [{x:268,y:680,w:200,h:120,kind:'image'},
+     {x:60,y:672,w:200,h:25,kind:'text'}],{w:612,h:792});
+  check('誤判修正：原框保底縮字塞得下不取消勾選',
+    !tight.overflow && tight.w<=200 && tight.h<=60 && tight.size<=9);
+})();
 console.log(pass + '/' + (pass + fail));
 process.exit(fail ? 1 : 0);

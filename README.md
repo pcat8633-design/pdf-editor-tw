@@ -24,7 +24,8 @@
 
 | 版本 | 說明 |
 | --- | --- |
-| **[v12.10.41（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.41)** | 整合預覽縮放、裁切方框與 MTP 判定（#403、#405）：調整尺寸與裁切／分割視窗手拉時預覽跟著縮放、左欄固定清晰；邊距裁切真方框拖拉、確定立即只顯示框內；MTP 檔名優先 draft-mtp 不誤報 DFlash，成敗以 llama.cpp 為準。詳見 [RELEASE-v12.10.41.md](RELEASE-v12.10.41.md) |
+| **[v12.10.42（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.42)** | 整合八件（#407、#409、#410、#412、#416、#417、#418、#420）：向量線條／圓形完整編輯（細高亮＋端點中點、右側屬性即時改色改寬、拖移刪除無殘留）、翻譯放不下誤判修正、翻譯取代原底色不動＋譯文原文字顏色無色塊、編輯文字屬性視窗不再被 AI 面板蓋住、已存檔不跳未存警示、透明底圖片未編輯不變白底、AI 結果面板浮動拉伸等比例縮放＋最大化還原、移除編輯文字浮動工具列。詳見 [RELEASE-v12.10.42.md](RELEASE-v12.10.42.md) |
+| **[v12.10.41](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.41)** | 整合預覽縮放、裁切方框與 MTP 判定（#403、#405）：調整尺寸與裁切／分割視窗手拉時預覽跟著縮放、左欄固定清晰；邊距裁切真方框拖拉、確定立即只顯示框內；MTP 檔名優先 draft-mtp 不誤報 DFlash，成敗以 llama.cpp 為準。詳見 [RELEASE-v12.10.41.md](RELEASE-v12.10.41.md) |
 | **[v12.10.40](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.40)** | 整合六件實機修正（#392、#396、#398、#400）：調整尺寸與裁切／分割預覽占約 65%、屬性顯示套用後尺寸、分割線自由拖拉、真分割只顯示該塊、Ctrl+C／Ctrl+V 以最後複製為主、下載確認按鈕恢復「開始下載」並即時更新總大小。詳見 [RELEASE-v12.10.40.md](RELEASE-v12.10.40.md) |
 | **[v12.10.39](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.39)** | 整合十件（#373、#375、#379、#380、#382、#383、#385、#386、#388、#390）：MTP 以 llama.cpp 連接訊息為準、多頁複製貼上刪除拖曳排序與 Esc 取消多選、CAD 細線選取節點編輯、文字/背景選色即時套用＋表格逐格編輯、調整頁面尺寸真實預覽、頁面屬性內建面板、DXF/DWG 頁面範圍選擇、裁切/分割頁面（X/Y 線可拖拉、每塊一頁保持原尺寸）、PDF 轉 Word/Excel 第一期（格線切格）、DXF 結構修復 LibreOffice 可開。詳見 [RELEASE-v12.10.39.md](RELEASE-v12.10.39.md) |
 | **[v12.10.38](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.38)** | 整合五件（#365、#367、#368、#369、#371）：跨 PDF 拖頁實機修復（指標拖曳＋Ctrl+C/V 跨分頁）、輔助檔不列主模型＋補下載卡片不直排、移除總結文件／總結頁面範圍／AI 結果面板三按鈕、翻譯取代頁數框統一樣式、DXF 品質（真色線寬圖層、真曲線 SPLINE、填色 HATCH、文字樣式；ODA 非商業免費明說）。詳見 [RELEASE-v12.10.38.md](RELEASE-v12.10.38.md) |

@@ -95,21 +95,23 @@ app.whenReady().then(async () => {
     console.log('  screenshot', process.env.SHOT);
   }
 
-  // 原地編輯工具列：無邊框色選擇，改文字色同步邊框
+  // 無浮動工具列：原地編輯 Esc 完成，改色走右側屬性面板（單一顏色）
   await js(`window.AppBridge.inlineEditAnn(0, window.AppBridge.pages[0].anns[0], {})`);
   await sleep(700);
-  ok(await js(`!!document.querySelector('.te-toolbar')`), '原地工具列開啟');
-  ok(await js(`!document.querySelector('.te-border')`), '原地工具列無邊框色選擇');
-  ok(await js(`!!document.querySelector('.te-border-on')`), '原地工具列邊框開關保留');
-  await js(`(()=>{const el=document.querySelector('.te-color');el.value='#43a047';
+  ok(await js(`!!document.querySelector('.te-editor') &&
+    !document.querySelector('.te-toolbar')`), '原地編輯無浮動工具列');
+  await js(`document.querySelector('.te-editor')
+    .dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+  await sleep(500);
+  await js(`(()=>{const a=window.AppBridge.pages[0].anns[0];
+    window.AppBridge.selectedId=a.id;window.AppBridge.updateProps();
+    const el=document.getElementById('prop-color');el.value='#43a047';
     el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await sleep(300);
-  await js(`document.querySelector('.te-done').click()`);
-  await sleep(500);
   const ann3 = await js(`(()=>{const a=window.AppBridge.pages[0].anns[0];
     return {color:a.color,borderColor:a.borderColor}})()`);
   ok(ann3.color === '#43a047' && ann3.borderColor === '#43a047',
-    '原地改色後箭頭與圖框同步：' + JSON.stringify(ann3));
+    '屬性面板改色後箭頭與圖框同步：' + JSON.stringify(ann3));
   ok(errors.length === 0, 'console error 0' + (errors.length ? '：' + errors[0] : ''));
   console.log(`ui-callout-single-color: ${pass} pass, ${fail} fail`);
   app.exit(fail ? 1 : 0);

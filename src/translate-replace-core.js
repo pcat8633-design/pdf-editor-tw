@@ -496,6 +496,17 @@
     });
     if (rightLimit < left + 24) rightLimit = Math.min(pageW - 18, left + Math.max(24, orig.w));
     if (bottomLimit > orig.y) bottomLimit = orig.y;
+    /* 誤判放不下（wang 2026-12-30 投影片段落，自己複製貼上明明
+       放得下）：斜置照片的軸對齊外框、設計底圖的線條本來就擦到
+       原文框，舊版把安全框切到比原框還窄（甚至只剩幾分之一寬），
+       原框大小的候選又因「壓到圖片/線條」全被拒，譯文縮到下限
+       仍判 overflow 取消勾選。原文既然印在那個框裡，安全框至少
+       保留原框寬高；障礙只限制擴出原框之外，不沒收原框本身。
+       表格內仍以格線為界，不適用。 */
+    if (!inTable) {
+      rightLimit = Math.max(rightLimit, Math.min(pageW - 18, orig.x + orig.w));
+      topLimit = Math.max(topLimit, top);
+    }
     var maxW = Math.max(24, Math.min(rightLimit - left,
       inTable ? rightLimit - left : Math.max(orig.w * 1.8, orig.w + 120)));
     /* 無下方障礙時也不能無限往下長：最多多用約兩行空白，
@@ -509,20 +520,24 @@
     var baseW = Math.min(orig.w, maxW), baseH = Math.min(orig.h, maxH);
     var origSize = Math.max(6, seg.fontSize || 12);
     var minSize = Math.max(6, Math.min(origSize, origSize >= 15 ? 9 : 6.5)); // 放寬可讀下限一級
-    function searchLayout(minS, maxWv, maxHv) {
+    function searchLayout(minS, maxWv, maxHv, opts) {
+    opts = opts || {};
     var widths = [];
-    [baseW, Math.min(maxWv, baseW * 1.25), Math.min(maxWv, baseW * 1.6), maxWv]
+    [baseW, Math.min(maxWv, baseW * 1.25), Math.min(maxWv, baseW * 1.6), maxWv,
+     opts.exactOrig ? orig.w : 0]
       .forEach(function (w) { w = Math.round(w * 10) / 10;
-        if (w >= 24 && widths.indexOf(w) < 0) widths.push(w); });
+        if (w >= 24 && w <= maxWv + 0.01 && widths.indexOf(w) < 0) widths.push(w); });
     var heights = [];
-    [baseH, Math.min(maxHv, baseH * 1.35), Math.min(maxHv, baseH * 1.8), maxHv]
+    [baseH, Math.min(maxHv, baseH * 1.35), Math.min(maxHv, baseH * 1.8), maxHv,
+     opts.exactOrig ? orig.h : 0]
       .forEach(function (h) { h = Math.round(h * 10) / 10;
-        if (h >= 8 && heights.indexOf(h) < 0) heights.push(h); });
+        if (h >= 8 && h <= maxHv + 0.01 && heights.indexOf(h) < 0) heights.push(h); });
     var best = null;
     for (var size = origSize; size >= minS - 0.01; size -= 0.25) {
       size = Math.round(size * 100) / 100;
       var lh = Math.max(1.1, Math.min(1.35, seg.lineHeight || 1.3));
       if (size < origSize * 0.85) lh = Math.min(lh, 1.16); // 放寬行距下限
+      if (opts.tight) lh = Math.min(lh, 1.08); // 原框保底輪：緊行距
       var candW = widths.slice();
       var exactW = Math.min(maxWv, Math.max.apply(null, String(translated || '')
         .split('\n').map(function (para) {
@@ -547,12 +562,14 @@
             if (o.kind === 'line' && inTable) return false;
             var ov = rectOverlap(rect, o);
             if (!ov || ov.x <= 1 || ov.y <= 1) return false;
-            if (o.kind === 'text') {
-              var origOv = rectOverlap(orig, o);
-              return ov.x > 2 && ov.y > 2 &&
-                ov.area > (origOv ? origOv.area : 0) + 4;
-            }
-            return true;
+            /* 已規劃譯文框（reserved）是硬障礙，不得重疊；其餘
+               障礙（鄰字/圖片/線條）若本來就與原文框重疊——斜置
+               照片外框、底圖線條擦到原文——只擋「擴大重疊」，
+               不擋原框本身，否則手動貼得下的段落全被誤判。 */
+            if (o.kind === 'reserved') return true;
+            var origOv = rectOverlap(orig, o);
+            return ov.x > 2 && ov.y > 2 &&
+              ov.area > (origOv ? origOv.area : 0) + 4;
           });
           if (hits.length) return;
           /* 根本修正：舊權重縮 1pt 字＝擴寬約 87pt，規劃器寧可把框
@@ -587,6 +604,13 @@
         Math.max(6, Math.min(minSize, origSize * 0.45)),
         Math.max(maxW, rightLimit - left),
         Math.max(maxH, Math.min(top, topLimit) - bottomLimit));
+    }
+    if (!best && !inTable) {
+      /* 原框保底（wang：自己複製貼上是可以的）：譯文只要塞得進
+         原文框（字級下限 6、緊行距），就不判放不下。只用原框
+         寬高、不擴框，不會新壓到鄰字/圖片/線條；表格內不適用，
+         仍以格線為界。 */
+      best = searchLayout(6, orig.w, orig.h, { exactOrig: true, tight: true });
     }
     if (best) { delete best.score; return best; }
     var lines = wrapTranslateText(translated, maxW, minSize, seg.bold);
@@ -839,7 +863,134 @@
         fontName: '', ocr: true, vision: true };
     });
   }
+  /* #408 底色與原字色取樣（wang：原底色不動，譯文用原文字顏色，
+     不要貼白/灰色塊）：取樣眾數必須包含深色——黑底白字區若
+     跳過深色像素，只剩文字筆畫與反鋸齒計票，眾數變灰/白，
+     黑底上就貼出白/灰塊黑字。背景通常佔區塊面積多數，
+     眾數即原底色（黑底→黑、白底→白、警告框→淺橘）。
+     samples：[r,g,b] 陣列或扁平 RGBA 陣列。取不到回 null，
+     不可預設白色。 */
+  function pickBackgroundColor(samples) {
+    var counts = {}, best = null, bestN = 0;
+    function vote(r, g, b) {
+      if (![r, g, b].every(function (v) { return isFinite(v); })) return;
+      var key = [r, g, b].map(function (v) {
+        return Math.max(0, Math.min(255, Math.round(v / 8) * 8));
+      }).join(',');
+      var c = counts[key] || (counts[key] = { n: 0, r: 0, g: 0, b: 0 });
+      c.n++; c.r += r; c.g += g; c.b += b;
+      if (c.n > bestN) { bestN = c.n; best = c; }
+    }
+    (samples || []).forEach(function (px) {
+      if (Array.isArray(px)) vote(px[0], px[1], px[2]);
+    });
+    if (!best && samples && samples.length >= 4 &&
+        typeof samples[0] === 'number') {
+      for (var i = 0; i + 3 < samples.length; i += 4) {
+        if (samples[i + 3] < 128) continue; // 透明像素不算底色
+        vote(samples[i], samples[i + 1], samples[i + 2]);
+      }
+    }
+    if (!best) return null;
+    /* 眾數色群平均：遮原文的顏色貼近原底色，不用量化後的近似值 */
+    return '#' + [best.r / best.n, best.g / best.n, best.b / best.n]
+      .map(function (v) {
+        return Math.max(0, Math.min(255, Math.round(v)))
+          .toString(16).padStart(2, '0');
+      }).join('');
+  }
+  function hexRgb(hex) {
+    var m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
+    return m ? [0, 2, 4].map(function (i) {
+      return parseInt(m[1].slice(i, i + 2), 16); }) : null;
+  }
+  function rgbHex(rgb) {
+    return '#' + rgb.map(function (v) {
+      return Math.max(0, Math.min(255, Math.round(v)))
+        .toString(16).padStart(2, '0'); }).join('');
+  }
+  function samplePixels(samples) {
+    var out = [];
+    (samples || []).forEach(function (px) {
+      if (Array.isArray(px) && px.length >= 3 &&
+          px.slice(0, 3).every(function (v) { return isFinite(v); }))
+        out.push([px[0], px[1], px[2]]);
+    });
+    if (!out.length && samples && samples.length >= 4 &&
+        typeof samples[0] === 'number') {
+      for (var i = 0; i + 3 < samples.length; i += 4) {
+        if (samples[i + 3] < 128) continue;
+        out.push([samples[i], samples[i + 1], samples[i + 2]]);
+      }
+    }
+    return out;
+  }
+  /* #408 wang 最新標準：原底色不動，譯文按照原來的文字顏色貼回去，
+     無白色或其他色塊。原字色自同一批像素取：底色眾數之外、與底色
+     分得開的筆畫色群。以「票數 × 與底色距離」計分，筆畫核心色
+     勝過反鋸齒中間色（票多但離底色近）；同色群取平均接近原色。
+     取不到（無筆畫色群/樣本太少）回 null，呼叫端才用備援色並明說，
+     不可拿深底白字/淺底黑字冒充原字色。 */
+  function pickOriginalTextColor(samples, bg) {
+    var bgRgb = hexRgb(bg), px = samplePixels(samples);
+    if (!bgRgb || px.length < 20) return null;
+    var clusters = {};
+    px.forEach(function (p) {
+      var key = p.map(function (v) {
+        return Math.max(0, Math.min(15, Math.floor(v / 16))); }).join(',');
+      var c = clusters[key] ||
+        (clusters[key] = { n: 0, r: 0, g: 0, b: 0 });
+      c.n++; c.r += p[0]; c.g += p[1]; c.b += p[2];
+    });
+    var minN = Math.max(6, px.length * 0.005), best = null, bestScore = 0;
+    Object.keys(clusters).forEach(function (key) {
+      var c = clusters[key];
+      if (c.n < minN) return;
+      var avg = [c.r / c.n, c.g / c.n, c.b / c.n];
+      var dist = Math.hypot(avg[0] - bgRgb[0], avg[1] - bgRgb[1],
+        avg[2] - bgRgb[2]);
+      if (dist < 40) return; // 與底色分不開：底色本身或其近似色
+      var score = c.n * Math.pow(dist / 441, 1.2);
+      if (score > bestScore) { bestScore = score; best = avg; }
+    });
+    if (!best) return null;
+    /* 近黑/近白筆畫吸附純黑/純白：反鋸齒混入同色群的平均
+       不應把原黑字變成 #030303、原白字變成 #fcfcfc */
+    if (Math.max(best[0], best[1], best[2]) <= 10) return '#000000';
+    if (Math.min(best[0], best[1], best[2]) >= 245) return '#ffffff';
+    return rgbHex(best);
+  }
+  /* 依原底色選看得見的備援字色（僅取不到原字色時）：比較黑字/
+     白字對底色的對比比，深底白字、淺底黑字；底色不明回黑字。
+     譯文本身底色透明，不畫任何色塊（#408）。 */
+
+  function contrastTextColor(bg) {
+    var m = /^#([0-9a-f]{6})$/i.exec(String(bg || ''));
+    if (!m) return '#000000';
+    var rgb = [0, 2, 4].map(function (i) {
+      return parseInt(m[1].slice(i, i + 2), 16) / 255;
+    }).map(function (v) {
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    var lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    var vsBlack = (lum + 0.05) / 0.05, vsWhite = 1.05 / (lum + 0.05);
+    return vsWhite > vsBlack ? '#ffffff' : '#000000';
+  }
+  /* 一次取齊：原底色（只供緊貼遮原文）＋原文字顏色（譯文用）。
+     colorFallback=true 表示取不到原字色、textColor 是備援色，
+     呼叫端須明說並存進區塊，不得假裝是原色。 */
+  function pickTextAndBackgroundColors(samples) {
+    var bg = pickBackgroundColor(samples);
+    var orig = pickOriginalTextColor(samples, bg);
+    return { backgroundColor: bg, originalTextColor: orig,
+      textColor: orig || contrastTextColor(bg),
+      colorFallback: !orig };
+  }
   var api = {
+    pickBackgroundColor: pickBackgroundColor,
+    pickOriginalTextColor: pickOriginalTextColor,
+    pickTextAndBackgroundColors: pickTextAndBackgroundColors,
+    contrastTextColor: contrastTextColor,
     isTranslatable: isTranslatable, chunkSegments: chunkSegments,
     normalizeTranslateTarget: normalizeTranslateTarget,
     emptyTranslateMessage: emptyTranslateMessage,

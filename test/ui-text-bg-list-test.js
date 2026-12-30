@@ -1,4 +1,4 @@
-/* 文字編輯浮動工具列背景色/透明 + 翻譯取代清單逐項排版（wang 回報）。
+/* 文字編輯無浮動工具列、右側屬性面板背景色/透明 + 翻譯取代清單逐項排版（wang 回報）。
    執行：xvfb-run -a npx electron --no-sandbox test/ui-text-bg-list-test.js */
 const { app, BrowserWindow, ipcMain } = require('electron');
 const fs = require('fs'); const path = require('path');
@@ -109,57 +109,68 @@ app.whenReady().then(async () => {
       JSON.stringify(items.map(a => [Math.round(a.y), Math.round(a.y + a.h)])));
     check('清單編號保留', items.every((a, i) => a.text.startsWith((i + 1) + '.')),
       JSON.stringify(items.map(a => a.text)));
-    /* 浮動工具列背景色/透明（編輯既有文字區塊） */
+    /* 無浮動工具列：編輯既有文字區塊 Esc 完成，背景色/透明走右側屬性面板 */
     await ev(`window.AppBridge.inlineEditAnn(0,
       window.AppBridge.pages[0].anns.find(a=>a.text.includes('電池')), {})`);
     await sleep(400);
-    check('浮動工具列有背景色+透明', await ev(
-      `!!document.querySelector('.te-toolbar .te-bg') &&
-       !!document.querySelector('.te-toolbar .te-bg-none')`));
-    const bgNow = await ev(`(()=>{const i=document.querySelector('.te-bg');
+    check('原地編輯無浮動工具列', await ev(
+      `!!document.querySelector('.te-editor') &&
+       !document.querySelector('.te-toolbar')`));
+    await ev(`(()=>{document.querySelector('.te-editor')
+      .dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      const a=window.AppBridge.pages[0].anns.find(x=>x.text.includes('電池'));
+      window.AppBridge.selectedId=a.id;window.AppBridge.updateProps();})()`);
+    await sleep(300);
+    check('屬性面板有背景色+透明', await ev(
+      `!!document.getElementById('prop-bg') &&
+       !!document.getElementById('prop-bg-clear')`));
+    const bgNow = await ev(`(()=>{const i=document.getElementById('prop-bg');
       i.value='#ffee58'; i.dispatchEvent(new Event('input',{bubbles:true}));
-      return getComputedStyle(document.querySelector('.te-wrap')).backgroundColor;})()`);
-    check('選背景色隨選即時', bgNow === 'rgb(255, 238, 88)', bgNow);
-    const bgNone = await ev(`(()=>{document.querySelector('.te-bg-none').click();
-      return {bg:getComputedStyle(document.querySelector('.te-wrap')).backgroundColor,
-        active:document.querySelector('.te-bg-none').classList.contains('active')};})()`);
-    // 編輯期間不透明遮蓋原文防雙影（wang 12:53），透明只影響存檔 bg
-    check('透明背景隨選即時（編輯中遮蓋不透）', bgNone.bg !== 'rgba(0, 0, 0, 0)' && bgNone.active,
-      JSON.stringify(bgNone));
-    await ev(`(()=>{const i=document.querySelector('.te-bg');
-      i.value='#c8e6c9'; i.dispatchEvent(new Event('input',{bubbles:true}));
-      document.querySelector('.te-done').click();})()`);
+      return window.AppBridge.pages[0].anns.find(a=>a.text.includes('電池')).bg;})()`);
+    check('屬性面板選背景色隨選即時寫入', bgNow === '#ffee58', bgNow);
+    const bgNone = await ev(`(()=>{document.getElementById('prop-bg-clear').click();
+      return window.AppBridge.pages[0].anns.find(a=>a.text.includes('電池')).bg;})()`);
+    check('屬性面板透明背景即時寫入', bgNone === 'transparent', bgNone);
+    await ev(`(()=>{const i=document.getElementById('prop-bg');
+      i.value='#c8e6c9'; i.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     await sleep(400);
     check('背景色寫入 ann', await ev(
       `window.AppBridge.pages[0].anns.find(a=>a.text.includes('電池')).bg==='#c8e6c9'`));
-    /* 打字機/文字框一致：新增文字預設透明、可改色 */
+    /* 打字機/文字框一致：新增文字預設透明、Esc 後屬性面板可改色 */
     await ev(`window.AppBridge.inlineNewText(0, 60, 500, {})`);
     await sleep(400);
     const newBg = await ev(`(()=>{const el=document.querySelector('.te-editor');
       el.innerText='新增文字背景測試';
       const before=getComputedStyle(document.querySelector('.te-wrap')).backgroundColor;
-      const i=document.querySelector('.te-bg');
+      const toolbar=!!document.querySelector('.te-toolbar');
+      el.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      const a=window.AppBridge.pages[0].anns.find(x=>x.text.includes('新增文字背景測試'));
+      window.AppBridge.selectedId=a.id;window.AppBridge.updateProps();
+      const i=document.getElementById('prop-bg');
       i.value='#bbdefb'; i.dispatchEvent(new Event('input',{bubbles:true}));
-      const after=getComputedStyle(document.querySelector('.te-wrap')).backgroundColor;
-      document.querySelector('.te-done').click();
-      return {before, after};})()`);
+      return {before, toolbar, after:a.bg};})()`);
     await sleep(400);
-    check('新增文字預設透明→改背景色即時',
-      newBg.before === 'rgba(0, 0, 0, 0)' && newBg.after === 'rgb(187, 222, 251)',
-      JSON.stringify(newBg));
+    check('新增文字預設透明、無工具列→屬性面板改背景色',
+      newBg.before === 'rgba(0, 0, 0, 0)' && !newBg.toolbar &&
+      newBg.after === '#bbdefb', JSON.stringify(newBg));
     check('新增文字背景寫入 ann', await ev(
       `window.AppBridge.pages[0].anns.some(a=>a.text.includes('新增文字')&&a.bg==='#bbdefb')`));
-    /* 覆蓋改字一致：透明背景 */
+    /* 覆蓋改字一致：Esc 後屬性面板透明背景 */
     await ev(`window.AppBridge.inlineCoverAt(0, {x:60,y:690,w:300,h:16}, {})`);
     await sleep(600);
-    const coverBg = await ev(`(()=>{const has=!!document.querySelector('.te-editor');
-      if(!has) return {has};
-      document.querySelector('.te-bg-none').click();
-      const bg=getComputedStyle(document.querySelector('.te-wrap')).backgroundColor;
-      document.querySelector('.te-done').click();
-      return {has,bg};})()`);
+    const coverBg = await ev(`(()=>{const e=document.querySelector('.te-editor');
+      if(!e) return {has:false};
+      const wrapBg=getComputedStyle(document.querySelector('.te-wrap')).backgroundColor;
+      const toolbar=!!document.querySelector('.te-toolbar');
+      e.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      const a=window.AppBridge.pages[0].anns[window.AppBridge.pages[0].anns.length-1];
+      window.AppBridge.selectedId=a.id;window.AppBridge.updateProps();
+      document.getElementById('prop-bg-clear').click();
+      return {has:true,wrapBg,toolbar,bg:a.bg};})()`);
     await sleep(400);
-    check('覆蓋改字可透明背景（編輯中遮蓋不透）', coverBg.has && coverBg.bg !== 'rgba(0, 0, 0, 0)',
+    check('覆蓋改字無工具列、編輯中遮蓋不透、屬性面板可透明背景',
+      coverBg.has && !coverBg.toolbar &&
+      coverBg.wrapBg !== 'rgba(0, 0, 0, 0)' && coverBg.bg === 'transparent',
       JSON.stringify(coverBg));
     /* 存檔重開：譯文保留、舊英文真移除、背景色矩形在內容流 */
     const out = await ev(`(async()=>{

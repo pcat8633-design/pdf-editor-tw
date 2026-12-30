@@ -120,7 +120,7 @@ app.whenReady().then(async () => {
   const typed = await js(`(()=>{const t=document.querySelector('.te-editor');
     if(t){t.innerText='格狀選的標註';t.dispatchEvent(new Event('input',{bubbles:true}));}return !!t})()`);
   ok(typed, '#149 拖框後原地文字輸入');
-  await js(`document.querySelector('.te-done').click()`);
+  await js(`document.querySelector('.te-editor').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`); // 無浮動工具列，Esc 完成
   await sleep(500);
   const ann = await js(`(()=>{const a=window.AppBridge.pages[0].anns.find(x=>x.type==='callout');
     return a?{style:a.styleName,cloud:a.cloud,text:a.text}:null})()`);

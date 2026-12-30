@@ -279,7 +279,7 @@
 | `underline` 下底線〔首頁〕（共 2 處入口） | 通過 | 工具被處理（test/full-audit-test.js）；處理邏輯在 src/renderer/app.js 等 |
 | `zoomtool` 縮放工具〔首頁〕（共 2 處入口） | 通過 | 工具被處理（test/full-audit-test.js）；處理邏輯在 src/renderer/app.js 等 |
 
-## 7. C 標註屬性（屬性面板 prop-* + 原地編輯工具列 te-*）
+## 7. C 標註屬性（屬性面板 prop-*；原地編輯無浮動工具列）
 
 屬性依物件類型顯示（gating）：文字類才有背景色/行距/邊框，形狀類才有填滿，箭頭才有箭頭形式，表單欄位才有欄位屬性；不相關屬性不出現，避免「出現卻沒作用」的空包。全部隨選即時生效，無套用按鈕。
 
@@ -325,18 +325,7 @@
 | prop-bg 背景色 | 已修復 | src/renderer/app.js updateProps()/applyPropsNow()，input/change 隨選即時生效；_bgTouched 才寫入 bg，避免未碰就被預設色覆蓋 |
 | prop-bg-clear 無背景 | 已修復 | src/renderer/app.js updateProps()/applyPropsNow()，input/change 隨選即時生效；_bgTouched 才寫入 bg，避免未碰就被預設色覆蓋 |
 | prop-delete 刪除物件 | 通過 | src/renderer/app.js updateProps()/applyPropsNow()，input/change 隨選即時生效 |
-| 原地編輯工具列 te-font 字型 | 通過 | src/renderer/textedit.js applyStyle() 即時預覽 |
-| 原地編輯工具列 te-size 字級 | 通過 | src/renderer/textedit.js applyStyle() 即時預覽 |
-| 原地編輯工具列 te-b 粗體 | 通過 | src/renderer/textedit.js applyStyle() 即時預覽 |
-| 原地編輯工具列 te-i 斜體 | 通過 | src/renderer/textedit.js applyStyle() 即時預覽 |
-| 原地編輯工具列 te-u 底線 | 通過 | src/renderer/textedit.js applyStyle() 即時預覽 |
-| 原地編輯工具列 te-color 顏色 | 通過 | src/renderer/textedit.js applyStyle() 即時預覽 |
-| 原地編輯工具列 te-al 靠左 | 通過 | src/renderer/textedit.js applyStyle() 即時預覽 |
-| 原地編輯工具列 te-ac 置中 | 通過 | src/renderer/textedit.js applyStyle() 即時預覽 |
-| 原地編輯工具列 te-ar 靠右 | 通過 | src/renderer/textedit.js applyStyle() 即時預覽 |
-| 原地編輯工具列 te-lh 行距 | 已修復 | src/renderer/textedit.js applyStyle() 即時預覽 |
-| 原地編輯工具列 te-del 刪除區塊 | 通過 | src/renderer/textedit.js applyStyle() 即時預覽 |
-| 原地編輯工具列 te-done 完成（Esc） | 通過 | src/renderer/textedit.js applyStyle() 即時預覽 |
+| 原地編輯浮動工具列（te-*） | 移除 | wang 2026-12-30：編輯時礙事；字型 prop-font/字級 prop-size/粗斜底線 prop-bold·italic·underline/顏色 prop-color/背景 prop-bg·prop-bg-clear/邊框 prop-border-on·prop-border-color·prop-lw/對齊 prop-align/行距 prop-ls/刪除 prop-delete 一律右側屬性面板，完成用 Esc 或點外面；test/ui-remove-textedit-toolbar-test.js 真實滑鼠驗證 |
 
 ## 8. D 格式/ribbon 控制（opt-* / fmt-* / 縮放與狀態列）
 
@@ -592,7 +581,7 @@
 | 項目 | 狀態 | 證據 |
 |---|---|---|
 | textblock 背景色（prop-bg） | 已修復 | src/renderer/app.js _bgTouched 寫入 bg，繪製讀 a.bg |
-| textblock 行距（prop-ls / te-lh） | 已修復 | lineSpacing 與 lineHeight 同步寫入 |
+| textblock 行距（prop-ls） | 已修復 | lineSpacing 與 lineHeight 同步寫入 |
 | textblock 框線寬（prop-lw，文字類標「邊框線寬」） | 已修復 | app.js hasLw 含文字類，滑桿+數值同步 |
 | 覆蓋改字原地編輯 | 已修復 | src/renderer/textedit.js openInlineCover()，原文預填、commit 成 textblock，不跳對話框 |
 | 右鍵「編輯文字」/雙擊再編輯 | 已修復 | src/renderer/ux.js annMenuItems() + dblclick inlineEditAnn()，保留原類型與樣式 |

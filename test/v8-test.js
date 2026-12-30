@@ -150,6 +150,63 @@ function pageContent(doc, pageIdx) {
     outShapes[0].bbox[0] === srcShapes[0].bbox[0] + 20,
     JSON.stringify(outShapes[0] && [outShapes[0].stroke, outShapes[0].bbox]));
 
+  /* ---- #406 CAD CTM 線條存檔重開：移動/改色/粗細/刪除無殘留 ---- */
+  const cadDoc = await L.PDFDocument.create();
+  const cadPage = cadDoc.addPage([595, 842]);
+  const cadStream = cadDoc.context.flateStream(
+    'q 0.2 0 0 0.2 0 0 cm 1 0 0 RG 5 w 500 3500 m 1500 3500 l S ' +
+    '0 0 1 RG 500 3000 m 1500 3000 l S Q');
+  cadPage.node.set(L.PDFName.of('Contents'),
+    cadDoc.context.register(cadStream));
+  const cadBytes = await cadDoc.save();
+  const cadOut = await ExportCore.buildPdf({
+    PDFLib: L, fontkit, fontBytes,
+    sources: [cadBytes], sourceFields: [[]],
+    pages: [{ src: 0, srcIndex: 0, w: 595, h: 842, anns: [],
+      vectorEdits: [
+        { index: 0, dx: 10, dy: -20, stroke: '#00aa00', lineWidth: 3 },
+        { index: 1, delete: true }
+      ] }],
+    formValues: {}, metadata: {}, flattenForms: true
+  });
+  const cadReopen = await L.PDFDocument.load(cadOut);
+  const cadShapes = V8.parseVectorPaths(pageContent(cadReopen, 0));
+  check('#406 存檔重開 CTM 線移動改色粗細', cadShapes.length === 1 &&
+    cadShapes[0].bbox.join() === '110,680,200,0' &&
+    Math.abs(cadShapes[0].stroke[1] - 170 / 255) < 0.02 &&
+    cadShapes[0].lineWidth === 3,
+    JSON.stringify(cadShapes.map(s => [s.bbox, s.stroke, s.lineWidth])));
+  check('#406 存檔重開刪除無殘留', !pageContent(cadReopen, 0).includes('1500 3000'));
+
+  /* ---- #406 圓形填充/不透明度/端點存檔重開一致 ---- */
+  const circDoc = await L.PDFDocument.create();
+  const circPage = circDoc.addPage([595, 842]);
+  const circStream = circDoc.context.flateStream(
+    '0 0 0 RG 1 w 200 500 m 200 555 245 600 300 600 c ' +
+    '355 600 400 555 400 500 c 400 445 355 400 300 400 c ' +
+    '245 400 200 445 200 500 c h S');
+  circPage.node.set(L.PDFName.of('Contents'),
+    circDoc.context.register(circStream));
+  const circBytes = await circDoc.save();
+  const circOut = await ExportCore.buildPdf({
+    PDFLib: L, fontkit, fontBytes,
+    sources: [circBytes], sourceFields: [[]],
+    pages: [{ src: 0, srcIndex: 0, w: 595, h: 842, anns: [],
+      vectorEdits: [{ index: 0, stroke: '#ff0000', fill: '#ffee58',
+        paint: 'fillStroke', lineWidth: 4, opacity: 0.5, dx: 10, dy: 5 }] }],
+    formValues: {}, metadata: {}, flattenForms: true
+  });
+  const circReopen = await L.PDFDocument.load(circOut);
+  const circShapes = V8.parseVectorPaths(pageContent(circReopen, 0));
+  const circRes = circReopen.getPage(0).node.Resources();
+  const circEgs = circRes && circRes.lookup(L.PDFName.of('ExtGState'));
+  check('#406 圓形存檔重開填充/不透明度/寬度一致',
+    circShapes.length === 1 && circShapes[0].paint === 'fillStroke' &&
+    Math.abs(circShapes[0].opacity - 0.5) < 0.01 &&
+    circShapes[0].lineWidth === 4 && circShapes[0].bbox[0] === 210 &&
+    !!(circEgs && circEgs.lookup(L.PDFName.of('PWDV50'))),
+    JSON.stringify(circShapes.map(x => [x.paint, x.opacity, x.lineWidth, x.bbox])));
+
   /* ---- 條碼/圖片欄位存檔重開 ---- */
   const fdoc = await L.PDFDocument.create();
   fdoc.registerFontkit(fontkit);

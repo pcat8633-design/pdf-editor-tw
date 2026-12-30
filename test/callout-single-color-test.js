@@ -24,10 +24,10 @@ check('新建標註邊框色=樣式色（單頁/雙頁/分割）',
   (app.match(/borderColor: cst\.color/g) || []).length === 3 &&
   (app3.match(/borderColor: cst\.color/g) || []).length === 1);
 check('畫面圖框用主色繪製', app.includes("ctx.strokeStyle = col; // #341"));
-check('原地編輯標註不顯示邊框色選擇',
-  te.includes("annType === 'callout' ? '' : '<input class=\"te-border\""));
-check('原地編輯改色同步邊框',
-  te.includes("annType === 'callout' && style.borderColor !== 'none') style.borderColor = style.color"));
+check('原地編輯無浮動工具列（改色走屬性面板單一顏色）',
+  !te.includes('te-toolbar') && !te.includes('te-border') && !te.includes('te-color'));
+check('原地編輯保留標註圖框與箭頭同色',
+  te.includes("block.ann.borderColor === 'none' ? 'none'"));
 check('英俄字典同步新文字',
   i18n.includes('"箭頭、引線與圖框共用同一個顏色": "One color for the arrow, leader line and frame"') &&
   i18n.includes('"箭頭、引線與圖框共用同一個顏色": "Один цвет для стрелки, выноски и рамки"') &&

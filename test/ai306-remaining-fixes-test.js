@@ -84,9 +84,10 @@ check('格線傳入 collectSegments 的 groupTextBlocks',
 check('格線加入排版障礙（kind line，inTable 可判定）',
   agent.includes("kind: 'line'") &&
   agent.includes('pageLayoutObstacles(pi, pg, grid)'));
-check('深底自動反白字（亮度 <140 用白字）',
-  /lum\s*<\s*140\s*\?\s*'#ffffff'\s*:\s*'#000000'/.test(agent) &&
-  agent.includes('0.299 * bgRgb[0]'));
+check('#408 譯文用原文字顏色、底色透明（取不到才備援並標記）',
+  agent.includes('pickTextAndBackgroundColors') &&
+  agent.includes('color: textColor, origColor, colorFallback') &&
+  agent.includes("bg: 'transparent', coverColor: bg"));
 check('譯文字色不再寫死黑色',
   !/color:\s*'#000000',\s*align:/.test(agent));
 check('底色取樣框內縮避開相鄰色塊/格線',

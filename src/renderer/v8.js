@@ -605,8 +605,8 @@ async function buildContentTreePane(pageIdx) {
   if (!pg.blank && !pg.imageDataUrl) {
     try {
       const content = await pageContentString(pg);
-      const limit = (prefs().contentStreamLimitMB || 4) * 1024 * 1024;
-      tree = V8.buildContentTree(content.slice(0, limit));
+      /* #406 不截斷內容串流：CAD 大圖截斷後後半線條不在清單、也選不到。 */
+      tree = V8.buildContentTree(content);
     } catch (e) { /* ignore */ }
   }
   const edits = pg.vectorEdits || [];
@@ -632,7 +632,7 @@ async function buildContentTreePane(pageIdx) {
     (annRows || '<p class="hint" style="padding-left:22px">本頁尚無註解物件。</p>') +
     '<div id="v8-shape-editor"></div>' +
     '<p class="hint">向量編輯直接改寫頁面內容串流（另存時生效）：直線/矩形/多邊形/折線/' +
-    '曲線路徑可刪除、改色、改線寬、移動、改端點。限制：表單物件（Form XObject）內的' +
+    '曲線路徑可刪除、移動、改色、改粗細、改端點，移走/刪除原處無殘留。限制：表單物件（Form XObject）內的' +
     '圖形不在頁面串流、無法在此編輯；含裁切/虛線/混色的路徑改寫後不保留該效果。</p>';
   box.querySelectorAll('[data-content-ann]').forEach(el =>
     el.addEventListener('click', () => {
@@ -661,37 +661,42 @@ function renderShapeEditor(pg, sh) {
       esc(existing.stroke || V8.rgbArrToHex(sh.stroke)) + '">' +
     '<label>填色</label><input id="v8-sh-fill" type="color" value="' +
       esc(existing.fill || V8.rgbArrToHex(sh.fill)) + '"></div>' +
-    '<div class="row"><label>線寬</label><input id="v8-sh-lw" type="number" step="0.5" value="' +
-      (existing.lineWidth != null ? existing.lineWidth : sh.lineWidth) + '"></div>' +
+    '<div class="row"><label>粗細 pt</label><input id="v8-sh-lw" type="number" step="0.25" min="0.1" value="' +
+      Math.round((existing.lineWidth != null ? existing.lineWidth : sh.lineWidth) * 100) / 100 + '"></div>' +
     '<div class="row"><label>移動 dx</label><input id="v8-sh-dx" type="number" value="' +
       (existing.dx || 0) + '"><label>dy</label><input id="v8-sh-dy" type="number" value="' +
       (existing.dy || 0) + '"></div>' +
     (endPts.length && endPts.length <= 12
       ? '<p class="hint">端點座標（PDF pt）：</p>' + endPts.map((p, i) =>
         '<div class="row"><label>點 ' + (i + 1) + '</label>' +
-        '<input class="v8-sh-px" type="number" step="1" value="' + Math.round(p[0]) + '">' +
-        '<input class="v8-sh-py" type="number" step="1" value="' + Math.round(p[1]) + '"></div>').join('')
+        '<input class="v8-sh-px" type="number" step="1" value="' + (Math.round(p[0] * 100) / 100) + '">' +
+        '<input class="v8-sh-py" type="number" step="1" value="' + (Math.round(p[1] * 100) / 100) + '"></div>').join('')
       : '') +
      '<div class="row">' +
     '<button type="button" id="v8-sh-delete">刪除此形狀</button>' +
     '<button type="button" id="v8-sh-clear">取消編輯</button></div>' +
      '<p class="hint">改色/線寬/移動隨選即時預覽；存檔寫入內容串流，原圖形真改寫，不是疊加註解。限制：Form XObject 內圖形、裁切路徑、圖層/混色效果不支援編輯。</p>';
+  let histPushed = false;
   const setEdit = (edit, keepPane) => {
-    B.pushHistory();
+    if (!histPushed) { B.pushHistory(); histPushed = true; }
     const prev = (pg.vectorEdits || []).find(e => e.index === sh.index) || {};
     pg.vectorEdits = (pg.vectorEdits || []).filter(e => e.index !== sh.index);
     if (edit) pg.vectorEdits.push(Object.assign({}, prev, edit, { index: sh.index }));
     B.markDirty();
     if (B.selectVector) B.selectVector(B.pages.indexOf(pg), sh);
+    if (B.updateProps) B.updateProps();
     if (!keepPane) buildContentTreePane(B.pages.indexOf(pg));
     else if (B.drawOverlay) B.drawOverlay();
   };
   const applyNow = () => {
     const px = [...document.querySelectorAll('.v8-sh-px')];
     const py = [...document.querySelectorAll('.v8-sh-py')];
-    const points = px.length
+    let points = px.length
       ? px.map((el, i) => [parseFloat(el.value) || 0, parseFloat(py[i].value) || 0])
       : null;
+    if (points && endPts.length === points.length &&
+        points.every((p, i) => Math.abs(p[0] - endPts[i][0]) < 0.01 &&
+          Math.abs(p[1] - endPts[i][1]) < 0.01)) points = null;
     const edit = {
       stroke: $('#v8-sh-stroke').value,
       fill: $('#v8-sh-fill').value,
@@ -701,15 +706,19 @@ function renderShapeEditor(pg, sh) {
     };
     if (points) edit.points = points;
     setEdit(edit, true);
-    B.status('向量形狀 ' + (sh.index + 1) + ' 已即時預覽，存檔時寫入內容串流');
+    B.status('向量線條 ' + (sh.index + 1) + ' 已即時預覽（原處無殘留），存檔時真改寫');
   };
+  /* #406 即時同步：input 就套用（不必等失焦），右側面板同步更新 */
   ['#v8-sh-stroke','#v8-sh-fill','#v8-sh-lw','#v8-sh-dx','#v8-sh-dy']
-    .forEach(sel => { const el = $(sel); if (el) el.addEventListener('change', applyNow); });
+    .forEach(sel => { const el = $(sel); if (el) {
+      el.addEventListener('input', applyNow);
+      el.addEventListener('change', applyNow); } });
   document.querySelectorAll('.v8-sh-px,.v8-sh-py')
-    .forEach(el => el.addEventListener('change', applyNow));
+    .forEach(el => { el.addEventListener('input', applyNow);
+      el.addEventListener('change', applyNow); });
   $('#v8-sh-delete').addEventListener('click', () => {
     setEdit({ delete: true });
-    B.status('向量形狀 ' + (sh.index + 1) + ' 已標記刪除，另存時自內容串流移除');
+    B.status('向量線條 ' + (sh.index + 1) + ' 已刪除（原處無殘留），存檔時真移除；Ctrl+Z 可復原');
   });
   $('#v8-sh-clear').addEventListener('click', () => {
     setEdit(null);

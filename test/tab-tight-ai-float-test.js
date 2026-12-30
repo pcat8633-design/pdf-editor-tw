@@ -47,14 +47,16 @@ check('釘選狀態切換＋選擇記住（aiDockPinned localStorage）',
   shell.includes("pin.setAttribute('aria-pressed', aiDockPinned ? 'true' : 'false')"));
 check('移開/點文件區自動收合、滑過 AI 入口浮出',
   shell.includes("aiDock.addEventListener('mouseleave', scheduleAiHide)") &&
-  shell.includes("$('#viewer-wrap').addEventListener('mousedown', hideAiDockAuto)") &&
+  shell.includes("document.addEventListener('pointerdown'") &&
+  shell.includes('hideAiDockAuto();') &&
   shell.includes('button[data-side="ai"]') &&
   shell.includes('aiDock.hidden = false'));
 check('打字中/操作中不收合（焦點在輸入欄或對話框開著）',
   shell.includes('function aiDockBusy()') &&
   shell.includes('/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)') &&
   shell.includes("const modal = $('#modal-back')") &&
-  shell.includes('if (aiDockPinned || !aiDock || aiDock.hidden || aiDockBusy()) return;'));
+  /* #414：已擺放浮動視窗/拖移中同樣不自動收合，未擺放浮動照舊 */
+  shell.includes('if (aiDockPinned || aiWinPlaced() || aiWinOp || !aiDock || aiDock.hidden || aiDockBusy()) return;'));
 check('Esc 可關浮動面板（釘選且焦點不在面板內不誤關）',
   shell.includes("if (e.key !== 'Escape' || !aiDock || aiDock.hidden) return;") &&
   shell.includes('if (aiDockPinned && !focusInDock) return;'));

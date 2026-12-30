@@ -32,11 +32,13 @@ assert(Math.abs(horiz.angle) < 1 && horiz.w >= 70 && horiz.h < 25,
 const vert = blocks.find(b => b.text.includes('垂直'));
 assert(Math.abs(vert.angle - 90) < 1 && vert.h > 55 && vert.w < 25,
   '垂直標籤 bbox 直立 ' + vert.w + 'x' + vert.h);
-/* 接線：agent 傳 coverPolys、畫面與存檔以多邊形遮、取不到底色不透明 */
+/* 接線：agent 傳 coverPolys、畫面與存檔以多邊形遮；#408 取不到
+   底色回 null 不預設白色，譯文底色透明只換字色 */
 const agent = fs.readFileSync('src/renderer/translate-replace.js', 'utf8');
 const app = fs.readFileSync('src/renderer/app.js', 'utf8');
 const exp = fs.readFileSync('src/export-core.js', 'utf8');
 assert(agent.includes('coverPolys:') && agent.includes('origAngle:'));
-assert(!agent.includes("return 'transparent'"), 'sampleBg 不再回透明');
+assert(agent.includes("bg: 'transparent'") && agent.includes('coverColor: bg'),
+  '#408 譯文透明底、取樣色只供遮原文');
 assert(app.includes('a.coverPolys') && exp.includes('drawCoverPolys'));
 console.log('translate-rotated-overlap: all passed');

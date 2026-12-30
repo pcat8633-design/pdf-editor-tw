@@ -147,7 +147,7 @@ app.whenReady().then(async () => {
   const modalText = await js(`(()=>{const t=document.querySelector('.te-editor');
     if(t){t.innerText='紫色雲標註';t.dispatchEvent(new Event('input',{bubbles:true}));}return !!t})()`);
   ok(modalText, '拖框後原地文字輸入');
-  await js(`document.querySelector('.te-done').click()`);
+  await js(`document.querySelector('.te-editor').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`); // 無浮動工具列，Esc 完成
   await sleep(600);
   const ann = await js(`(()=>{const a=window.AppBridge.pages[0].anns.find(x=>x.type==='callout');
     return a?{style:a.styleName,cloud:a.cloud,fill:a.fill,text:a.text,pts:a.points}:null})()`);

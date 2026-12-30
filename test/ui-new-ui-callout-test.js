@@ -80,20 +80,21 @@ app.whenReady().then(async () => {
   ok(await js(`window.AppBridge.pages[0].anns[0].leaderStyle`) === 'dashed', '引線虛線即時寫入');
   ok(await hash() !== prev, '引線線型畫面變化');
 
-  /* 原地工具列箭頭控制 */
+  /* 無浮動工具列：原地編輯不出現工具列，箭頭樣式改右側屬性面板 */
   await js(`window.AppBridge.inlineEditAnn(0, window.AppBridge.pages[0].anns[0], {})`);
   await sleep(600);
-  ok(await js(`!!document.querySelector('.te-arrow-style')`), '原地工具列有箭頭樣式');
-  await js(`(()=>{const el=document.querySelector('.te-arrow-style');el.value='dot';
-    el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  await sleep(300);
-  ok(await js(`window.AppBridge.pages[0].anns[0].arrowStyle`) === 'dot',
-    '原地工具列選圓點即時寫回');
-  ok(await js(`!!document.querySelector('.te-al svg use')`), '對齊圖示為 SVG 圖示');
-  await js(`document.querySelector('.te-done').click()`);
+  ok(await js(`!!document.querySelector('.te-editor') &&
+    !document.querySelector('.te-toolbar')`), '原地編輯無浮動工具列');
+  await js(`document.querySelector('.te-editor')
+    .dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
   await sleep(500);
+  await js(`(()=>{const a=window.AppBridge.pages[0].anns[0];
+    window.AppBridge.selectedId=a.id;window.AppBridge.updateProps();})()`);
+  ok(await js(`!!document.getElementById('prop-arrow-style') &&
+    !!document.getElementById('prop-align')`), '屬性面板有箭頭樣式與對齊控制');
+  await setProp('prop-arrow-style', 'dot');
   ok(await js(`window.AppBridge.pages[0].anns[0].arrowStyle`) === 'dot',
-    '完成後箭頭樣式保留');
+    'Esc 完成後屬性面板選圓點即時寫回');
 
   /* 右鍵選單有箭頭項目 */
   await js(`(()=>{const a=window.AppBridge.pages[0].anns[0];

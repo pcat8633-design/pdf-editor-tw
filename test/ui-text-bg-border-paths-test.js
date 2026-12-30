@@ -1,4 +1,4 @@
-/* #90 所有編輯文字路徑：原地工具列背景色/透明＋邊框，逐路徑實測。
+/* #90 所有編輯文字路徑：無浮動工具列，Esc 完成後右側屬性面板背景色/透明＋邊框，逐路徑實測。
    執行：xvfb-run -a npx electron --no-sandbox test/ui-text-bg-border-paths-test.js */
 const { app, BrowserWindow, ipcMain } = require('electron');
 const fs = require('fs'); const path = require('path');
@@ -58,28 +58,41 @@ app.whenReady().then(async () => {
   async function waitFor(c, t = 25000) { const t0 = Date.now();
     while (Date.now() - t0 < t) { try { if (await ev(c)) return true; } catch (e) {} await sleep(150); }
     return false; }
-  // 在已開啟的原地編輯器設定背景+邊框，驗即時樣式後完成
+  // 無浮動工具列：Esc 完成編輯，選取結果區塊後在右側屬性面板
+  // 設定背景+邊框（prop-bg/prop-bg-clear/prop-border-on/
+  // prop-border-color 或標註 prop-color/prop-lw），驗寫入 ann
   const setBgBorder = (bg, border, width) => ev(`(()=>{
-    const tb=document.querySelector('.te-toolbar');
-    if(!tb) return {ok:false};
-    const has=!!tb.querySelector('.te-bg')&&!!tb.querySelector('.te-bg-none')&&
-      !!tb.querySelector('.te-border-on')&&!!(tb.querySelector('.te-border')||tb.querySelector('.te-color'))&&
-      !!tb.querySelector('.te-border-w');
-    const bgI=tb.querySelector('.te-bg');
-    if(${JSON.stringify(bg)}==='transparent') tb.querySelector('.te-bg-none').click();
-    else { bgI.value=${JSON.stringify(bg)}; bgI.dispatchEvent(new Event('input',{bubbles:true})); }
-    const bI=tb.querySelector('.te-border')||tb.querySelector('.te-color');
-    bI.value=${JSON.stringify(border)}; bI.dispatchEvent(new Event('input',{bubbles:true}));
-    const wI=tb.querySelector('.te-border-w');
-    wI.value=${JSON.stringify(String(width))}; wI.dispatchEvent(new Event('input',{bubbles:true}));
-    const wrap=document.querySelector('.te-wrap');
-    const cs=getComputedStyle(wrap);
-    const out={has,bg:cs.backgroundColor,borderColor:cs.borderTopColor,
-      borderWidth:cs.borderTopWidth,borderStyle:cs.borderTopStyle,
-      toolbarBg:getComputedStyle(tb).backgroundColor,
-      toolbarBorder:getComputedStyle(tb).borderTopStyle};
-    tb.querySelector('.te-done').click();
-    return out;})()`);
+    const noToolbar=!document.querySelector('.te-toolbar');
+    const ed=window.TextEdit.editor;
+    const annId=ed&&ed.ann?ed.ann.id:null;
+    const el=document.querySelector('.te-editor');
+    if(!el) return {ok:false,noToolbar};
+    // 原文/覆蓋路徑：沒改字 Esc 不產生區塊（點入看一眼不算編輯的原行為），
+    // 先改一個字產生區塊，樣式再走右側屬性面板
+    el.innerText=(el.innerText||'')+'X';
+    el.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    const anns=window.AppBridge.pages[0].anns;
+    const ann=annId?anns.find(x=>x.id===annId):anns[anns.length-1];
+    if(!ann) return {ok:false,noToolbar};
+    window.AppBridge.selectedId=ann.id; window.AppBridge.updateProps();
+    const has=noToolbar&&!!document.getElementById('prop-bg')&&
+      !!document.getElementById('prop-bg-clear')&&
+      !!document.getElementById('prop-border-on')&&
+      !!(document.getElementById('prop-border-color')||document.getElementById('prop-color'))&&
+      !!document.getElementById('prop-lw');
+    if(${JSON.stringify(bg)}==='transparent')
+      document.getElementById('prop-bg-clear').click();
+    else { const i=document.getElementById('prop-bg'); i.value=${JSON.stringify(bg)};
+      i.dispatchEvent(new Event('input',{bubbles:true})); }
+    const on=document.getElementById('prop-border-on');
+    if(on&&!on.checked) on.click();
+    const bI=document.getElementById('prop-border-color')||document.getElementById('prop-color');
+    bI.value=${JSON.stringify(border)};
+    bI.dispatchEvent(new Event('input',{bubbles:true}));
+    const wI=document.getElementById('prop-lw');
+    wI.value=${JSON.stringify(String(width))};
+    wI.dispatchEvent(new Event('input',{bubbles:true}));
+    return {has,bg:ann.bg,borderColor:ann.borderColor,lineWidth:ann.lineWidth};})()`);
   const annState = (pred) => ev(`(()=>{const a=window.AppBridge.pages[0].anns.find(${pred});
     return a?{type:a.type,bg:a.bg,borderColor:a.borderColor,lineWidth:a.lineWidth,fill:a.fill}:null;})()`);
   try {
@@ -91,18 +104,18 @@ app.whenReady().then(async () => {
 
     // 1 編輯原文
     await ev(`window.AppBridge.inlineEditAt(0, 80, 765, {})`);
-    await sleep(500);
+    await waitFor(`!!document.querySelector('.te-editor')`);
     let r = await setBgBorder('#ffee58', '#c62828', 3);
     await sleep(300);
     let a = await annState(`a=>a.type==='textblock'&&a.cover!==false`);
-    check('編輯原文：工具列背景/邊框即時+寫入',
-      r.has && r.bg === 'rgb(255, 238, 88)' && r.borderColor === 'rgb(198, 40, 40)' &&
+    check('編輯原文：無工具列，Esc 後屬性面板背景/邊框寫入',
+      r.has && r.bg === '#ffee58' && r.borderColor === '#c62828' &&
       a && a.bg === '#ffee58' && a.borderColor === '#c62828' && a.lineWidth === 3,
       JSON.stringify({ r, a }));
 
     // 2 覆蓋改字
     await ev(`window.AppBridge.inlineCoverAt(0, {x:60,y:715,w:220,h:20}, {})`);
-    await sleep(500);
+    await waitFor(`!!document.querySelector('.te-editor')`);
     r = await setBgBorder('#c8e6c9', '#2e7d32', 2);
     await sleep(300);
     a = await annState(`a=>a.type==='textblock'&&a.bg==='#c8e6c9'`);
@@ -141,8 +154,8 @@ app.whenReady().then(async () => {
       r = await setBgBorder(palette[i], '#6a1b9a', 2);
       await sleep(300);
       a = await annState(`a=>a.type===${JSON.stringify(type)}`);
-      check(type + ' 再編輯：工具列背景/邊框+寫入',
-        r.has && r.borderStyle === 'solid' && a && a.bg === palette[i] &&
+      check(type + ' 再編輯：無工具列，屬性面板背景/邊框寫入',
+        r.has && r.borderColor === '#6a1b9a' && a && a.bg === palette[i] &&
         a.borderColor === '#6a1b9a' && a.lineWidth === 2 &&
         (type !== 'callout' || a.fill === palette[i]),
         JSON.stringify({ r, a }));
@@ -152,28 +165,33 @@ app.whenReady().then(async () => {
     await ev(`window.AppBridge.inlineEditAnn(0,
       window.AppBridge.pages[0].anns.find(a=>a.type==='note'), {})`);
     await sleep(400);
-    r = await ev(`(()=>{const tb=document.querySelector('.te-toolbar');
-      tb.querySelector('.te-bg-none').click();
-      const on=tb.querySelector('.te-border-on');
-      on.checked=false; on.dispatchEvent(new Event('change',{bubbles:true}));
-      const cs=getComputedStyle(document.querySelector('.te-wrap'));
-      const out={bg:cs.backgroundColor,style:cs.borderTopStyle};
-      tb.querySelector('.te-done').click(); return out;})()`);
+    r = await ev(`(()=>{const noToolbar=!document.querySelector('.te-toolbar');
+      const wrapBg=getComputedStyle(document.querySelector('.te-wrap')).backgroundColor;
+      document.querySelector('.te-editor')
+        .dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      const ann=window.AppBridge.pages[0].anns.find(a=>a.type==='note');
+      window.AppBridge.selectedId=ann.id; window.AppBridge.updateProps();
+      document.getElementById('prop-bg-clear').click();
+      const on=document.getElementById('prop-border-on');
+      if(on&&on.checked) on.click();
+      return {noToolbar,wrapBg};})()`);
     await sleep(300);
     a = await annState(`a=>a.type==='note'`);
-    // 編輯期間不透明遮蓋防雙影（wang 12:53）；寫入的 bg 仍是 transparent
+    // 編輯期間不透明遮蓋防雙影（wang 12:53）；屬性面板透明寫入 bg=transparent
     check('便籤透明+無邊框寫入（編輯中遮蓋不透）',
-      r.bg !== 'rgba(0, 0, 0, 0)' && a && a.bg === 'transparent' && a.borderColor === 'none',
+      r.noToolbar && r.wrapBg !== 'rgba(0, 0, 0, 0)' &&
+      a && a.bg === 'transparent' && a.borderColor === 'none',
       JSON.stringify({ r, a }));
     // 還原便籤背景供存檔像素/內容檢查
     await ev(`(()=>{const a=window.AppBridge.pages[0].anns.find(x=>x.type==='note');
       a.bg='#b2dfdb'; a.borderColor='#00695c'; a.lineWidth=2;
       window.AppBridge.drawOverlay();})()`);
 
-    // #376 真實滑鼠選色：開全域選色器點色票，不得結束編輯、顏色即時套用
+    // #376 真實滑鼠選色：Esc 完成後在屬性面板開全域選色器點色票，顏色即時寫入
     const clickAt = async (sel) => {
       const pt = await ev(`(()=>{const e=document.querySelector(${JSON.stringify(sel)});
-        if(!e) return null; const r=e.getBoundingClientRect();
+        if(!e) return null; e.scrollIntoView({block:'center'});
+        const r=e.getBoundingClientRect();
         return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)};})()`);
       if (!pt) return false;
       wc.sendInputEvent({ type: 'mouseMove', x: pt.x, y: pt.y });
@@ -185,36 +203,39 @@ app.whenReady().then(async () => {
       return true;
     };
     await ev(`window.AppBridge.inlineNewText(0, 60, 700, {})`);
-    await sleep(400);
-    await ev(`document.querySelector('.te-editor').innerText='選色器路徑'`);
-    await clickAt('.te-toolbar .te-color');
+    await waitFor(`!!document.querySelector('.te-editor')`);
+    await ev(`(()=>{const e=document.querySelector('.te-editor');
+      e.innerText='ColorPickerTest';
+      e.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      const a=window.AppBridge.pages[0].anns.find(v=>v.text&&v.text.includes('ColorPickerTest'));
+      window.AppBridge.selectedId=a.id; window.AppBridge.updateProps();})()`);
+    await sleep(300);
+    await clickAt('#prop-color');
     const popOpen = await ev(`!!document.querySelector('.color-picker-pop')`);
     const cellColor = await ev(`(()=>{const c=[...document.querySelectorAll('.cp-cell')]
       .find(x=>x.dataset.color==='#d32f2f')||document.querySelectorAll('.cp-cell')[30];
       return c?c.dataset.color:null;})()`);
     await clickAt(`.cp-cell[data-color="${cellColor}"]`);
-    const afterColor = await ev(`(()=>{const ed=document.querySelector('.te-editor');
-      return {open:!!ed,color:ed?getComputedStyle(ed).color:null};})()`);
-    await clickAt('.te-toolbar .te-bg');
+    const afterColor = await ev(`(()=>{const a=window.AppBridge.pages[0].anns
+      .find(v=>v.text&&v.text.includes('ColorPickerTest'));
+      return {color:a?a.color:null,toolbar:!!document.querySelector('.te-toolbar')};})()`);
+    await clickAt('#prop-bg');
     const bgCell = await ev(`(()=>{const c=[...document.querySelectorAll('.cp-cell')]
       .find(x=>x.dataset.color==='#ffee58')||document.querySelectorAll('.cp-cell')[10];
       return c?c.dataset.color:null;})()`);
     await clickAt(`.cp-cell[data-color="${bgCell}"]`);
-    const afterBg = await ev(`(()=>{const w=document.querySelector('.te-wrap');
-      return {open:!!w,bg:w?getComputedStyle(w).backgroundColor:null};})()`);
-    const hexRgb = (h) => 'rgb(' + [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)).join(', ') + ')';
-    check('#376 選色器點色票不結束編輯、文字色即時套用',
-      popOpen && afterColor.open && afterColor.color === hexRgb(cellColor),
+    const afterBg = await ev(`(()=>{const a=window.AppBridge.pages[0].anns
+      .find(v=>v.text&&v.text.includes('ColorPickerTest'));
+      return {bg:a?a.bg:null};})()`);
+    check('#376 屬性面板選色器點色票文字色即時寫入、無工具列',
+      popOpen && afterColor.color === cellColor && !afterColor.toolbar,
       JSON.stringify({ popOpen, cellColor, afterColor }));
-    check('#376 選色器點色票背景色即時套用',
-      afterBg.open && afterBg.bg === hexRgb(bgCell),
-      JSON.stringify({ bgCell, afterBg }));
-    await ev(`document.querySelector('.te-toolbar .te-done').click()`);
-    await sleep(300);
+    check('#376 屬性面板選色器點色票背景色即時寫入',
+      afterBg.bg === bgCell, JSON.stringify({ bgCell, afterBg }));
     a = await ev(`(()=>{const x=window.AppBridge.pages[0].anns
-      .find(v=>v.text&&v.text.includes('選色器路徑'));
+      .find(v=>v.text&&v.text.includes('ColorPickerTest'));
       return x?{color:x.color,bg:x.bg}:null;})()`);
-    check('#376 完成後文字色/背景色寫入標註',
+    check('#376 文字色/背景色寫入標註',
       a && a.color === cellColor && a.bg === bgCell, JSON.stringify(a));
 
     // 畫面像素：新增文字背景在 overlay 真的有畫（取 ann 中心附近像素）

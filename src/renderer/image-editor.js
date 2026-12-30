@@ -33,7 +33,7 @@
   var S = {
     built: false, open: false, ann: null, onApply: null,
     origW: 0, origH: 0, tool: 'crop', dirty: false,
-    undoStack: [], redoStack: [], session: null,
+    undoStack: [], redoStack: [], session: null, origPixelHash: null,
     cropRect: null, drag: null, viewScale: 1, fitMode: true, calloutStyle: '紅色', calloutTarget: null,
     els: {}
   };
@@ -212,6 +212,12 @@
       ctx().clearRect(0, 0, c.width, c.height);
       ctx().drawImage(img, 0, 0);
       S.origW = c.width; S.origH = c.height;
+      /* #415 記開啟時像素指紋：套用時相同（含編輯後復原回原樣）
+         視為未修改，不寫回文件、不標 dirty。 */
+      S.origPixelHash = Core() && Core().pixelsHash
+        ? Core().pixelsHash(ctx().getImageData(0, 0, c.width, c.height).data,
+            c.width, c.height)
+        : null;
       resetAdjustSliders();
       el('ie-tol').value = 32; el('ie-tol-val').textContent = '32';
       el('ie-bg-hex').textContent = '尚未點選';
@@ -915,6 +921,15 @@
   function apply() {
     finalizeSession();
     var c = canvas();
+    /* #415 未修改就套用：不 pushHistory、不以重新編碼 PNG 覆寫、
+       不改尺寸，文件維持未修改（透明底也不會因重寫變白框）。 */
+    if (S.origPixelHash && Core() && Core().pixelsHash &&
+        Core().pixelsHash(ctx().getImageData(0, 0, c.width, c.height).data,
+          c.width, c.height) === S.origPixelHash) {
+      status('圖片未修改，未寫回文件');
+      close(true);
+      return;
+    }
     var dataUrl = c.toDataURL('image/png');
     var ratioX = S.origW ? c.width / S.origW : 1;
     var ratioY = S.origH ? c.height / S.origH : 1;

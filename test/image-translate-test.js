@@ -26,5 +26,5 @@ const fs=require('fs'); const agent=fs.readFileSync('src/renderer/translate-repl
 ok(agent.includes('imageTranslateItems')&&agent.includes('ocrRecognize'),'agent ocr wiring');
 ok(agent.includes('visionCapability')&&agent.includes('parseVisionOcrItems'),'agent vision wiring');
 ok(!agent.includes('掃描件無文字層無法定位取代，請先 OCR'),'old block removed');
-ok(agent.includes("preserveBackground: p.source !== 'image'"),'image cover persists');
+ok(agent.includes('preserveBackground: true') && agent.includes("bg: 'transparent'"),'#408 image source also transparent bg, tight cover only');
 console.log('image-translate '+n+' passed');

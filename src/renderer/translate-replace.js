@@ -712,6 +712,7 @@ async function runTranslateReplace() {
   B.pushHistory(); // 整批一次 undo
   try {
     const byPage = {};
+    let colorFallbackCount = 0;
     applyPicks.forEach(p => { (byPage[p.page] = byPage[p.page] || []).push(p); });
     Object.keys(byPage).forEach(pi => {
       const pg = B.pages[Number(pi)];
@@ -719,9 +720,11 @@ async function runTranslateReplace() {
       pg.anns = (pg.anns || []).filter(a =>
         !(a.type === 'textblock' && byPage[pi].some(p => overlaps(a, p))));
     });
-    // 底色保留（wang 截圖：警告框淺橘底被譯文白底蓋掉、表格線被遮）：
-    // 取樣原文區塊底色，畫面以取樣色遮舊字；存檔真刪除成功後不畫底色矩形，
-    // 原警告框/表格底色與框線原樣保留。eraseRect 緊貼文字，不外擴蓋框線。
+    // #408 原底色不動、譯文用原文字顏色（wang：把翻譯後的文字按照
+    // 原來的文字顏色貼回去就好，無白色或其他色塊）：同一批像素取
+    // 原底色（只供預覽/舊字刪不掉時緊貼遮原文）與原字色（譯文用）；
+    // 譯文區塊本身 bg 透明，存檔真刪除後不畫任何矩形。取不到原字色
+    // 才用可讀備援色，區塊標 colorFallback 並在完成訊息明說段數。
     const bgByPage = {};
     for (const pi of Object.keys(byPage)) {
       try {
@@ -729,13 +732,13 @@ async function runTranslateReplace() {
         bgByPage[pi] = canvas;
       } catch (e) { bgByPage[pi] = null; }
     }
-    const sampleBg = (p) => {
+    const sampleColors = (p) => {
       const pg0 = B.pages[p.page] || {};
       const canvas = bgByPage[p.page];
-      if (!canvas) return '#ffffff'; // 取不到底色也要遮原文，不可透明放任重疊
+      if (!canvas) return null; // #408 取不到不預設白色（白塊就是這樣來的）
       const ctx = canvas.getContext('2d');
       const H = canvas.height;
-      const counts = new Map();
+      const samples = [];
       const orc = p.origRect || p;
       /* CropBox 原點：renderPageToCanvas 是裁切後畫布，取樣座標先扣原點 */
       const dimsBg = (B.sources[pg0.src] && B.sources[pg0.src].dims &&
@@ -767,57 +770,54 @@ async function runTranslateReplace() {
         Math.min(2, Math.floor(orc.w / 6), Math.floor(orc.h / 6)));
       const x0 = Math.max(0, Math.floor(bx0 - oxBg) + inset), x1 = Math.min(canvas.width - 1, Math.ceil(bx1 - oxBg) - inset);
       const y0 = Math.max(0, Math.floor(H - (by1 - oyBg)) + inset), y1 = Math.min(H - 1, Math.ceil(H - (by0 - oyBg)) - inset);
-      if (x1 <= x0 || y1 <= y0) return '#ffffff';
+      if (x1 <= x0 || y1 <= y0) return null;
       let data;
       try { data = ctx.getImageData(x0, y0, x1 - x0 + 1, y1 - y0 + 1).data; }
-      catch (e) { return '#ffffff'; }
+      catch (e) { return null; }
       const W = x1 - x0 + 1;
-      for (let yy = 0; yy <= y1 - y0; yy += 2) for (let xx = 0; xx < W; xx += 2) {
+      for (let yy = 0; yy <= y1 - y0; yy++) for (let xx = 0; xx < W; xx++) {
         if (!inPolys(x0 + xx + oxBg, oyBg + (H - (y0 + yy)))) continue;
         const i = (yy * W + xx) * 4;
-        const r = data[i], g = data[i + 1], b = data[i + 2];
-        if (r < 40 && g < 40 && b < 40) continue; // 文字筆畫不算底色
-        const key = [r, g, b].map(v => Math.round(v / 8) * 8).join(',');
-        counts.set(key, (counts.get(key) || 0) + 1);
+        /* #408 深色也要計票：黑底區跳過深色只剩筆畫，眾數變灰/白。
+           背景佔面積多數，眾數即原底色；筆畫色群即原文字顏色。
+           逐像素取樣，小字筆畫核心才取得到原色而非反鋸齒色。 */
+        samples.push([data[i], data[i + 1], data[i + 2]]);
       }
-      let best = null, bestN = 0;
-      counts.forEach((n, key) => { if (n > bestN) { bestN = n; best = key; } });
-      if (!best) return '#ffffff';
-      const [r, g, b] = best.split(',').map(Number);
-      if (r > 248 && g > 248 && b > 248) return '#ffffff'; // 白底逐行緊貼遮舊字，存檔真刪除後不畫
-      return '#' + [r, g, b].map(v => Math.min(255, v).toString(16).padStart(2, '0')).join('');
+      return Core.pickTextAndBackgroundColors
+        ? Core.pickTextAndBackgroundColors(samples) : null;
     };
     applyPicks.forEach(p => {
       const plan = p.layout || { x: p.x, y: p.y, w: p.w, h: p.h,
         size: Core.fitFontSize(p.fontSize, p.translated, p.w, p.h, p.lineHeight),
         lineHeight: p.lineHeight || 1.3 };
       const orc = p.origRect || p;
-      /* 深底自動反白字（#306）：藍底白字標題列譯文寫死黑字會變
-         藍底黑字看不清；依取樣底色亮度決定字色。 */
-      const bg = sampleBg(p);
-      const bgRgb = /^#([0-9a-f]{6})$/i.test(bg)
-        ? [0, 2, 4].map(i => parseInt(bg.slice(1 + i, 3 + i), 16))
-        : [255, 255, 255];
-      const lum = 0.299 * bgRgb[0] + 0.587 * bgRgb[1] + 0.114 * bgRgb[2];
+      /* #408 譯文用原文字顏色、底色透明不貼色塊；原底色另存
+         coverColor，只供預覽/舊字刪不掉時緊貼遮原文。取不到原字色
+         才用備援色（colorFallback 標記＋完成訊息明說）。 */
+      const sampled = sampleColors(p);
+      const bg = sampled ? sampled.backgroundColor : null;
+      const textColor = sampled ? sampled.textColor : '#000000';
+      const origColor = sampled ? sampled.originalTextColor : null;
+      const colorFallback = !origColor;
+      if (colorFallback) colorFallbackCount++;
       B.addAnnNoHistory({ type: 'textblock',
         x: plan.x, y: plan.y, w: plan.w, h: plan.h,
         text: (plan.lines && plan.lines.length) ? plan.lines.join('\n') : p.translated,
         size: plan.size,
-        color: lum < 140 ? '#ffffff' : '#000000',
+        color: textColor, origColor, colorFallback,
         align: 'left', lineHeight: plan.lineHeight,
         lineSpacing: plan.lineHeight,
         /* #151 譯文不繼承斜體：中文無斜體字面，存檔以剪切矩陣模擬
            會讓字形歪斜（畫面正常、重開才歪）；粗體維持層級感。 */
         bold: !!p.bold || (p.fontSize || 0) >= 15, italic: false,
         fontFamily: 'jhenghei', cover: true,
-        bg, preserveBackground: p.source !== 'image',
+        bg: 'transparent', coverColor: bg,
+        preserveBackground: true,
         coverPolys: (p.coverPolys && p.coverPolys.length) ? p.coverPolys : null,
         origAngle: p.angle || 0,
         imageSource: p.source === 'image',
-        /* 白底貼合文字：逐行緊貼遮蓋，不用整塊框（遮分隔線/表格線/框線） */
-        coverRects: p.source === 'image'
-          ? [{ x: orc.x - 1, y: orc.y - 1, w: orc.w + 2, h: orc.h + 2 }]
-          : (p.lines && p.lines.length)
+        /* 緊貼原文逐行遮蓋（原底色），不用整塊譯文框、不外擴溢出標籤 */
+        coverRects: (p.lines && p.lines.length)
           ? p.lines.map(l => {
               const cx = Math.max(orc.x, l.x);
               const cy = Math.max(orc.y, l.y - (l.size || p.fontSize) * 0.22);
@@ -826,13 +826,16 @@ async function runTranslateReplace() {
                 h: Math.max(0, Math.min(orc.y + orc.h,
                   l.y + (l.size || p.fontSize)) - cy) };
             }).filter(r => r.w > 0 && r.h > 0)
-          : null,
+          : [{ x: orc.x, y: orc.y, w: orc.w, h: orc.h }],
         eraseRect: { x: orc.x, y: orc.y, w: orc.w, h: orc.h },
         origText: p.orig, translatedByAgent: true }, p.page); // 旗標名保留相容舊文件
     });
     B.drawOverlay(); B.buildAnnotList();
     trStatus('已取代 ' + applyPicks.length + ' 段。存檔時舊英文真移除；' +
       '不滿意按一次 Ctrl+Z 整批復原。' +
+      (colorFallbackCount
+        ? '其中 ' + colorFallbackCount +
+          ' 段取不到原文字顏色，已用可讀備援色。' : '') +
       (overflowPicks.length
         ? '另有 ' + overflowPicks.length +
           ' 段排版放不下已跳過（保留在預覽，未壓到圖片或線條），縮短譯文後可再執行。'

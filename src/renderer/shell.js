@@ -422,6 +422,175 @@
   try { aiDockPinned = localStorage.getItem('aiDockPinned') !== '0'; } catch (e) { /* 無法讀取時預設釘選 */ }
   let aiHideTimer = null;
   let aiDockClickAt = 0;
+  /* AI 結果面板浮動視窗化（#414，wang 任務5）：未釘選可拖標題列移動、
+     四邊＋四角拉伸，內容依面積比例等比例縮放（80%–150%），最大化／
+     還原像一般視窗，位置大小記住。釘選時拖標題列或抓邊＝撕下成浮動
+     視窗；未擺放過的浮動維持原自動收合，一旦明確拖移／拉伸／最大化
+     擺放就不再自動收合（直到關閉或重新釘選）。 */
+  const AI_WIN_MIN_W = 320, AI_WIN_MIN_H = 360, AI_WIN_BASE_W = 400;
+  let aiWin = null; /* {x,y,w,h,baseH,placed,maximized,prev:{pinned,geom}|null} */
+  let aiWinOp = null; /* 進行中的拖移／拉伸，期間不自動收合 */
+  function aiWinNum(v) { return typeof v === 'number' && isFinite(v); }
+  function aiWinGeomOk(g) {
+    return !!g && aiWinNum(g.x) && aiWinNum(g.y) && aiWinNum(g.w) && aiWinNum(g.h) &&
+      g.w >= 200 && g.h >= 200;
+  }
+  try {
+    const raw = JSON.parse(localStorage.getItem('aiDockWindow') || 'null');
+    if (raw && aiWinGeomOk(raw)) {
+      aiWin = { x: raw.x, y: raw.y, w: raw.w, h: raw.h,
+        baseH: aiWinNum(raw.baseH) && raw.baseH > 200 ? raw.baseH : raw.h,
+        placed: !!raw.placed, maximized: !!raw.maximized,
+        prev: raw.prev && typeof raw.prev === 'object'
+          ? { pinned: !!raw.prev.pinned,
+              geom: aiWinGeomOk(raw.prev.geom) ? raw.prev.geom : null }
+          : null };
+      if (aiWin.maximized) { aiWin.placed = true; aiDockPinned = false; }
+    }
+  } catch (e) { aiWin = null; /* 存檔壞掉就回到預設浮動，不擋開啟 */ }
+  function aiWinPlaced() { return !!(aiWin && (aiWin.placed || aiWin.maximized)); }
+  function aiMainSize() {
+    const m = $('#main');
+    const r = m ? m.getBoundingClientRect() : { width: innerWidth, height: innerHeight };
+    return { w: Math.max(200, r.width), h: Math.max(200, r.height) };
+  }
+  function aiClampGeom(g) {
+    const m = aiMainSize();
+    const w = Math.max(Math.min(AI_WIN_MIN_W, m.w), Math.min(g.w, m.w));
+    const h = Math.max(Math.min(AI_WIN_MIN_H, m.h), Math.min(g.h, m.h));
+    return { x: Math.max(0, Math.min(g.x, m.w - w)),
+      y: Math.max(0, Math.min(g.y, m.h - h)), w, h };
+  }
+  function aiWinScale(g) {
+    const baseH = aiWin && aiWin.baseH > 200 ? aiWin.baseH : g.h;
+    const raw = Math.sqrt((g.w / AI_WIN_BASE_W) * (g.h / baseH));
+    return Math.max(0.8, Math.min(1.5, raw));
+  }
+  function aiVisualGeom() {
+    if (!aiWin) return null;
+    if (aiWin.maximized) {
+      const m = aiMainSize();
+      return { x: 0, y: 0, w: m.w, h: m.h };
+    }
+    return aiClampGeom(aiWin);
+  }
+  function aiSaveWindow() {
+    try {
+      if (aiWin) localStorage.setItem('aiDockWindow', JSON.stringify(aiWin));
+      else localStorage.removeItem('aiDockWindow');
+    } catch (e) { /* 存不了不擋操作 */ }
+  }
+  function aiCaptureGeom() {
+    const m = $('#main').getBoundingClientRect();
+    const r = aiDock.getBoundingClientRect();
+    return { x: r.left - m.left, y: r.top - m.top, w: r.width, h: r.height };
+  }
+  function aiApplyWindow() {
+    if (!aiDock) return;
+    const maxBtn = $('#ai-dock-max');
+    const head = $('#ai-dock-head');
+    const isMax = !!(aiWin && aiWin.maximized);
+    /* title 只在最大化狀態改變時重設，避免蓋掉 i18n 已翻譯的文字 */
+    if (maxBtn && maxBtn.dataset.aiMaxState !== String(isMax)) {
+      maxBtn.dataset.aiMaxState = String(isMax);
+      maxBtn.title = isMax ? '還原 AI 結果面板' : '最大化 AI 結果面板';
+      maxBtn.setAttribute('aria-label', maxBtn.title);
+      maxBtn.setAttribute('aria-pressed', isMax ? 'true' : 'false');
+    }
+    if (head && !head.dataset.aiWinTitle) {
+      head.dataset.aiWinTitle = '1';
+      head.title = '拖曳移動 AI 結果面板，雙擊最大化／還原';
+    }
+    aiDock.classList.toggle('ai-maximized', isMax);
+    if (!aiDockPinned && aiWinPlaced()) {
+      const g = aiVisualGeom();
+      if (!isMax) Object.assign(aiWin, g);
+      const scale = aiWinScale(g);
+      aiDock.classList.add('ai-window');
+      aiDock.style.left = g.x + 'px';
+      aiDock.style.top = g.y + 'px';
+      aiDock.style.right = 'auto';
+      aiDock.style.bottom = 'auto';
+      aiDock.style.width = g.w + 'px';
+      aiDock.style.height = g.h + 'px';
+      aiDock.style.setProperty('--ai-scale', String(scale));
+      aiDock.dataset.aiScale = scale.toFixed(3);
+    } else {
+      aiDock.classList.remove('ai-window');
+      aiDock.style.left = ''; aiDock.style.top = '';
+      aiDock.style.right = ''; aiDock.style.bottom = '';
+      aiDock.style.width = ''; aiDock.style.height = '';
+      aiDock.style.removeProperty('--ai-scale');
+      delete aiDock.dataset.aiScale;
+    }
+  }
+  function aiEnsureWindow(geom) {
+    if (!aiWin) {
+      aiWin = { x: geom.x, y: geom.y, w: geom.w, h: geom.h,
+        baseH: aiMainSize().h, placed: false, maximized: false, prev: null };
+    }
+    if (!aiWin.baseH || aiWin.baseH <= 200) aiWin.baseH = aiMainSize().h;
+    return aiWin;
+  }
+  /* 撕下／擺放成浮動視窗：取消釘選、套用幾何、記住 */
+  function aiPlaceWindow(geom, shrinkFullHeight) {
+    /* 全高停靠撕下拖移：高度收成工作區 85% 才移得動上下，
+       縮放基準同步調整，撕下當下內容大小不跳動 */
+    if (shrinkFullHeight && geom.h >= aiMainSize().h - 2) {
+      geom = Object.assign({}, geom,
+        { h: Math.round(aiMainSize().h * 0.85) });
+      aiEnsureWindow(geom);
+      aiWin.baseH = geom.h;
+    }
+    aiEnsureWindow(geom);
+    Object.assign(aiWin, aiClampGeom(geom));
+    aiWin.placed = true;
+    aiWin.maximized = false;
+    aiWin.prev = null;
+    aiDockPinned = false;
+    cancelAiHide();
+    applyAiDockPin();
+    aiSaveWindow();
+  }
+  function aiSetMaximized(on) {
+    if (!aiDock || aiDock.hidden && !on) return;
+    if (on) {
+      if (aiWin && aiWin.maximized) return;
+      const geom = aiWinPlaced() && !aiWin.maximized
+        ? { x: aiWin.x, y: aiWin.y, w: aiWin.w, h: aiWin.h }
+        : aiCaptureGeom();
+      aiEnsureWindow(geom);
+      aiWin.prev = { pinned: aiDockPinned,
+        geom: aiWin.placed ? { x: aiWin.x, y: aiWin.y, w: aiWin.w, h: aiWin.h } : null };
+      Object.assign(aiWin, aiClampGeom(geom));
+      aiWin.placed = true;
+      aiWin.maximized = true;
+      aiDockPinned = false;
+    } else {
+      if (!aiWin || !aiWin.maximized) return;
+      const prev = aiWin.prev;
+      aiWin.maximized = false;
+      aiWin.prev = null;
+      if (prev && prev.pinned) {
+        aiDockPinned = true;
+        aiWin.placed = !!prev.geom;
+        if (prev.geom) Object.assign(aiWin, prev.geom);
+      } else if (prev && prev.geom) {
+        aiDockPinned = false;
+        aiWin.placed = true;
+        Object.assign(aiWin, aiClampGeom(prev.geom));
+      } else {
+        aiDockPinned = false;
+        aiWin.placed = false; /* 回到未擺放浮動（自動收合照舊） */
+      }
+    }
+    cancelAiHide();
+    applyAiDockPin();
+    aiSaveWindow();
+    if (B()) B().status(on
+      ? 'AI 結果面板已最大化，內容等比例放大'
+      : 'AI 結果面板已還原到原本位置大小');
+  }
   function applyAiDockPin() {
     if (!aiDock) return;
     aiDock.classList.toggle('ai-unpinned', !aiDockPinned);
@@ -434,6 +603,7 @@
         : '未釘選 AI 結果面板（浮動自動收合；點一下固定停靠）';
     }
     try { localStorage.setItem('aiDockPinned', aiDockPinned ? '1' : '0'); } catch (e) { /* 存不了不擋操作 */ }
+    aiApplyWindow();
   }
   function aiDockBusy() {
     const ae = document.activeElement;
@@ -444,7 +614,7 @@
     return false;
   }
   function hideAiDockAuto() {
-    if (aiDockPinned || !aiDock || aiDock.hidden || aiDockBusy()) return;
+    if (aiDockPinned || aiWinPlaced() || aiWinOp || !aiDock || aiDock.hidden || aiDockBusy()) return;
     aiDock.hidden = true;
     const b = $('#side-tabs button[data-side="ai"]');
     if (b) b.classList.remove('active');
@@ -453,7 +623,7 @@
     syncSideRailAria();
   }
   function scheduleAiHide() {
-    if (aiDockPinned || aiDockBusy()) return;
+    if (aiDockPinned || aiWinPlaced() || aiWinOp || aiDockBusy()) return;
     if (aiHideTimer) clearTimeout(aiHideTimer);
     aiHideTimer = setTimeout(hideAiDockAuto, 350);
   }
@@ -463,13 +633,133 @@
   const aiDockPinBtn = $('#ai-dock-pin');
   if (aiDockPinBtn) aiDockPinBtn.addEventListener('click', () => {
     aiDockPinned = !aiDockPinned;
+    if (aiDockPinned && aiWin && aiWin.maximized) {
+      aiWin.maximized = false; aiWin.prev = null; aiSaveWindow();
+    }
     cancelAiHide();
     applyAiDockPin();
     if (B()) B().status(aiDockPinned
       ? 'AI 結果面板已釘選：固定停靠，不會自動收合'
-      : 'AI 結果面板未釘選：浮動顯示不擠壓文件，滑鼠移開或點文件區自動收合');
+      : aiWinPlaced()
+        ? 'AI 結果面板未釘選：浮動視窗，拖標題列移動、四邊四角拉伸'
+        : 'AI 結果面板未釘選：浮動顯示不擠壓文件，滑鼠移開或點文件區自動收合');
   });
   applyAiDockPin();
+  /* 標題列拖移／雙擊最大化、四邊四角拉伸（#414）：Pointer Events，
+     拖移超過門檻才撕下，避免單擊標題列就改變釘選狀態。 */
+  const aiDockHead = $('#ai-dock-head');
+  const aiDockMaxBtn = $('#ai-dock-max');
+  if (aiDockMaxBtn) aiDockMaxBtn.addEventListener('click', () => {
+    aiSetMaximized(!(aiWin && aiWin.maximized));
+  });
+  function aiWinPointerOp(kind, dir, e) {
+    if (!aiDock || aiDock.hidden || e.button !== 0) return;
+    if (kind === 'resize' && aiWin && aiWin.maximized) return;
+    const startGeom = aiWinPlaced() && !(aiWin && aiWin.maximized)
+      ? { x: aiWin.x, y: aiWin.y, w: aiWin.w, h: aiWin.h }
+      : aiCaptureGeom();
+    aiWinOp = { kind, dir, startX: e.clientX, startY: e.clientY,
+      startGeom, active: false, pointerId: e.pointerId };
+    cancelAiHide();
+    const move = (ev) => {
+      if (!aiWinOp || ev.pointerId !== aiWinOp.pointerId) return;
+      const dx = ev.clientX - aiWinOp.startX;
+      const dy = ev.clientY - aiWinOp.startY;
+      if (!aiWinOp.active) {
+        if (Math.hypot(dx, dy) < 4) return;
+        aiWinOp.active = true;
+        document.body.classList.add('ai-win-dragging');
+        if (aiWin && aiWin.maximized && kind === 'move') {
+          /* 最大化拖標題列：先還原成原本大小，錨在指標下方再跟隨 */
+          const prev = aiWin.prev;
+          const g = prev && prev.geom ? Object.assign({}, prev.geom)
+            : { x: 0, y: 0, w: AI_WIN_BASE_W,
+                h: Math.max(AI_WIN_MIN_H, Math.round(aiMainSize().h * 0.8)) };
+          const mainR = $('#main').getBoundingClientRect();
+          const ratioX = Math.max(0, Math.min(1,
+            (aiWinOp.startX - mainR.left) / Math.max(1, mainR.width)));
+          g.x = ev.clientX - mainR.left - ratioX * g.w;
+          g.y = Math.max(0, ev.clientY - mainR.top - 14);
+          aiWinOp.startGeom = aiClampGeom(g);
+          aiWinOp.startX = ev.clientX; aiWinOp.startY = ev.clientY;
+          aiPlaceWindow(aiWinOp.startGeom);
+          return;
+        }
+        aiPlaceWindow(kind === 'move'
+          ? Object.assign({}, aiWinOp.startGeom,
+              { x: aiWinOp.startGeom.x + dx, y: aiWinOp.startGeom.y + dy })
+          : aiWinOp.startGeom, kind === 'move');
+        /* 撕下可能調整高度（全高收成85%），後續移動以擺放後幾何為準 */
+        aiWinOp.startGeom = { x: aiWin.x, y: aiWin.y, w: aiWin.w, h: aiWin.h };
+        if (kind === 'move') {
+          aiWinOp.startGeom.x -= dx; aiWinOp.startGeom.y -= dy;
+        }
+      }
+      const ddx = ev.clientX - aiWinOp.startX;
+      const ddy = ev.clientY - aiWinOp.startY;
+      const st = aiWinOp.startGeom;
+      let g;
+      if (kind === 'move') {
+        g = { x: st.x + ddx, y: st.y + ddy, w: st.w, h: st.h };
+      } else {
+        g = { x: st.x, y: st.y, w: st.w, h: st.h };
+        const right = st.x + st.w, bottom = st.y + st.h;
+        if (dir.includes('e')) g.w = st.w + ddx;
+        if (dir.includes('s')) g.h = st.h + ddy;
+        if (dir.includes('w')) { g.x = st.x + ddx; g.w = st.w - ddx; }
+        if (dir.includes('n')) { g.y = st.y + ddy; g.h = st.h - ddy; }
+        if (g.w < AI_WIN_MIN_W) {
+          if (dir.includes('w')) g.x = right - AI_WIN_MIN_W;
+          g.w = AI_WIN_MIN_W;
+        }
+        if (g.h < AI_WIN_MIN_H) {
+          if (dir.includes('n')) g.y = bottom - AI_WIN_MIN_H;
+          g.h = AI_WIN_MIN_H;
+        }
+      }
+      Object.assign(aiWin, aiClampGeom(g));
+      aiApplyWindow();
+    };
+    const up = (ev) => {
+      if (!aiWinOp || ev.pointerId !== aiWinOp.pointerId) return;
+      const wasActive = aiWinOp.active;
+      aiWinOp = null;
+      document.body.classList.remove('ai-win-dragging');
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', up);
+      if (wasActive) aiSaveWindow();
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
+  }
+  if (aiDockHead) {
+    aiDockHead.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      aiWinPointerOp('move', '', e);
+    });
+    aiDockHead.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button')) return;
+      aiSetMaximized(!(aiWin && aiWin.maximized));
+    });
+  }
+  if (aiDock) {
+    ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].forEach((dir) => {
+      const h = document.createElement('div');
+      h.className = 'ai-win-resize ai-win-resize-' + dir;
+      h.dataset.aiResize = dir;
+      h.setAttribute('aria-hidden', 'true');
+      h.addEventListener('pointerdown', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        aiWinPointerOp('resize', dir, e);
+      });
+      aiDock.appendChild(h);
+    });
+    window.addEventListener('resize', () => {
+      if (aiWinPlaced() && !aiDock.hidden) aiApplyWindow();
+    });
+  }
   if (aiDock) {
     aiDock.addEventListener('mouseenter', cancelAiHide);
     aiDock.addEventListener('mouseleave', scheduleAiHide);
@@ -479,10 +769,18 @@
       if (!aiDock.matches(':hover')) hideAiDockAuto();
     });
     /* 面板被開啟（AI 功能/入口）時取消待收合計時，浮動也正確浮出 */
-    new MutationObserver(() => { if (!aiDock.hidden) cancelAiHide(); })
+    new MutationObserver(() => { if (!aiDock.hidden) { cancelAiHide(); aiApplyWindow(); } })
       .observe(aiDock, { attributes: true, attributeFilter: ['hidden'] });
   }
-  $('#viewer-wrap').addEventListener('mousedown', hideAiDockAuto);
+  /* wang 2026-12-30：編輯文字屬性視窗不見了——未釘選 AI 面板浮在右側
+     蓋住屬性窗格（z66 > 60），且點文件區本應自動收合 AI 面板，但頁面
+     overlay 的 pointerdown preventDefault 會取消相容 mousedown，
+     mousedown 監聽永遠收不到。改 document 捕獲階段 pointerdown，
+     在 overlay stopPropagation 之前判斷是否點在文件區。 */
+  document.addEventListener('pointerdown', (e) => {
+    if (e.target.closest && e.target.closest('#viewer-wrap,#scroll-view,#split-scroll'))
+      hideAiDockAuto();
+  }, true);
   /* 滑過左欄 AI 入口，浮動面板再浮出（不用點）；剛用點的開/關不要被滑過立刻重開 */
   $('#side-tabs').addEventListener('click', (e) => {
     if (e.isTrusted && e.target.closest('button[data-side="ai"]')) aiDockClickAt = Date.now();
@@ -518,8 +816,18 @@
     syncSideRailAria();
   });
   window.__aiDockPin = { isPinned: () => aiDockPinned,
-    setPinned: (v) => { aiDockPinned = !!v; cancelAiHide(); applyAiDockPin(); } };
-  $('#viewer-wrap').addEventListener('mousedown', collapsePaneAuto);
+    setPinned: (v) => { aiDockPinned = !!v; cancelAiHide(); applyAiDockPin(); },
+    isPlaced: () => aiWinPlaced(),
+    isMaximized: () => !!(aiWin && aiWin.maximized),
+    getWindow: () => aiWin ? Object.assign({}, aiWin,
+      { visual: aiVisualGeom(),
+        scale: aiWinPlaced() ? aiWinScale(aiVisualGeom()) : 1 }) : null };
+  /* 同上：左窗格未釘選點文件區收合也改捕獲 pointerdown，
+     mousedown 會被 overlay pointerdown preventDefault 取消。 */
+  document.addEventListener('pointerdown', (e) => {
+    if (e.target.closest && e.target.closest('#viewer-wrap,#scroll-view,#split-scroll'))
+      collapsePaneAuto();
+  }, true);
   /* 未釘選：滑鼠移開左欄＋浮動窗格就自動收合；正在窗格裡打字（搜尋等）不收合，
      焦點離開窗格才收合。滑過左欄圖示，浮動窗格再浮出（不用點）。 */
   sidebar.addEventListener('mouseenter', () => {

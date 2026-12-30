@@ -589,7 +589,8 @@
     }
     if (e.key === 'Escape') {
       if (B.tool !== 'select') B.setTool('select');
-      B.selectedId = null; B.multiSel.clear();
+      B.selectedId = null; B.multiSel.clear(); B.selectedVector = null;
+      if (B.updateProps) B.updateProps();
       /* Esc 取消縮圖多選（wang 實機：多選無法取消、Esc 沒用。
          真因：Esc 只清註解/文字選取，沒清 thumbSel） */
       if (thumbSel.size) {
@@ -655,47 +656,51 @@
     if (e.target.id !== 'overlay') return;
     // 既有向量選取：控制點縮放 / 框內拖曳移動（編輯內容與形狀工具皆可）
     if (B.selectedVector && B.selectedVector.pageIdx === B.current &&
-        (B.tool === 'editobjects' || SHAPE_TOOLS.includes(B.tool))) {
+        (B.tool === 'editobjects' || B.tool === 'select' || SHAPE_TOOLS.includes(B.tool))) {
       const sv = B.selectedVector, pg = B.pages[sv.pageIdx], sh = sv.shape;
       const edit0 = B.vectorEditOf(pg, sh.index);
       const b = B.vectorBBox(sh, edit0);
       const p0 = pdfPoint(e);
       const tol = 8 / Math.max(B.scale, 0.5);
-      const dirs = [['nw',b.x,b.y+b.h],['n',b.x+b.w/2,b.y+b.h],['ne',b.x+b.w,b.y+b.h],
-        ['w',b.x,b.y+b.h/2],['e',b.x+b.w,b.y+b.h/2],
-        ['sw',b.x,b.y],['s',b.x+b.w/2,b.y],['se',b.x+b.w,b.y]];
-      // 節點拖曳改端點（m/l 節點，橘色小圓點）
+      /* #406 端點/中點控制點（比照參考影片）：端點拖曳改形狀、
+         開放線條中點拖曳移動整條、封閉形狀/圓形邊中點調整該邊。 */
+      const handles = B.vectorHandles ? B.vectorHandles(sh, edit0) : [];
+      const hitHandle = handles
+        .map(h => ({ h, d: Math.hypot(p0.x - h.x, p0.y - h.y) }))
+        .filter(x => x.d <= tol).sort((a, b2) => a.d - b2.d)[0];
       const flatPts = [];
       (sh.segments || []).forEach(seg => (seg.pts || []).forEach(pt =>
         flatPts.push({ seg, pt })));
-      const nodeIdx = flatPts.findIndex((f, i) => {
-        if (f.seg.op !== 'm' && f.seg.op !== 'l') return false;
-        const q = (edit0.points && i < edit0.points.length) ? edit0.points[i] : f.pt;
-        return Math.hypot(p0.x - (q[0] + (edit0.dx || 0)),
-          p0.y - (q[1] + (edit0.dy || 0))) <= tol;
-      });
-      if (nodeIdx >= 0) {
+      if (hitHandle && hitHandle.h.kind === 'endpoint' && !hitHandle.h.curve) {
+        const nodeIdx = hitHandle.h.nodeIdx;
         e.preventDefault(); e.stopPropagation();
         let pushed = false;
-        const basePoints = flatPts.map((f, i) =>
-          (edit0.points && i < edit0.points.length) ? edit0.points[i].slice() : f.pt.slice());
+        /* 先把目前顯示座標（含既有縮放）烘成 points，拖端點才不會
+           因 scale 被 points 取代而整條跳回原尺寸。 */
+        const basePoints = flatPts.map((f, i) => {
+          const q = B.vectorDisplayPoint(sh, edit0, f.pt, i);
+          return [q[0] - (edit0.dx || 0), q[1] - (edit0.dy || 0)];
+        });
         const move = ev => {
           const p = pdfPoint(ev);
           if (!pushed) { B.pushHistory(); pushed = true; }
           const pts = basePoints.map(q => q.slice());
           pts[nodeIdx] = [p.x - (edit0.dx || 0), p.y - (edit0.dy || 0)];
-          B.applyVectorEdit(sv.pageIdx, sh, { points: pts });
+          B.applyVectorEdit(sv.pageIdx, sh,
+            { points: pts, scaleX: 1, scaleY: 1 });
           B.drawOverlay();
         };
         const up = () => { document.removeEventListener('pointermove', move);
           document.removeEventListener('pointerup', up); B.drawOverlay();
-          if (pushed) B.status('節點已移動，存檔時真改寫內容串流'); };
+          if (B.updateProps) B.updateProps();
+          if (pushed) B.status('端點已移動，存檔時真改寫內容串流'); };
         document.addEventListener('pointermove', move);
         document.addEventListener('pointerup', up);
         return;
       }
-      const hitDir = dirs.find(d => Math.abs(p0.x-d[1])<=tol && Math.abs(p0.y-d[2])<=tol);
-      const inside = p0.x>=b.x-tol && p0.x<=b.x+b.w+tol && p0.y>=b.y-tol && p0.y<=b.y+b.h+tol;
+      const hitDir = hitHandle && hitHandle.h.dir ? [hitHandle.h.dir] : null;
+      const inside = B.vectorDragHit ? B.vectorDragHit(p0.x, p0.y)
+        : (p0.x>=b.x-tol && p0.x<=b.x+b.w+tol && p0.y>=b.y-tol && p0.y<=b.y+b.h+tol);
       if (hitDir || inside) {
         e.preventDefault(); e.stopPropagation();
         let pushed = false;
@@ -719,14 +724,30 @@
               if (dir.includes('w')) dx = right-ow*sx-ox;
               if (dir.includes('s')) dy = top-oh*sy-oy;
             }
-            patch = { dx, dy, scaleX:sx, scaleY:sy };
+            if (edit0.points) {
+              /* 已改端點的形狀以 points 為準，縮放改為變換 points，
+                 否則 scale 被 points 蓋掉、拖邊中點看似沒作用。 */
+              const bb0 = B.vectorBBox(sh, edit0);
+              const tw = dir.includes('e') ? Math.max(1, p.x - bb0.x)
+                : dir.includes('w') ? Math.max(1, bb0.x + bb0.w - p.x) : bb0.w;
+              const th = dir.includes('n') ? Math.max(1, p.y - bb0.y)
+                : dir.includes('s') ? Math.max(1, bb0.y + bb0.h - p.y) : bb0.h;
+              const kx = bb0.w > 0.1 ? tw / bb0.w : 1;
+              const ky = bb0.h > 0.1 ? th / bb0.h : 1;
+              const nx = dir.includes('w') ? p.x : bb0.x;
+              const ny = dir.includes('s') ? p.y : bb0.y;
+              patch = { points: edit0.points.map(q => [
+                nx + (q[0] + (edit0.dx || 0) - bb0.x) * kx - (edit0.dx || 0),
+                ny + (q[1] + (edit0.dy || 0) - bb0.y) * ky - (edit0.dy || 0)]) };
+            } else patch = { dx, dy, scaleX:sx, scaleY:sy };
           }
           B.applyVectorEdit(sv.pageIdx, sh, patch);
           B.drawOverlay();
         };
         const up = () => { document.removeEventListener('pointermove',move);
           document.removeEventListener('pointerup',up); B.drawOverlay();
-          if (pushed) B.status('向量形狀已調整，存檔時真改寫內容串流'); };
+          if (B.updateProps) B.updateProps();
+          if (pushed) B.status('向量線條已移動/調整（原處無殘留），存檔時真改寫內容串流'); };
         document.addEventListener('pointermove',move);
         document.addEventListener('pointerup',up);
         return;
@@ -746,7 +767,7 @@
             if (window.V8Layer) { B.showSide('content');
               await window.V8Layer.buildContentTreePane(B.current);
               window.V8Layer.renderShapeEditor(B.pages[B.current],sh); B.drawOverlay(); }
-            B.status('已選取既有向量形狀：拖曳移動、控制點縮放、Delete 刪除');
+            B.status('已選取既有向量形狀：拖端點改形狀、拖中點/線身移動、右側改色/邊框寬度、Delete 刪除');
           }
         } catch(err) {}
       };
@@ -1012,12 +1033,15 @@
       return null;
     }
     const dataUrl = await extractImageDataUrl(hit.page, hit.name);
-    B.pushHistory();
+    /* #415 只是選取既有圖片不算編輯：不 pushHistory（snapshot 會標
+       dirty），記原圖指紋供未編輯判定；真的拖曳移動時才寫歷史。 */
     const ann = {
       id: Date.now() + Math.random(), type: 'imageedit',
       x: hit.x, y: hit.y, w: hit.w, h: hit.h,
       orig: { x: hit.x, y: hit.y, w: hit.w, h: hit.h },
-      dataUrl, opacity: 1, rotation: 0
+      dataUrl, opacity: 1, rotation: 0,
+      origDataHash: dataUrl && window.ImageCore
+        ? window.ImageCore.dataUrlHash(dataUrl) : null
     };
     page.anns.push(ann);
     B.selectedId = ann.id; B.multiSel.clear(); B.multiSel.add(ann.id);
@@ -1030,7 +1054,7 @@
       window.ImageEditor.open(ann, opts.onCommit);
       return { ann, created: true };
     }
-    armDrag(ann, true);
+    armDrag(ann, false);
     return { ann, created: true };
   }
   async function editObjectAt(e, pending, openEditor) {

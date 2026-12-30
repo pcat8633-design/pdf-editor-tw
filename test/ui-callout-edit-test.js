@@ -82,7 +82,7 @@ app.whenReady().then(async () => {
   const commitText = async text => {
     await js(`(()=>{const e=document.querySelector('.te-editor');
       if(e){e.focus();e.innerText=${JSON.stringify(text)};}
-      const d=document.querySelector('.te-done'); if(d) d.click();})()`);
+      if(e) e.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));})()`); // 無浮動工具列，Esc 完成
     await sleep(650);
   };
 

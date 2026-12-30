@@ -644,8 +644,15 @@ async function autosaveRecovery() {
   session.crashed = true; // 正常關閉時清除；異常結束時保留，下次啟動提示復原
   try { await window.api.storeSet({ v6recovery: session }); } catch (e) { /* ignore */ }
 }
-window.addEventListener('beforeunload', () => {
-  try { window.api.storeSet({ v6recovery: null }); } catch (e) { /* ignore */ }
+window.addEventListener('beforeunload', (e) => {
+  /* #413 關閉程式：任一文件真有未存變更才攔截警示（且不清復原指標，
+     使用者取消關閉時復原狀態還在）；全已存檔直接關、清復原指標。 */
+  if (B.hasUnsavedDocs && B.hasUnsavedDocs()) {
+    e.preventDefault();
+    e.returnValue = '';
+    return;
+  }
+  try { window.api.storeSet({ v6recovery: null }); } catch (err) { /* ignore */ }
 });
 async function checkRecovery() {
   try {

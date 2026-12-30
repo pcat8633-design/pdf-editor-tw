@@ -175,6 +175,40 @@
     return data;
   }
 
+  /* #415 未編輯既有圖片判定：抽取時記原圖 dataUrl 指紋，之後像素／
+     位置／尺寸／旋轉／翻轉／不透明度／混色任一改動即不再是未編輯。
+     未編輯時畫面不畫白框、存檔不替換不疊圖，透明底與背景原樣保留。
+     舊資料沒有指紋時不冒充未編輯，避免已編輯像素被略過。 */
+  function dataUrlHash(dataUrl) {
+    var s = String(dataUrl || '');
+    var h = 0x811c9dc5;
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return s.length + ':' + h.toString(16);
+  }
+  function pixelsHash(data, w, h) {
+    var hash = 0x811c9dc5;
+    for (var i = 0; i < data.length; i++) {
+      hash ^= data[i];
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return w + 'x' + h + ':' + hash.toString(16);
+  }
+  function isUneditedImageEdit(ann) {
+    if (!ann || ann.type !== 'imageedit' || !ann.orig || !ann.dataUrl) return false;
+    if (!ann.origDataHash || ann.origDataHash !== dataUrlHash(ann.dataUrl)) return false;
+    var o = ann.orig, eps = 0.01;
+    if (Math.abs((ann.x || 0) - o.x) > eps || Math.abs((ann.y || 0) - o.y) > eps ||
+        Math.abs((ann.w || 0) - o.w) > eps || Math.abs((ann.h || 0) - o.h) > eps) return false;
+    if (ann.rotation) return false;
+    if (ann.flipH) return false;
+    if (ann.opacity != null && ann.opacity !== 1) return false;
+    if (ann.blendMode && ann.blendMode !== 'Normal' && ann.blendMode !== 'normal') return false;
+    return true;
+  }
+
   var KERNELS = {
     blur: { weights: [1, 1, 1, 1, 1, 1, 1, 1, 1], divisor: 9 },
     gaussian: { weights: [1, 2, 1, 2, 4, 2, 1, 2, 1], divisor: 16 },
@@ -190,6 +224,9 @@
     adjustPixels: adjustPixels,
     convolve: convolve,
     parseRgb: parseRgb,
+    dataUrlHash: dataUrlHash,
+    pixelsHash: pixelsHash,
+    isUneditedImageEdit: isUneditedImageEdit,
     colorDistance: colorDistance,
     KERNELS: KERNELS
   };

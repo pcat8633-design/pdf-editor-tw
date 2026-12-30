@@ -70,23 +70,26 @@ app.whenReady().then(async () => {
     check('文件開啟', await waitFor('window.AppBridge.pages.length===1'));
     await sleep(600);
 
-    /* 文字編輯重疊：編輯原文→選透明背景，編輯框仍不透明遮住原文，
-       存檔的 bg 仍是 transparent */
+    /* 文字編輯重疊：無浮動工具列，編輯原文時編輯框不透明遮住原文；
+       Esc 完成後在右側屬性面板改透明背景，存檔 bg 為 transparent */
     await ev(`window.AppBridge.inlineEditAt(0, 80, 765, {})`);
     await sleep(500);
-    const ov = await ev(`(()=>{document.querySelector('.te-bg-none').click();
-      const wrap=document.querySelector('.te-wrap');
+    const ov = await ev(`(()=>{const wrap=document.querySelector('.te-wrap');
       const cover=document.querySelector('.te-edit-cover');
       return {wrapBg:getComputedStyle(wrap).backgroundColor,
         cover:!!cover, coverBg:cover?getComputedStyle(cover).backgroundColor:null,
-        active:document.querySelector('.te-bg-none').classList.contains('active')};})()`);
-    check('透明背景編輯中不透出原文（遮蓋層+不透明編輯框）',
+        toolbar:!!document.querySelector('.te-toolbar')};})()`);
+    check('編輯中無工具列且不透出原文（遮蓋層+不透明編輯框）',
       ov.cover && ov.wrapBg !== 'rgba(0, 0, 0, 0)' &&
-      ov.coverBg !== 'rgba(0, 0, 0, 0)' && ov.active, JSON.stringify(ov));
-    await ev(`(()=>{document.querySelector('.te-editor').innerText='Edited line';
-      document.querySelector('.te-done').click();})()`);
+      ov.coverBg !== 'rgba(0, 0, 0, 0)' && !ov.toolbar, JSON.stringify(ov));
+    await ev(`(()=>{const e=document.querySelector('.te-editor');
+      e.innerText='Edited line';
+      e.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      const a=window.AppBridge.pages[0].anns.find(x=>x.type==='textblock');
+      window.AppBridge.selectedId=a.id;window.AppBridge.updateProps();
+      document.getElementById('prop-bg-clear').click();})()`);
     await sleep(400);
-    check('完成後遮蓋層移除、ann bg 仍透明', await ev(
+    check('Esc 完成後遮蓋層移除、屬性面板透明背景寫入 ann', await ev(
       `!document.querySelector('.te-edit-cover') &&
        window.AppBridge.pages[0].anns.some(a=>a.type==='textblock'&&a.bg==='transparent')`));
     /* 再編輯既有 textblock（透明）同樣不雙影 */
@@ -96,7 +99,7 @@ app.whenReady().then(async () => {
     check('再編輯既有文字框有遮蓋層', await ev(
       `!!document.querySelector('.te-edit-cover') &&
        getComputedStyle(document.querySelector('.te-wrap')).backgroundColor!=='rgba(0, 0, 0, 0)'`));
-    await ev(`document.querySelector('.te-done').click()`);
+    await ev(`document.querySelector('.te-editor').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
     await sleep(300);
 
     /* 頁籤 + 選單 */

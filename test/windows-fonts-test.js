@@ -86,7 +86,9 @@ const styles = read('src/renderer/styles.css');
 check('標註屬性選單用共用清單', app.includes("id=\"prop-font\"") && app.includes('V8Core.fontOptions'));
 check('標註畫面套用所選字型（annFontCss）',
   app.includes('annFontCss(rich.fontFamily)') && app.includes('annFontCss(a.fontFamily)'));
-check('編輯文字選單用共用清單', textedit.includes('te-font') && textedit.includes('V8Core.fontOptions'));
+check('編輯文字無浮動工具列字型選單（字型改右側屬性面板 prop-font）',
+  !textedit.includes('te-font') && !textedit.includes('te-toolbar') &&
+  app.includes('id="prop-font"') && app.includes('V8Core.fontOptions'));
 check('編輯文字套用 fontCss', textedit.includes('V8Core.fontCss(style.fontFamily)'));
 check('圖片編輯選單用共用清單', imageEditor.includes('ie-text-font') && imageEditor.includes('V8Core.fontOptions'));
 check('介面字型套 CSS 變數', v8.includes("setProperty('--ui-font', V8.fontCss(p.uiFont))") &&
