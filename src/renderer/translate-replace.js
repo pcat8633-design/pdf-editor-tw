@@ -441,7 +441,8 @@ function renderTrPreview() {
           '，已避開圖片與線條</span>' : '';
     html += '<label class="row" style="gap:6px;align-items:flex-start">' +
       '<input type="checkbox" class="ai-tr-pick" data-i="' + i + '"' +
-      (it.failed || (layout && layout.overflow) ? '' : ' checked') + '>' +
+      (it.failed || it.runSkipped || !String(it.translated || '').trim() ||
+        (layout && layout.overflow) ? '' : ' checked') + '>' +
       '<span style="flex:1"><span class="hint">' + esc(it.orig) + '</span>' +
       (it.failed
         ? '<br><span class="hint">⚠ ' + esc(it.failReason || '這段沒翻好') +
@@ -451,8 +452,15 @@ function renderTrPreview() {
       esc(it.translated) + '</textarea></span></label>';
   });
   el.innerHTML = html;
+  /* #421 全選只勾譯文非空的段落：舊版連空譯文（失敗段）一起勾，
+     按執行時整批被空段擋下，看起來像按鈕沒作用。 */
   const setAll = (v) => document.querySelectorAll('.ai-tr-pick')
-    .forEach(c => { c.checked = v; });
+    .forEach(c => {
+      if (!v) { c.checked = false; return; }
+      const ta = document.querySelector(
+        '.ai-tr-text[data-i="' + c.dataset.i + '"]');
+      c.checked = !!(ta && ta.value.trim());
+    });
   $('#ai-tr-all').addEventListener('click', () => setAll(true));
   $('#ai-tr-none').addEventListener('click', () => setAll(false));
   if (run) run.disabled = false;
@@ -678,32 +686,44 @@ async function runTranslateReplace() {
       return { ...trItems[i], translated: Core.cleanTranslateText(ta ? ta.value : trItems[i].translated) };
     });
   if (!picks.length) { trStatus('沒有勾選任何段落'); return; }
-  if (picks.some(p => !p.translated)) { trStatus('有勾選段落的譯文是空的，請填寫或取消勾選'); return; }
+  /* #421 逐段分類、個別跳過，不整批擋下：舊版勾選中只要有一段
+     譯文是空的（失敗段/全選連空段一起勾）或殘留中文，就整批
+     return，其餘有譯文的段落也不取代，按鈕看起來沒作用（wang
+     100 段預覽實機回報）。現在空譯文/殘留/放不下逐段跳過並
+     保留在預覽，其餘照常整批取代。 */
+  const emptyPicks = picks.filter(p => !p.translated);
   /* #193 執行前再驗殘留：預覽手改/舊預覽若仍含中文（目標非中文/
-     非日文），不執行、不計入已取代，請改好或取消勾選那幾段。 */
+     非日文），那幾段不執行、不計入已取代，保留預覽待改好。 */
   const runLang = ($('#ai-tr-lang') || {}).value || '';
-  const residual = picks.filter(p =>
+  const residualPicks = picks.filter(p => p.translated &&
     !Core.validateTranslation(p.orig || '', p.translated, runLang).ok &&
     /殘留/.test(Core.validateTranslation(p.orig || '', p.translated, runLang).reason));
-  if (residual.length) {
-    trStatus('有 ' + residual.length + ' 段譯文仍殘留中文（例如「' +
-      residual[0].translated.slice(0, 40) +
-      '」），未執行取代。請在預覽改掉中文或取消勾選那幾段，再按執行。');
-    return;
-  }
+  const usablePicks = picks.filter(p => p.translated &&
+    !residualPicks.includes(p));
   if (Core.planTranslateLayouts) {
-    const plans = Core.planTranslateLayouts(picks.map(p => ({ ...p })));
-    picks.forEach((p, i) => { p.layout = plans[i]; });
-  } else picks.forEach(p => {
+    const plans = Core.planTranslateLayouts(usablePicks.map(p => ({ ...p })));
+    usablePicks.forEach((p, i) => { p.layout = plans[i]; });
+  } else usablePicks.forEach(p => {
     p.layout = Core.planTranslateLayout
       ? Core.planTranslateLayout(p, p.translated, p.obstacles,
           { w: p.pageW, h: p.pageH }) : null;
   });
-  const overflowPicks = picks.filter(p => p.layout && p.layout.overflow);
-  const applyPicks = picks.filter(p => !(p.layout && p.layout.overflow));
+  const overflowPicks = usablePicks.filter(p => p.layout && p.layout.overflow);
+  const applyPicks = usablePicks.filter(p => !(p.layout && p.layout.overflow));
+  const skippedPicks = emptyPicks.concat(residualPicks, overflowPicks);
+  const skipNote = () =>
+    (emptyPicks.length
+      ? '另有 ' + emptyPicks.length +
+        ' 段譯文是空的已跳過（保留在預覽），填寫譯文後再勾選執行。' : '') +
+    (residualPicks.length
+      ? '另有 ' + residualPicks.length +
+        ' 段譯文仍殘留中文已跳過（保留在預覽），改掉中文後再勾選執行。' : '') +
+    (overflowPicks.length
+      ? '另有 ' + overflowPicks.length +
+        ' 段排版放不下已跳過（保留在預覽，未壓到圖片或線條），縮短譯文後可再執行。'
+      : '');
   if (!applyPicks.length) {
-    trStatus('勾選的 ' + overflowPicks.length +
-      ' 段排版都放不下，未執行取代，避免壓到圖片或線條。請縮短譯文後再執行。');
+    trStatus('勾選的段落都無法執行，未執行取代。' + skipNote());
     return;
   }
   busy = true;
@@ -835,15 +855,23 @@ async function runTranslateReplace() {
       '不滿意按一次 Ctrl+Z 整批復原。' +
       (colorFallbackCount
         ? '其中 ' + colorFallbackCount +
-          ' 段取不到原文字顏色，已用可讀備援色。' : '') +
-      (overflowPicks.length
-        ? '另有 ' + overflowPicks.length +
-          ' 段排版放不下已跳過（保留在預覽，未壓到圖片或線條），縮短譯文後可再執行。'
-        : ''));
+          ' 段取不到原文字顏色，已用可讀備援色。' : '') + skipNote());
     logTranslate('✓ 翻譯取代 ' + applyPicks.length + ' 段（第 ' +
       [...new Set(applyPicks.map(p => p.page + 1))].join('、') + ' 頁）' +
-      (overflowPicks.length ? '；排版放不下跳過 ' + overflowPicks.length + ' 段' : ''));
-    trItems = overflowPicks.length ? overflowPicks : null; renderTrPreview();
+      (skippedPicks.length ? '；跳過 ' + skippedPicks.length + ' 段（空譯文 ' +
+        emptyPicks.length + '、殘留中文 ' + residualPicks.length +
+        '、排版放不下 ' + overflowPicks.length + '）' : ''));
+    /* #421 未套用段落全保留在預覽（未勾選＋跳過的），譯文以預覽
+       目前內容為準、維持未勾選，修正後勾選再執行，不必重翻整批。 */
+    const appliedIds = new Set(applyPicks.map(p => p.id));
+    const remaining = (trItems || []).filter(it => !appliedIds.has(it.id))
+      .map(it => {
+        const i = trItems.indexOf(it);
+        const ta = document.querySelector('.ai-tr-text[data-i="' + i + '"]');
+        return { ...it,
+          translated: ta ? ta.value : it.translated, runSkipped: true };
+      });
+    trItems = remaining.length ? remaining : null; renderTrPreview();
     restoreViewState(viewBefore); // #74 停留原頁/原捲動
   } catch (e) {
     B.restoreState(before);

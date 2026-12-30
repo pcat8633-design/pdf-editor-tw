@@ -746,8 +746,20 @@
         break;
       }
       case 'imageedit': {
-        // 編輯既有圖片：先以白色遮蓋原圖位置，再寫入新圖（底層原圖物件仍在檔案中，見說明）
-        if (ann.orig) page.drawRectangle({ x: ann.orig.x, y: ann.orig.y, width: ann.orig.w, height: ann.orig.h, color: PDFLib.rgb(1, 1, 1) });
+        /* 底層替換失敗時的備援：以選取時重建的真實背景遮原圖，
+           不填白色方框（#415：透明圖編輯／移動後白底蓋住背景）。
+           無背景且確定原圖不透明的舊資料才保留白填色。 */
+        if (ann.bgPatch) {
+          var br = ann.bgPatchRect || ann.orig;
+          if (br) {
+            var bb = dataUrlToBytes(ann.bgPatch);
+            var bimg = /image\/png/.test(ann.bgPatch)
+              ? await doc.embedPng(bb) : await doc.embedJpg(bb);
+            page.drawImage(bimg, { x: br.x, y: br.y, width: br.w, height: br.h });
+          }
+        } else if (ann.orig && ann.origHasAlpha === false) {
+          page.drawRectangle({ x: ann.orig.x, y: ann.orig.y, width: ann.orig.w, height: ann.orig.h, color: PDFLib.rgb(1, 1, 1) });
+        }
         if (ann.dataUrl) {
           var b2 = dataUrlToBytes(ann.dataUrl);
           var img2 = /image\/png/.test(ann.dataUrl) ? await doc.embedPng(b2) : await doc.embedJpg(b2);

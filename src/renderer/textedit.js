@@ -161,6 +161,14 @@ function showPropsFor(ann) {
   if (B.multiSel) { B.multiSel.clear(); B.multiSel.add(ann.id); }
   if (B.updateProps) B.updateProps();
 }
+function clearDraftSelection(ed) {
+  if (ed && ed.draftAnn && B.selectedId === ed.draftAnn.id &&
+      !(ed.ann && ed.ann.id === ed.draftAnn.id)) {
+    B.selectedId = null;
+    if (B.multiSel) B.multiSel.delete(ed.draftAnn.id);
+    if (B.updateProps) B.updateProps();
+  }
+}
 function commitEditor(save) {
   if (!editor) return;
   const ed = editor;
@@ -168,7 +176,7 @@ function commitEditor(save) {
   const text = normText(ed.el.innerText);
   ed.wrap.remove();
   if (ed.coverEl) ed.coverEl.remove();
-  if (!save) { B.drawOverlay(); return; }
+  if (!save) { B.drawOverlay(); clearDraftSelection(ed); return; }
   const pg = B.pages[ed.pageIdx];
   if (!pg) return;
   // 完全沒改（文字/樣式/位置/寬度都沒動）：不產生覆蓋區塊、不寫歷史，
@@ -179,10 +187,10 @@ function commitEditor(save) {
   if (text === ed.origText && !rectMoved &&
       JSON.stringify(ed.style) === ed.origStyle) {
     B.drawOverlay();
-    if (ed.ann) showPropsFor(ed.ann);
+    if (ed.ann) showPropsFor(ed.ann); else clearDraftSelection(ed);
     return;
   }
-  if (!ed.ann && !text && !ed.cover) { B.drawOverlay(); return; } // 新增文字沒打字：什麼都不做
+  if (!ed.ann && !text && !ed.cover) { B.drawOverlay(); clearDraftSelection(ed); return; } // 新增文字沒打字：什麼都不做
   B.pushHistory();
   const rect = ed.currentRect; // view px
   const toPdf = ed.toPdf || B.viewToPdf;
@@ -212,7 +220,9 @@ function commitEditor(save) {
     coverRects: (ed.preserveBackground && !ed.bgTouched) ? ed.coverRects : null,
     borderColor: ed.style.borderColor, // null/'none'=無邊框，hex=邊框色
     lineWidth: ed.style.borderWidth,
-    opacity: ed.ann ? ed.ann.opacity : undefined,
+    opacity: ed.style.opacity,
+    blendMode: ed.style.blendMode,
+    textColor: ed.style.textColor,
     yTop: Math.min(py1, py2) + Math.abs(py2 - py1),
     // 原文位置獨立記錄：區塊被拖移/縮放後，存檔仍要擦掉原文處（#53），
     // 不能只擦新位置，否則新舊文字同時存在
@@ -289,6 +299,10 @@ function openEditor(block, opts) {
         ? ((block.ann && block.ann.color) || '#d32f2f') : null,
     borderWidth: (block.ann && block.ann.lineWidth) ||
       (annType === 'stamp' ? 2.5 : annType === 'callout' ? 2 : 1),
+    opacity: block.ann && block.ann.opacity != null ? block.ann.opacity : 1,
+    blendMode: (block.ann && block.ann.blendMode) || 'Normal',
+    textColor: (block.ann && (block.ann.textColor ||
+      (block.ann.richText && block.ann.richText.color))) || null,
     arrowStyle: (block.ann && block.ann.arrowStyle) || 'solid',
     arrowSize: (block.ann && block.ann.arrowSize) || 1,
     leaderStyle: (block.ann && block.ann.leaderStyle) || 'solid'
@@ -359,7 +373,29 @@ function openEditor(block, opts) {
   holderEl.appendChild(wrap);
 
   const coverOrig = coverEdit;
-  editor = { el, wrap, coverEl, hideUnderlying,
+  /* #411 再現（wang 2026-12-30 實機）：編輯原文/新增/覆蓋改字時
+     尚無既有 ann，舊版只在 block.ann 存在時 showPropsFor，右側
+     屬性窗整片不出現；浮動工具列已移除後編輯中無任何樣式控制。
+     編輯期間建一份草稿 ann（不進 pg.anns、不弄髒文件）給屬性
+     面板顯示與即時調整，面板改動同步回 editor.style/編輯框，
+     commit 才真寫入；沒改就離開不產生區塊。 */
+  const draftAnn = Object.assign({}, block.ann || {}, {
+    id: (block.ann && block.ann.id) || B.newId(),
+    type: (block.ann && block.ann.type) || 'textblock',
+    x: block.x, y: block.y, w: block.w, h: Math.max(block.h, style.size * 1.4),
+    yTop: block.y + Math.max(block.h, style.size * 1.4),
+    text: block.text || '', size: style.size, color: style.color,
+    bold: style.bold, italic: style.italic, underline: style.underline,
+    align: style.align, lineHeight: style.lineHeight,
+    lineSpacing: style.lineHeight, fontFamily: style.fontFamily,
+    bg: style.bg, borderColor: style.borderColor,
+    lineWidth: style.borderWidth, opacity: style.opacity,
+    blendMode: style.blendMode, textColor: style.textColor,
+    arrowStyle: style.arrowStyle, arrowSize: style.arrowSize,
+    leaderStyle: style.leaderStyle, cover: coverOrig,
+    _bgTouched: false });
+  editor = { el, wrap, coverEl, hideUnderlying, draftAnn,
+    toView: opts.toView || null,
     coverBg: coverEl ? coverEl.style.background : null,
     coverColor: (block.ann && block.ann.coverColor) || null,
     origColor: (block.ann && block.ann.origColor) || null,
@@ -400,6 +436,7 @@ function openEditor(block, opts) {
       editor.coverEl.style.background = style.bg;
     }
     const hasBorder = /^#[0-9a-f]{6}$/i.test(style.borderColor || '');
+    wrap.style.opacity = style.opacity == null ? '' : String(style.opacity);
     wrap.style.border = hasBorder
       ? Math.max(0.5, style.borderWidth || 1) + 'px solid ' + style.borderColor
       : '2px dashed rgba(47,111,237,.55)'; // 無邊框時虛線只標示編輯範圍，不存入文件
@@ -408,6 +445,56 @@ function openEditor(block, opts) {
   const updateRect = () => {
     editor.currentRect = { left: parseFloat(wrap.style.left), top: parseFloat(wrap.style.top),
       width: wrap.offsetWidth, height: Math.max(wrap.offsetHeight, r.height) };
+    if (editor.draftAnn) {
+      const toPdf = editor.toPdf || B.viewToPdf;
+      try {
+        const [x1, y1] = toPdf(editor.currentRect.left,
+          editor.currentRect.top + editor.currentRect.height);
+        const [x2, y2] = toPdf(editor.currentRect.left + editor.currentRect.width,
+          editor.currentRect.top);
+        editor.draftAnn.x = Math.min(x1, x2);
+        editor.draftAnn.y = Math.min(y1, y2);
+        editor.draftAnn.w = Math.abs(x2 - x1);
+        editor.draftAnn.h = Math.abs(y2 - y1);
+        editor.draftAnn.yTop = editor.draftAnn.y + editor.draftAnn.h;
+      } catch (e) { /* 座標換算失敗不影響編輯 */ }
+    }
+  };
+  /* 右側屬性面板改草稿 ann 後同步回編輯器：樣式、文字、位置尺寸
+     即時生效；手選字色/背景標記 touched，取樣不覆蓋。 */
+  editor.syncFromDraft = (e) => {
+    if (editor == null || !editor.draftAnn) return;
+    const a = editor.draftAnn;
+    const id = e && e.target && e.target.id;
+    style.size = a.size || style.size;
+    style.color = a.color || style.color;
+    style.bold = !!a.bold; style.italic = !!a.italic;
+    style.underline = !!a.underline;
+    style.align = a.align || 'left';
+    style.lineHeight = a.lineSpacing || a.lineHeight || style.lineHeight;
+    style.fontFamily = a.fontFamily || style.fontFamily;
+    style.bg = a.bg || 'transparent';
+    style.borderColor = a.borderColor;
+    style.borderWidth = a.lineWidth || style.borderWidth;
+    style.opacity = a.opacity == null ? 1 : a.opacity;
+    style.blendMode = a.blendMode || 'Normal';
+    if (a.textColor) style.textColor = a.textColor;
+    style.arrowStyle = a.arrowStyle || style.arrowStyle;
+    style.arrowSize = a.arrowSize || style.arrowSize;
+    style.leaderStyle = a.leaderStyle || style.leaderStyle;
+    if (id === 'prop-color' || id === 'prop-textcolor') editor.colorTouched = true;
+    if (id === 'prop-bg') editor.bgTouched = true;
+    if (id === 'prop-bg-clear') editor.bgTouched = false;
+    if (id === 'prop-text' && normText(a.text) !== normText(el.innerText))
+      el.innerText = a.text || '';
+    if (/^prop-geo-/.test(id || '')) {
+      const gr = viewRect(a.x, a.y, a.w, a.h, editor.toView);
+      wrap.style.left = gr.left + 'px';
+      wrap.style.top = gr.top + 'px';
+      wrap.style.width = Math.max(60, gr.width) + 'px';
+      wrap.style.minHeight = gr.height + 'px';
+    }
+    applyStyle();
   };
   /* 編輯/覆蓋原文取樣原底色與原文字顏色：底色透明不貼色塊，
      編輯文字用原字色；使用者手選背景/字色後照選的（bgTouched/
@@ -450,6 +537,11 @@ function openEditor(block, opts) {
         edRef.colorFallback = sampled.colorFallback;
       }
       edRef.origStyle = JSON.stringify(style);
+      if (edRef.draftAnn) {
+        edRef.draftAnn.bg = style.bg;
+        edRef.draftAnn.color = style.color;
+        if (B.updateProps) B.updateProps();
+      }
       applyStyle();
     }).catch(() => {});
   }
@@ -486,7 +578,14 @@ function openEditor(block, opts) {
     e.stopPropagation();
     if (e.key === 'Escape') { e.preventDefault(); commitEditor(true); }
   });
-  el.addEventListener('input', updateRect);
+  el.addEventListener('input', () => {
+    updateRect();
+    if (editor && editor.draftAnn) {
+      editor.draftAnn.text = el.innerText;
+      const pt = document.getElementById('prop-text');
+      if (pt && document.activeElement !== pt) pt.value = el.innerText;
+    }
+  });
   applyStyle();
   el.focus({ preventScroll: true });
   // 游標落在點選位置（比照參考編輯器 點哪裡就從哪裡改），不是跳回開頭
@@ -507,8 +606,9 @@ function openEditor(block, opts) {
   }
   scrollKeep.forEach(({ elm, l, t }) => { elm.scrollLeft = l; elm.scrollTop = t; });
   B.status('原地編輯中：直接打字修改，文字自動換行；Esc 或點外面完成，樣式在右側屬性面板調整');
-  /* 編輯既有文字區塊：右側屬性窗格同步顯示該區塊，不留舊資料；完成後產生的區塊也會被選取並顯示屬性。 */
-  if (block.ann) showPropsFor(block.ann);
+  /* 編輯進行中一律顯示右側屬性窗（原文/新增/覆蓋/既有區塊全路徑，
+     草稿 ann）；完成後產生的區塊也會被選取並顯示屬性。 */
+  showPropsFor(draftAnn);
   void pg;
 }
 
@@ -673,11 +773,40 @@ document.addEventListener('pointerdown', (e) => {
   /* #376 全域選色器彈窗掛在 body：點色票不得當成點外面結束編輯，
      否則編輯器先被移除，顏色送到已移除的輸入框＝選了沒作用 */
   if (e.target.closest && e.target.closest('.color-picker-pop')) return;
+  /* 點右側屬性面板調整樣式不是「點外面」：不得先結束編輯，
+     否則面板就算出現也點不了（#411 再現）。 */
+  if (e.target.closest && e.target.closest('#props')) return;
   if (editor && !editor.wrap.contains(e.target)) {
     commitEditor(true);
   }
 }, true);
 
-window.TextEdit = { ensureBlocks, blockAt, openEditor, commitEditor, openInlineAt, openInlineNew, openInlineCover, openInlineAnn, annRect,
+/* 屬性面板「刪除」在編輯進行中：原文/覆蓋區塊清空成空遮蓋
+   （舊字真移除）、既有新增文字框真刪除、新增未打字直接取消。 */
+function deleteEditing() {
+  if (!editor) return false;
+  const ed = editor;
+  if (ed.ann && ed.cover === false) {
+    editor = null;
+    ed.wrap.remove();
+    if (ed.coverEl) ed.coverEl.remove();
+    const pg = B.pages[ed.pageIdx];
+    B.pushHistory();
+    if (pg) pg.anns = pg.anns.filter(a => a.id !== ed.ann.id);
+    B.selectedId = null;
+    if (B.multiSel) B.multiSel.delete(ed.ann.id);
+    B.buildAnnotList(); B.drawOverlay();
+    if (B.updateProps) B.updateProps();
+    B.status('文字區塊已刪除');
+    if (ed.onCommit) ed.onCommit(ed.pageIdx);
+    return true;
+  }
+  if (!ed.ann && !ed.cover) { commitEditor(false); return true; }
+  ed.el.innerText = '';
+  commitEditor(true);
+  return true;
+}
+
+window.TextEdit = { ensureBlocks, blockAt, openEditor, commitEditor, deleteEditing, openInlineAt, openInlineNew, openInlineCover, openInlineAnn, annRect,
   get editor() { return editor; },
   get blocks() { return blocks; } };

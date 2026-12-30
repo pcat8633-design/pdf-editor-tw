@@ -115,6 +115,8 @@ app.whenReady().then(async () => {
     const a = window.AppBridge.pages[0].anns.find(a => a.type === 'imageedit');
     return a ? { x: a.x, y: a.y, w: a.w, h: a.h, hash: a.origDataHash || null,
       dataLen: a.dataUrl ? a.dataUrl.length : 0,
+      bgPatch: !!a.bgPatch, bgPatchRect: a.bgPatchRect || null,
+      orig: a.orig || null, origHasAlpha: a.origHasAlpha,
       unedited: window.ImageCore.isUneditedImageEdit(a) } : null;
   })()`);
   const overlayPixel = (x, y) => ev(`(() => {
@@ -209,6 +211,38 @@ app.whenReady().then(async () => {
     check('拖曳移動後位置改變且不再是未編輯',
       a4 && Math.abs(a4.x - a1.x) > 5 && !a4.unedited, JSON.stringify(a4));
     check('拖曳移動後標 dirty', (await docName()).endsWith(' *'), await docName());
+    check('選取時已擷取重建背景且判定原圖有透明',
+      a4 && a4.bgPatch && a4.origHasAlpha === true, JSON.stringify(a4));
+    await sleep(400);
+    const px4 = await overlayPixel(120, 530);
+    check('移動後原位置以真實背景遮蓋、不是白底方框',
+      px4[3] === 255 && px4[0] < 100 && px4[1] < 100 && px4[2] > 30,
+      JSON.stringify(px4));
+    const patchPx = await ev(`(async () => {
+      const a = window.AppBridge.pages[0].anns.find(a => a.type === 'imageedit');
+      const img = await window.AppBridge.loadImage(a.bgPatch);
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth; c.height = img.naturalHeight;
+      const x = c.getContext('2d'); x.drawImage(img, 0, 0);
+      const d = x.getImageData((c.width / 2) | 0, (c.height / 2) | 0, 1, 1).data;
+      const img2 = await window.AppBridge.loadImage(a.dataUrl);
+      const c2 = document.createElement('canvas');
+      c2.width = img2.naturalWidth; c2.height = img2.naturalHeight;
+      const x2 = c2.getContext('2d'); x2.drawImage(img2, 0, 0);
+      const dc = x2.getImageData((c2.width / 2) | 0, (c2.height / 2) | 0, 1, 1).data;
+      const dk = x2.getImageData(2, 2, 1, 1).data;
+      return { w: c.width, h: c.height, px: [d[0], d[1], d[2], d[3]],
+        srcCenter: [dc[0], dc[1], dc[2], dc[3]],
+        srcCorner: [dk[0], dk[1], dk[2], dk[3]],
+        srcSize: [c2.width, c2.height] };
+    })()`);
+    check('背景圖中心為原背景色、無原圖殘影',
+      patchPx.px[0] < 100 && patchPx.px[2] > 30, JSON.stringify(patchPx));
+    if (process.env.SHOT2) {
+      const shot2 = await wc.capturePage();
+      fs.writeFileSync(process.env.SHOT2, shot2.toPNG());
+      console.log('SHOT2 saved', process.env.SHOT2);
+    }
   } catch (e) {
     check('例外', false, e && e.message);
   }

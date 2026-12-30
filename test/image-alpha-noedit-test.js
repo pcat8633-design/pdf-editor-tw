@@ -15,6 +15,7 @@ const PDFLib = require('@cantoo/pdf-lib');
 const fontkit = require('@cantoo/fontkit');
 const ImageCore = require('../src/image-core.js');
 const ExportCore = require('../src/export-core.js');
+const ContentRewrite = require('../src/content-rewrite.js');
 
 const ROOT = path.join(__dirname, '..');
 const fontBytes = fs.readFileSync(path.join(ROOT, 'assets', 'NotoSansTC-Regular.otf'));
@@ -176,8 +177,61 @@ function pageContentText(doc) {
   ok(imgs2.some(i => i.width === 24 && i.height === 16 && i.hasSMask),
     '移動後存檔：圖片仍存在且透明保留');
   const content2 = pageContentText(doc2);
-  ok(content2.includes('90') && content2.includes('130'),
-    '移動後存檔：新位置寫入內容串流');
+  /* #415 cm 鏈修復後新位置以校正 cm 表達、不再是字面絕對座標，
+     改驗重開解析的實際放置矩形（多段 cm 拖曳詳見
+     image-move-cm-chain-test） */
+  const movedRect = ContentRewrite.rewriteContent(content2, {})
+    .imagePlacements[0].rect;
+  ok(Math.abs(movedRect.x - 90) < 0.01 && Math.abs(movedRect.y - 130) < 0.01 &&
+    Math.abs(movedRect.w - 200) < 0.01 && Math.abs(movedRect.h - 120) < 0.01,
+    '移動後存檔：重開放置矩形為新位置 ' + JSON.stringify(movedRect));
+
+  /* ---------- 編輯／移動後背景重建（不再白底） ---------- */
+  ok(typeof ImageCore.reconstructBackground === 'function',
+    'ImageCore 有背景重建');
+  {
+    // 4x1：透明、半透明、不透明、透明；背景深藍 (10,20,90)
+    const img = new Uint8ClampedArray([
+      0, 0, 0, 0, 200, 0, 0, 128, 0, 200, 0, 255, 0, 0, 0, 0]);
+    const rendered = new Uint8ClampedArray([
+      10, 20, 90, 255,
+      Math.round(0.5 * 200 + 0.5 * 10), 10, 45, 255,
+      0, 200, 0, 255, 10, 20, 90, 255]);
+    const bg = ImageCore.reconstructBackground(rendered, img, 4, 1);
+    ok(Math.abs(bg[0] - 10) <= 2 && Math.abs(bg[2] - 90) <= 2,
+      '背景重建：透明處還原原背景色');
+    ok(Math.abs(bg[4] - 10) <= 4 && Math.abs(bg[6] - 90) <= 4,
+      '背景重建：半透明處反解原背景色');
+    ok(bg[8] < 60 && bg[10] > 40,
+      '背景重建：不透明處以周圍背景擴散填補、不是白色');
+    ok(bg[3] === 255 && bg[11] === 255, '背景重建：結果不透明');
+    ok(ImageCore.hasAlphaPixels(img) === true &&
+      ImageCore.hasAlphaPixels(new Uint8ClampedArray([1, 2, 3, 255])) === false,
+      'hasAlphaPixels 判定透明像素');
+  }
+  ok(!/(^|\s)1 1 1 rg/.test(content2),
+    '移動後存檔：內容串流沒有白色矩形填色');
+  {
+    /* 底層替換配不到原圖（orig 位置不符）走備援：用 bgPatch 遮，
+       不畫白框 */
+    const patchUrl = 'data:image/png;base64,' +
+      transparentPng(24, 16).toString('base64');
+    const fallback = { ...base, x: 90, y: 130,
+      orig: { x: 300, y: 220, w: 60, h: 40 },
+      bgPatch: patchUrl, bgPatchRect: { x: 295, y: 215, w: 70, h: 50 },
+      origHasAlpha: true };
+    const out3 = await ExportCore.buildPdf({
+      PDFLib, fontkit, fontBytes,
+      sources: [srcBytes],
+      pages: [{ src: 0, srcIndex: 0, blank: false, rot: 0, anns: [fallback] }]
+    });
+    const doc3 = await PDFLib.PDFDocument.load(out3);
+    const content3 = pageContentText(doc3);
+    ok(!/(^|\s)1 1 1 rg/.test(content3),
+      '備援遮蓋存檔：用背景圖遮原圖、沒有白色矩形');
+    ok((content3.match(/\/\S+ Do/g) || []).length >= 3,
+      '備援遮蓋存檔：原圖＋背景＋新圖都有繪製');
+  }
 
   /* ---------- 三條路徑的未編輯守衛（靜態） ---------- */
   const app = fs.readFileSync(path.join(ROOT, 'src/renderer/app.js'), 'utf8');
@@ -190,6 +244,10 @@ function pageContentText(doc) {
     '選取建註解：不再選取當下 pushHistory 標 dirty');
   ok(ie.includes('未修改') && /S\.origHash|origPixelHash/.test(ie),
     '圖片編輯器：套用未修改像素時不寫回文件');
+  ok(app.includes('a.bgPatch') && app.includes('origHasAlpha === false'),
+    '畫面繪製：已編輯 imageedit 以真實背景遮原圖、不無條件填白');
+  ok(ux.includes('captureImageBgPatch') && ux.includes('reconstructBackground'),
+    '選取既有圖片：擷取並重建原圖底下背景');
 
   console.log('\nimage-alpha-noedit-test: ' + passed + ' passed');
 })().catch(e => { console.error('FAIL', e); process.exit(1); });

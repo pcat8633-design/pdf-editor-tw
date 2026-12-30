@@ -996,6 +996,59 @@
       } catch (err) { finish(null); }
     });
   }
+  /* #415 編輯／移動既有圖片時遮原圖要用底下真實背景，不能填白框：
+     選取當下以原頁渲染＋原圖 alpha 反解背景（不透明處以邊緣擴散），
+     存 ann.bgPatch 供畫面預覽與存檔備援路徑使用。非同步擷取，
+     完成前預覽不填白（寧可短暫透出原圖也不出現白底方框）。 */
+  async function captureImageBgPatch(pageIdx, ann) {
+    if (!ann || ann.type !== 'imageedit' || !ann.orig || !ann.dataUrl) return;
+    if (ann.bgPatch || ann._bgCapturing) return;
+    if (!window.ImageCore || !B.renderPageToCanvas || !B.pdfToViewAlt) return;
+    ann._bgCapturing = true;
+    try {
+      const page = B.pages[pageIdx];
+      if (!page) return;
+      const o = ann.orig;
+      const rs = Math.max(0.25, Math.min(2, 1200 / Math.max(o.w, o.h, 1)));
+      const { canvas } = await B.renderPageToCanvas(page, rs);
+      const c1 = B.pdfToViewAlt(o.x, o.y, page, rs);
+      const c2 = B.pdfToViewAlt(o.x + o.w, o.y + o.h, page, rs);
+      const vx0 = Math.min(c1[0], c2[0]), vy0 = Math.min(c1[1], c2[1]);
+      const vw = Math.abs(c2[0] - c1[0]), vh = Math.abs(c2[1] - c1[1]);
+      const m = Math.round(14 * rs); // 邊緣取樣帶：不透明圖靠它擴散背景
+      const cx0 = Math.max(0, Math.floor(vx0 - m)), cy0 = Math.max(0, Math.floor(vy0 - m));
+      const cx1 = Math.min(canvas.width, Math.ceil(vx0 + vw + m));
+      const cy1 = Math.min(canvas.height, Math.ceil(vy0 + vh + m));
+      const cw = cx1 - cx0, ch = cy1 - cy0;
+      if (cw < 2 || ch < 2) return;
+      const patch = document.createElement('canvas');
+      patch.width = cw; patch.height = ch;
+      const pctx = patch.getContext('2d', { willReadFrequently: true });
+      pctx.drawImage(canvas, cx0, cy0, cw, ch, 0, 0, cw, ch);
+      const rendered = pctx.getImageData(0, 0, cw, ch);
+      const img = await B.loadImage(ann.dataUrl);
+      const ic = document.createElement('canvas');
+      ic.width = cw; ic.height = ch;
+      const ictx = ic.getContext('2d', { willReadFrequently: true });
+      ictx.drawImage(img, vx0 - cx0, vy0 - cy0, vw, vh);
+      const imgData = ictx.getImageData(0, 0, cw, ch);
+      ann.origHasAlpha = window.ImageCore.hasAlphaPixels(imgData.data);
+      const bg = window.ImageCore.reconstructBackground(
+        rendered.data, imgData.data, cw, ch);
+      pctx.putImageData(new ImageData(bg, cw, ch), 0, 0);
+      /* patch 在 PDF 座標的位置（rot 0 時精確；旋轉頁以包圍框近似，
+         與既有遮蓋繪製一致） */
+      const pA = B.viewToPdfAlt(cx0, cy0, page, rs);
+      const pB = B.viewToPdfAlt(cx1, cy1, page, rs);
+      ann.bgPatchRect = {
+        x: Math.min(pA[0], pB[0]), y: Math.min(pA[1], pB[1]),
+        w: Math.abs(pB[0] - pA[0]), h: Math.abs(pB[1] - pA[1])
+      };
+      ann.bgPatch = patch.toDataURL('image/png');
+      B.drawOverlay();
+    } catch (e) { /* 擷取失敗：預覽不填白，存檔走底層替換 */ }
+    finally { delete ann._bgCapturing; }
+  }
   async function editObjectAtPage(pageIdx, px, py, opts) {
     opts = opts || {};
     if (!B.pages.length) { B.status('請先開啟 PDF'); return null; }
@@ -1014,6 +1067,7 @@
       (a.type === 'imageedit' || a.type === 'image') &&
       px >= a.x && px <= a.x + a.w && py >= a.y && py <= a.y + a.h);
     if (existing) {
+      captureImageBgPatch(pageIdx, existing);
       B.selectedId = existing.id; B.multiSel.clear(); B.multiSel.add(existing.id);
       B.setTool('select'); redraw(); B.updateProps(); drawHandles();
       B.status('已選取第 ' + (pageIdx + 1) + ' 頁圖片：拖曳移動、拉角縮放（Shift 等比例）、橘色把手旋轉、右鍵更多功能');
@@ -1044,6 +1098,7 @@
         ? window.ImageCore.dataUrlHash(dataUrl) : null
     };
     page.anns.push(ann);
+    captureImageBgPatch(pageIdx, ann);
     B.selectedId = ann.id; B.multiSel.clear(); B.multiSel.add(ann.id);
     B.setTool('select');
     redraw(); B.updateProps(); drawHandles();

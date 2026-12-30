@@ -2367,9 +2367,18 @@ function drawAnn(ctx, a) {
       break;
     case 'imageedit':
       /* #415 未編輯：什麼都不畫，原頁面（透明底＋底下標誌/標題）直接
-         透出；先填白框再疊透明圖會變一大塊白底蓋住背景。 */
+         透出；先填白框再疊透明圖會變一大塊白底蓋住背景。
+         已編輯／移動：以選取時重建的真實背景遮原圖，不填白框；
+         背景尚未擷取完成時寧可不遮，也不出現白底方框（僅舊資料
+         且確定原圖不透明時才保留白填色備援）。 */
       if (window.ImageCore && window.ImageCore.isUneditedImageEdit(a)) break;
-      if (a.orig) { ctx.fillStyle = '#fff'; const v0 = pdfToView(a.orig.x, a.orig.y + a.orig.h); ctx.fillRect(v0[0], v0[1], a.orig.w * scale, a.orig.h * scale); }
+      if (a.bgPatch) {
+        const r = a.bgPatchRect || a.orig;
+        if (r) drawDataUrlRect(ctx, a.bgPatch, r);
+      } else if (a.orig && a.origHasAlpha === false) {
+        ctx.fillStyle = '#fff'; const v0 = pdfToView(a.orig.x, a.orig.y + a.orig.h);
+        ctx.fillRect(v0[0], v0[1], a.orig.w * scale, a.orig.h * scale);
+      }
       if (a.dataUrl) drawImageAnn(ctx, a, rotRad);
       break;
     case 'barcode': {
@@ -2402,6 +2411,19 @@ function drawAnn(ctx, a) {
     }
   }
   ctx.restore();
+}
+function drawDataUrlRect(ctx, dataUrl, r) {
+  let img = imgCache.get(dataUrl);
+  if (!img) {
+    img = new Image();
+    img.onload = () => drawOverlay();
+    img.src = dataUrl;
+    imgCache.set(dataUrl, img);
+  }
+  if (img.complete && img.naturalWidth) {
+    const v = pdfToView(r.x, r.y + r.h);
+    ctx.drawImage(img, v[0], v[1], r.w * scale, r.h * scale);
+  }
 }
 function drawImageAnn(ctx, a, rotRad) {
   let img = imgCache.get(a.dataUrl);
@@ -3321,6 +3343,11 @@ function buildAnnotList() {
 /* ---------- 屬性面板 ---------- */
 function selectedAnn() {
   if (!pages.length || selectedId == null) return null;
+  /* #411 編輯文字進行中的草稿 ann（原文/新增/覆蓋尚無既有 ann）：
+     屬性面板顯示草稿，改動同步回編輯器，commit 才真寫入。 */
+  const teEd = window.TextEdit && window.TextEdit.editor;
+  if (teEd && teEd.draftAnn && teEd.draftAnn.id === selectedId)
+    return teEd.draftAnn;
   for (const pg of pages) {
     const found = (pg.anns || []).find(a => a.id === selectedId);
     if (found) return found;
@@ -3777,6 +3804,10 @@ function updateProps() {
     }
     drawOverlay(); buildAnnotList();
     if (viewMode !== 'single') renderSecondPage();
+    /* 編輯進行中：面板改動即時同步回原地編輯器（樣式/文字/位置） */
+    const teEd2 = window.TextEdit && window.TextEdit.editor;
+    if (teEd2 && teEd2.draftAnn && teEd2.draftAnn.id === a.id &&
+        teEd2.syncFromDraft) teEd2.syncFromDraft(e);
   };
   if ($('#prop-bg')) $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
   body.querySelectorAll('input,select,textarea').forEach(el => {
@@ -3793,7 +3824,11 @@ function updateProps() {
   syncPair('#prop-lw-range', '#prop-lw');
   syncPair('#prop-fill-opacity', '#prop-fill-opacity-num');
   if ($('#prop-bg')) $('#prop-bg').addEventListener('input', () => { a._bgTouched = true; });
-  if ($('#prop-bg-clear')) $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); a.bg = 'transparent'; if (a.type === 'callout') a.fill = null; a._bgTouched = false; drawOverlay(); if (viewMode !== 'single') renderSecondPage(); updateProps(); });
+  if ($('#prop-bg-clear')) $('#prop-bg-clear').addEventListener('click', () => { pushHistory(); a.bg = 'transparent'; if (a.type === 'callout') a.fill = null; a._bgTouched = false; drawOverlay(); if (viewMode !== 'single') renderSecondPage();
+    const teEd3 = window.TextEdit && window.TextEdit.editor;
+    if (teEd3 && teEd3.draftAnn && teEd3.draftAnn.id === a.id && teEd3.syncFromDraft)
+      teEd3.syncFromDraft({ target: { id: 'prop-bg-clear' } });
+    updateProps(); });
   if ($('#prop-flip')) $('#prop-flip').addEventListener('click', () => {
     pushHistory();
     const b = annBBox(a), cx = b.x + b.w / 2;
@@ -3803,7 +3838,18 @@ function updateProps() {
     drawOverlay(); if (viewMode !== 'single') renderSecondPage();
     status('已水平翻轉');
   });
-  $('#prop-delete').addEventListener('click', deleteSelected);
+  $('#prop-delete').addEventListener('click', async () => {
+    const teEd4 = window.TextEdit && window.TextEdit.editor;
+    if (teEd4 && teEd4.draftAnn && teEd4.draftAnn.id === a.id) {
+      if (store.prefs && store.prefs.confirmDelete) {
+        const okDel = await showModal('刪除註解', '<p>確定刪除選取的註解？</p>');
+        if (!okDel) return;
+      }
+      window.TextEdit.deleteEditing();
+      return;
+    }
+    deleteSelected();
+  });
 }
 function calcToJs(expr) {
   if (!expr) return '';
@@ -5745,6 +5791,15 @@ function disarmDrawingTool(next) {
   else if (next && tool !== next) setTool(next);
 }
 async function deleteSelected() {
+  const teEd5 = window.TextEdit && window.TextEdit.editor;
+  if (teEd5 && teEd5.draftAnn && teEd5.draftAnn.id === selectedId) {
+    if (store.prefs && store.prefs.confirmDelete) {
+      const okDel = await showModal('刪除註解', '<p>確定刪除選取的註解？</p>');
+      if (!okDel) return;
+    }
+    window.TextEdit.deleteEditing();
+    return;
+  }
   if (selectedVector && pages[selectedVector.pageIdx]) {
     pushHistory();
     applyVectorEdit(selectedVector.pageIdx, selectedVector.shape, { delete: true });
@@ -9955,7 +10010,7 @@ Object.assign(actions, {
     /* wang 2026-12-28：關於框加上 GitHub repo 網址（#335）。
        點選走既有 openExternal 用系統瀏覽器開啟，不在 WebView 內導航。 */
     const repoUrl = 'https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor';
-    await showModal('關於 PWD-Editor v12.10.42',
+    await showModal('關於 PWD-Editor v12.10.43',
       '<p>PWD-Editor（PingtungWanDan PDF Editor），原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p>GitHub 專案網址：<a href="#" id="about-repo-link" class="about-repo-link">' + repoUrl + '</a></p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +

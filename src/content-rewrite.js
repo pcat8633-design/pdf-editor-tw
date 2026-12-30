@@ -72,6 +72,17 @@
     ];
   }
   function apply(m, x, y) { return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]; }
+  /* 矩陣反矩陣（#415 cm 鏈）：奇異矩陣（縮放為 0 等）回 null，
+     呼叫端退回改寫最後一段 cm 或不調整走遮蓋備援。 */
+  function invert(m) {
+    var det = m[0] * m[3] - m[1] * m[2];
+    if (!det || !Number.isFinite(det)) return null;
+    return [
+      m[3] / det, -m[1] / det, -m[2] / det, m[0] / det,
+      (m[2] * m[5] - m[3] * m[4]) / det,
+      (m[1] * m[4] - m[0] * m[5]) / det
+    ];
+  }
   var IDENT = [1, 0, 0, 1, 0, 0];
 
   /* ---- 文字寬度估計（無字型 metrics 時的近似，單位 em）----
@@ -302,6 +313,15 @@
     var s = (Math.round(v * 1000) / 1000).toString();
     return s === '-0' ? '0' : s;
   }
+  /* cm 矩陣數值格式（#415）：校正矩陣常是小數比例（位移/原寬），
+     千分位捨入會讓落點差數 pt；用 8 位小數且不用指數記法
+     （PDF 數字文法不接受 e 記法）。 */
+  function fmtMat(v) {
+    if (!Number.isFinite(v)) return '0';
+    if (Math.abs(v) >= 1e15) return Math.round(v).toString();
+    var s = v.toFixed(8).replace(/\.?0+$/, '');
+    return (s === '-0' || s === '') ? '0' : s;
+  }
   /* 刪除文字運算子的等量前進替代（審查 B1）：同行後續運算子的
      原點靠前一個運算子的前進量定位，整段移除會讓倖存文字左移
      （擦前段、後段跟著跑位）。改放無字形的 TJ 調整數值：
@@ -413,17 +433,43 @@
             Math.max(0, Math.min(rect.y + rect.h, adj.orig.y + adj.orig.h) - Math.max(rect.y, adj.orig.y));
           var match = Math.hypot(cx - ocx, cy - ocy) < 6 ||
             overlap > 0.7 * Math.min(rect.w * rect.h, adj.orig.w * adj.orig.h);
-          if (!match || !op.lastCm) return;
+          if (!match || op._cmAdjusted) return;
           var rot = (adj.rotation || 0) * Math.PI / 180;
           var cos = Math.cos(rot), sin = Math.sin(rot);
-          // 以 ann 矩形為準重寫 cm（假設 cm 前 CTM 為單位矩陣的常見情況；
-          // 非單位時仍以絕對矩形近似，呼叫端會驗證放置結果）
+          // 目標放置矩陣（ann 矩形＋旋轉，頁面座標）
           var m = [adj.rect.w * cos, adj.rect.w * sin, -adj.rect.h * sin, adj.rect.h * cos,
             adj.rect.x, adj.rect.y];
-          replacements.push({
-            start: op.lastCm.start, end: op.lastCm.end,
-            text: m.map(function (v) { return Math.round(v * 100) / 100; }).join(' ') + ' cm'
-          });
+          /* #415 cm 鏈真因：pdf-lib／本程式存出的圖片放置是多段 cm
+             疊加（平移→單位→縮放→單位…），舊寫法只把最後一段 cm
+             改成絕對矩陣，前段平移/縮放仍在，合成後圖片被放大
+             平移出頁面，存檔重開就消失（單段 cm 才碰巧正確）。
+             修法：不動原 cm 鏈，在 Do 外包 q <校正 cm> Do Q，
+             校正矩陣 = 目前 CTM 的反矩陣 ∘ 目標矩陣，合成結果
+             正好等於目標矩陣；q/Q 還原圖形狀態，Do 前後的其他
+             繪圖（共用 CTM 的後續路徑等）完全不受影響。 */
+          var invCtm = invert(op.ctm);
+          if (invCtm) {
+            var delta = mul(invCtm, m);
+            replacements.push({
+              start: op.start, end: op.end,
+              text: 'q ' + delta.map(fmtMat).join(' ') + ' cm /' +
+                nameTok.value + ' Do Q'
+            });
+          } else if (op.lastCm && invert(op.lastCm.ctm)) {
+            /* 目前 CTM 奇異（如鏈中縮放為 0）無法反解校正矩陣：
+               退回改寫最後一段 cm，但寫入值須先除掉它前面的
+               前綴 CTM（反矩陣 ∘ 目標），不能直接寫絕對矩陣。 */
+            var fixed = mul(invert(op.lastCm.ctm), m);
+            replacements.push({
+              start: op.lastCm.start, end: op.lastCm.end,
+              text: fixed.map(fmtMat).join(' ') + ' cm'
+            });
+          } else {
+            /* 無法校正：不標記已調整，呼叫端走遮蓋＋重繪備援，
+               不可假裝底層替換成功讓圖片消失。 */
+            return;
+          }
+          op._cmAdjusted = true;
           adjusted.push(nameTok.value);
           adj._matchedName = nameTok.value;
         });

@@ -278,6 +278,43 @@ app.whenReady().then(async () => {
       `document.querySelector('#ai-tr-status').textContent.includes('已取代 3 段') &&
        window.AppBridge.pages[1].anns.some(a=>a.type==='textblock'&&a.translatedByAgent)`),
       await ev(`document.querySelector('#ai-tr-status').textContent`));
+    /* #421 wang 實機：勾選含空譯文段時按執行整批沒作用。
+       全選不得勾空段；手動勾了空段也要逐段跳過、其餘照常取代，
+       空段保留預覽手填後可再執行。 */
+    await ev(`(async()=>{const f=await window.api.readFilePath(${JSON.stringify(FIXTURE)});
+      await window.AppBridge.openDocument(f.name,f.bytes,f.path,false);})()`);
+    await sleep(500);
+    await ev(`window.AppBridge.actions.v10AiTabTranslate();
+      document.querySelector('#ai-tr-scope').value='doc';
+      document.querySelector('#ai-tr-plan').click()`);
+    check('#421 預覽 3 段', await waitFor(
+      `document.querySelectorAll('.ai-tr-pick').length===3`),
+      await ev(`document.querySelector('#ai-tr-status').textContent`));
+    await ev(`document.querySelector('.ai-tr-text[data-i="0"]').value='';
+      document.querySelector('#ai-tr-all').click()`);
+    check('#421 全選不勾空譯文段、其餘全勾', await ev(
+      `!document.querySelector('.ai-tr-pick[data-i="0"]').checked &&
+       document.querySelector('.ai-tr-pick[data-i="1"]').checked &&
+       document.querySelector('.ai-tr-pick[data-i="2"]').checked`));
+    await ev(`document.querySelector('.ai-tr-pick[data-i="0"]').checked=true;
+      document.querySelector('#ai-tr-run').click()`);
+    check('#421 含空段執行：其餘 2 段照常取代、空段跳過明說', await waitFor(
+      `document.querySelector('#ai-tr-status').textContent.includes('已取代 2 段') &&
+       document.querySelector('#ai-tr-status').textContent.includes('1 段譯文是空的已跳過')`),
+      await ev(`document.querySelector('#ai-tr-status').textContent`));
+    check('#421 空段保留預覽未勾選、已套用段離開預覽', await ev(
+      `document.querySelectorAll('.ai-tr-pick').length===1 &&
+       !document.querySelector('.ai-tr-pick').checked &&
+       document.querySelector('.ai-tr-text').value==='' &&
+       window.AppBridge.pages[0].anns.filter(a=>a.type==='textblock'&&a.translatedByAgent).length===1 &&
+       window.AppBridge.pages[1].anns.some(a=>a.type==='textblock'&&a.translatedByAgent)`));
+    await ev(`document.querySelector('.ai-tr-text').value='安全指南';
+      document.querySelector('.ai-tr-pick').checked=true;
+      document.querySelector('#ai-tr-run').click()`);
+    check('#421 手填後再執行成功、預覽清空', await waitFor(
+      `document.querySelector('#ai-tr-status').textContent.includes('已取代 1 段') &&
+       document.querySelectorAll('.ai-tr-pick').length===0`),
+      await ev(`document.querySelector('#ai-tr-status').textContent`));
     check('console error 0', errs.length === 0, errs.join('; ').slice(0,200));
   } catch (e) { check('例外', false, e.message); }
   const fail = results.filter(r => !r).length;

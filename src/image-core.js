@@ -209,6 +209,57 @@
     return true;
   }
 
+  /* #415 編輯／移動既有圖片時重建原圖底下的背景：
+     rendered = alpha*img + (1-alpha)*bg，alpha<1 可反解 bg；
+     alpha≈1 處底下看不見，以周圍已知背景逐層擴散填補（邊緣取樣）。
+     回傳不透明 RGBA 背景，遮原圖用真實背景而非白色方框。 */
+  function reconstructBackground(rendered, img, w, h) {
+    checkData(rendered, w, h); checkData(img, w, h);
+    var out = new Uint8ClampedArray(w * h * 4);
+    var known = new Uint8Array(w * h);
+    var queue = [];
+    for (var p = 0; p < w * h; p++) {
+      var i = p * 4, a = img[i + 3] / 255;
+      /* 只用幾乎全透明的像素當已知背景種子：半透明邊緣反解會受
+         對齊／捨入誤差污染（原圖色被當背景向內擴散成殘影），
+         其餘像素一律靠周圍真背景擴散填補。 */
+      if (a < 0.05) {
+        var inv = 1 / (1 - a);
+        out[i] = clamp255(Math.round((rendered[i] - a * img[i]) * inv));
+        out[i + 1] = clamp255(Math.round((rendered[i + 1] - a * img[i + 1]) * inv));
+        out[i + 2] = clamp255(Math.round((rendered[i + 2] - a * img[i + 2]) * inv));
+        known[p] = 1; queue.push(p);
+      }
+      out[i + 3] = 255;
+    }
+    if (!queue.length) { // 整片不透明且無邊緣取樣：退回 rendered 本身
+      for (var j = 0; j < out.length; j += 4) {
+        out[j] = rendered[j]; out[j + 1] = rendered[j + 1]; out[j + 2] = rendered[j + 2];
+      }
+      return out;
+    }
+    for (var head = 0; head < queue.length; head++) {
+      var cur = queue[head], cx = cur % w, cy = (cur / w) | 0;
+      var nb = [cx > 0 ? cur - 1 : -1, cx < w - 1 ? cur + 1 : -1,
+        cy > 0 ? cur - w : -1, cy < h - 1 ? cur + w : -1];
+      for (var k = 0; k < 4; k++) {
+        var n = nb[k];
+        if (n < 0 || known[n]) continue;
+        known[n] = 1;
+        out[n * 4] = out[cur * 4];
+        out[n * 4 + 1] = out[cur * 4 + 1];
+        out[n * 4 + 2] = out[cur * 4 + 2];
+        queue.push(n);
+      }
+    }
+    return out;
+  }
+  function hasAlphaPixels(data) {
+    if (!data) return false;
+    for (var i = 3; i < data.length; i += 4) if (data[i] < 250) return true;
+    return false;
+  }
+
   var KERNELS = {
     blur: { weights: [1, 1, 1, 1, 1, 1, 1, 1, 1], divisor: 9 },
     gaussian: { weights: [1, 2, 1, 2, 4, 2, 1, 2, 1], divisor: 16 },
@@ -227,6 +278,8 @@
     dataUrlHash: dataUrlHash,
     pixelsHash: pixelsHash,
     isUneditedImageEdit: isUneditedImageEdit,
+    reconstructBackground: reconstructBackground,
+    hasAlphaPixels: hasAlphaPixels,
     colorDistance: colorDistance,
     KERNELS: KERNELS
   };

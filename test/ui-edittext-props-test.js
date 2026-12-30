@@ -59,6 +59,10 @@ app.whenReady().then(async () => { const errors = []; try {
       selectedId:window.AppBridge.selectedId}})()`);
   const ptOf = (x, y) => js(`(()=>{const b=document.getElementById('page-holder').getBoundingClientRect();
     const s=window.AppBridge.scale;return {x:b.left+${x}*s,y:b.top+(792-${y})*s}})()`);
+  const centerOf = sel => js(`(()=>{const e=document.querySelector(${JSON.stringify(sel)});
+    if(!e)return null;const r=e.getBoundingClientRect();
+    return {x:r.left+r.width/2,y:r.top+r.height/2}})()`);
+  const annCount = () => js(`window.AppBridge.pages[0].anns.length`);
 
   const { PDFDocument, StandardFonts } = require('pdf-lib');
   const doc = await PDFDocument.create();
@@ -110,6 +114,23 @@ app.whenReady().then(async () => { const errors = []; try {
   await clickAt(pt.x, pt.y);
   st = await state();
   ok(st.editor, '編輯原文原地編輯器開啟');
+  /* #411 再現：編輯原文（尚無既有 ann）進行中屬性窗也要出現 */
+  ok(!st.propsHidden && !st.propsCovered &&
+     st.propsText && st.propsText.includes('Original'),
+    '編輯原文進行中屬性視窗出現並顯示原文（' + st.propsText + '）');
+  /* 真實滑鼠點屬性面板改字級：不得被當點外面結束編輯 */
+  let c = await centerOf('#prop-size');
+  ok(!!c, '屬性面板字級欄位存在');
+  await clickAt(c.x, c.y);
+  st = await state();
+  ok(st.editor, '點屬性面板不結束編輯');
+  await js(`(()=>{const e=document.getElementById('prop-size');
+    e.focus();e.select();document.execCommand('insertText',false,'28');
+    e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await sleep(300);
+  st = await state();
+  const edFont = await js(`parseFloat(document.querySelector('.te-editor').style.fontSize)`);
+  ok(st.editor && edFont > 20, '屬性面板改字級即時套用到編輯框（' + edFont + 'px）');
   await js(`(()=>{const e=document.querySelector('.te-editor');
     e.focus();document.execCommand('selectAll',false,null);
     document.execCommand('insertText',false,'改過的原文段落');})()`);
@@ -121,6 +142,57 @@ app.whenReady().then(async () => { const errors = []; try {
   ok(!st.propsHidden && !st.propsCovered, '編輯完成屬性視窗仍在且不被蓋住');
   ok(st.propsText && st.propsText.includes('改過的'), '屬性視窗顯示編輯後文字（' + st.propsText + '）');
   ok(st.selectedId != null, '編輯後區塊被選取 selectedId=' + st.selectedId);
+  const annSize = await js(`(()=>{const a=window.AppBridge.pages[0].anns
+    .find(x=>x.id===window.AppBridge.selectedId);return a?a.size:null})()`);
+  ok(annSize === 28, '屬性面板改的字級寫入區塊（size=' + annSize + '）');
+
+  /* 4) 新增文字進行中屬性窗出現，面板勾粗體後打字完成寫入 */
+  const beforeNew = await annCount();
+  await js(`window.TextEdit.openInlineNew({px:80,py:300,pageIdx:0})`);
+  await sleep(400);
+  st = await state();
+  ok(st.editor && !st.propsHidden, '新增文字進行中屬性視窗出現');
+  c = await centerOf('#prop-bold');
+  await clickAt(c.x, c.y);
+  st = await state();
+  ok(st.editor, '新增文字點屬性面板不結束編輯');
+  c = await centerOf('.te-editor');
+  await clickAt(c.x, c.y);
+  await js(`document.execCommand('insertText',false,'新增粗體字')`);
+  await sleep(200);
+  await js(`window.TextEdit.commitEditor(true)`);
+  await sleep(300);
+  const newAnn = await js(`(()=>{const a=window.AppBridge.pages[0].anns
+    .find(x=>x.text==='新增粗體字');return a?{bold:!!a.bold}:null})()`);
+  ok(await annCount() === beforeNew + 1 && newAnn && newAnn.bold,
+    '新增文字粗體經屬性面板寫入');
+
+  /* 5) 覆蓋改字進行中屬性窗出現；無修改離開不產生區塊 */
+  const beforeCover = await annCount();
+  await js(`window.TextEdit.openInlineCover({pageIdx:0,
+    rect:{x:45,y:660,w:260,h:30}})`);
+  await sleep(500);
+  st = await state();
+  ok(st.editor && !st.propsHidden, '覆蓋改字進行中屬性視窗出現');
+  pt = await ptOf(300, 200);
+  await clickAt(pt.x, pt.y);
+  st = await state();
+  ok(!st.editor && await annCount() === beforeCover,
+    '覆蓋改字無修改離開不產生區塊');
+
+  /* 6) 編輯原文無修改離開：不產生區塊、屬性窗收起 */
+  const beforeNoop = await annCount();
+  pt = await ptOf(150, 675);
+  await clickAt(pt.x, pt.y);
+  st = await state();
+  ok(st.editor && !st.propsHidden, '編輯原文第二行進行中屬性視窗出現');
+  pt = await ptOf(300, 200);
+  await clickAt(pt.x, pt.y);
+  st = await state();
+  /* 第二行已被上一段編輯區塊涵蓋：無修改離開不新增區塊，
+     屬性窗顯示該既有區塊（不消失、不留舊資料） */
+  ok(!st.editor && await annCount() === beforeNoop && !st.propsHidden,
+    '無修改離開不產生新區塊，屬性窗顯示既有區塊');
 
   ok(errors.length === 0, 'console error 0' + (errors.length ? '：' + errors[0] : ''));
   console.log(`ui-edittext-props: ${pass} pass, ${fail} fail`);
