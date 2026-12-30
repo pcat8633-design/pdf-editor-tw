@@ -10010,7 +10010,7 @@ Object.assign(actions, {
     /* wang 2026-12-28：關於框加上 GitHub repo 網址（#335）。
        點選走既有 openExternal 用系統瀏覽器開啟，不在 WebView 內導航。 */
     const repoUrl = 'https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor';
-    await showModal('關於 PWD-Editor v12.10.43',
+    await showModal('關於 PWD-Editor v12.10.44',
       '<p>PWD-Editor（PingtungWanDan PDF Editor），原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       '<p>GitHub 專案網址：<a href="#" id="about-repo-link" class="about-repo-link">' + repoUrl + '</a></p>' +
       '<p class="hint">完整功能對照表請看 ZIP 裡的「功能對照表.txt」，逐項標示已完成／部分完成／未完成。' +

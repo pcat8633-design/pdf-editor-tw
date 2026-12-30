@@ -1318,9 +1318,17 @@ pub fn parse_model_files(json: &Value) -> Value {
                     if !name.to_lowercase().ends_with(".gguf") {
                         return None;
                     }
+                    let lfs = s.get("lfs");
+                    let sha = lfs
+                        .and_then(|l| l.get("sha256").or_else(|| l.get("oid")))
+                        .and_then(|v| v.as_str())
+                        .filter(|v| v.len() == 64 && v.chars().all(|c| c.is_ascii_hexdigit()))
+                        .map(|v| v.to_lowercase());
                     Some(json!({
                         "name": name,
-                        "size": s.get("size").and_then(|v| v.as_u64()),
+                        "size": s.get("size").and_then(|v| v.as_u64())
+                            .or_else(|| lfs.and_then(|l| l.get("size")).and_then(|v| v.as_u64())),
+                        "sha256": sha,
                         "quant": quant_of(name),
                     }))
                 })
@@ -1334,6 +1342,8 @@ pub fn parse_model_files(json: &Value) -> Value {
         "gated": json.get("gated").cloned().unwrap_or(json!(false)),
         "downloads": json.get("downloads").and_then(|v| v.as_u64()).unwrap_or(0),
         "likes": json.get("likes").and_then(|v| v.as_u64()).unwrap_or(0),
+        "revision": json.get("sha").and_then(|v| v.as_str())
+            .filter(|v| (7..=64).contains(&v.len()) && v.chars().all(|c| c.is_ascii_hexdigit())),
         "files": files,
     })
 }
@@ -1908,6 +1918,53 @@ pub fn download_model(
     result
 }
 
+fn sha256_file(path: &Path) -> Result<String, String> {
+    use sha2::Digest;
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{:02x}", b)).collect())
+}
+
+/// #425 下載前查 HF LFS SHA-256 與 commit revision 並釘住；查不到取消。
+/// expectedSha256/revision 覆寫僅供 core 單元測試，IPC 層已剝除。
+fn download_verification(opts: &Value, base: &str, repo_id: &str, file_name: &str, token: &str)
+    -> Result<(String, String, Option<u64>), String> {
+    let sha_override = get_str(opts, "expectedSha256").to_lowercase();
+    let rev_override = get_str(opts, "revision").to_string();
+    if sha_override.len() == 64 && sha_override.chars().all(|c| c.is_ascii_hexdigit())
+        && (7..=64).contains(&rev_override.len())
+        && rev_override.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Ok((sha_override, rev_override, None));
+    }
+    let url = format!("{}/api/models/{}?blobs=true", base, enc_path(repo_id));
+    let json = hf_get_json(&url, token)?;
+    let detail = parse_model_files(&json);
+    let entry = detail["files"].as_array()
+        .and_then(|arr| arr.iter().find(|f| f["name"].as_str() == Some(file_name)));
+    let sha = entry.and_then(|f| f["sha256"].as_str()).unwrap_or("");
+    let revision = detail["revision"].as_str().unwrap_or("");
+    if sha.is_empty() || revision.is_empty() {
+        return Err("無法取得此模型檔的 LFS SHA-256 / revision，已取消下載                    （不下載未驗證的模型檔）。請確認 repo 與檔名，或稍後再試。".into());
+    }
+    Ok((sha.to_string(), revision.to_string(),
+        entry.and_then(|f| f["size"].as_u64())))
+}
+
+fn verify_part_sha(part: &Path, expected: &str) -> Result<(), String> {
+    let actual = sha256_file(part)?;
+    if actual != expected {
+        let _ = std::fs::remove_file(part);
+        return Err("模型檔 SHA-256 驗證失敗（檔案可能被竄改或下載損壞），                    已刪除未驗證的 .part 暫存檔，不會轉正使用。請重新下載。".into());
+    }
+    Ok(())
+}
+
 fn download_inner(
     opts: &Value,
     id: &str,
@@ -1924,10 +1981,13 @@ fn download_inner(
         let b = get_str(opts, "apiBase");
         if b.is_empty() { HF_DEFAULT_BASE } else { b }.trim_end_matches('/')
     };
+    let (expected_sha, revision, expected_size) =
+        download_verification(opts, base, repo_id, file_name, token)?;
     let url = format!(
-        "{}/{}/resolve/main/{}",
+        "{}/{}/resolve/{}/{}",
         base,
         enc_path(repo_id),
+        revision,
         enc_path(file_name)
     );
     let resp = http_get(&url, token, Some(*resumed_from), None)
@@ -1935,6 +1995,15 @@ fn download_inner(
     let status = resp.status();
 
     if status == 416 && *resumed_from > 0 {
+        // #425 416 不未驗轉正：大小與 SHA-256 都對才轉正
+        if let Some(want) = expected_size {
+            if *resumed_from != want {
+                return Err(format!(
+                    "續傳檔案大小與 HF 記錄不符（{} ≠ {}），已保留 .part 檔，未轉正。",
+                    format_bytes(Some(*resumed_from)), format_bytes(Some(want))));
+            }
+        }
+        verify_part_sha(part, &expected_sha)?;
         let final_dest = finalize_part_file(part, dest)?;
         on_progress(json!({
             "kind": "download", "id": id, "repoId": repo_id, "fileName": file_name,
@@ -1957,6 +2026,24 @@ fn download_inner(
     }
 
     let append = status == 206 && *resumed_from > 0;
+    if append {
+        // #425 續傳驗 Content-Range 起點與總大小，防拼錯檔
+        let cr = resp.header("content-range").unwrap_or("");
+        let parsed = (|| {
+            let rest = cr.strip_prefix("bytes ")?;
+            let (span, total) = rest.split_once('/')?;
+            let (start, _end) = span.split_once('-')?;
+            Some((start.trim().parse::<u64>().ok()?, total.trim().parse::<u64>().ok()?))
+        })();
+        let ok = matches!(parsed, Some((start, total))
+            if start == *resumed_from
+                && expected_size.map(|w| total == w).unwrap_or(true));
+        if !ok {
+            return Err(format!(
+                "續傳回應 Content-Range 不符（{}），已保留 .part 檔，未拼接。請再按一次下載。",
+                if cr.is_empty() { "無" } else { cr }));
+        }
+    }
     if !append {
         *resumed_from = 0;
     }
@@ -2021,7 +2108,7 @@ fn download_inner(
     drop(out);
 
     let final_size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
-    if let Some(t) = total {
+    if let Some(t) = expected_size.or(total) {
         if final_size != t {
             return Err(format!(
                 "下載大小不符（收到 {}，應為 {}），已保留 .part 檔，請再按一次下載續傳。",
@@ -2030,6 +2117,7 @@ fn download_inner(
             ));
         }
     }
+    verify_part_sha(part, &expected_sha)?;
     let final_dest = finalize_part_file(part, dest)?;
     on_progress(json!({
         "kind": "download", "id": id, "repoId": repo_id, "fileName": file_name,
@@ -3760,6 +3848,14 @@ mod tests {
         let bytes: Vec<u8> = (0..200 * 1024).map(|i| b'A' + (i % 26) as u8).collect();
         let bytes2 = bytes.clone();
         let (base, requests) = mock_server(move |req| {
+            if req.contains("blobs=true") {
+                use sha2::Digest;
+                let sha: String = sha2::Sha256::digest(&bytes2)
+                    .iter().map(|b| format!("{:02x}", b)).collect();
+                return http_json(&format!(
+                    r#"{{"id":"bartowski/Qwen2.5-7B-Instruct-GGUF","sha":"{}","siblings":[{{"rfilename":"m-q4_k_m.gguf","size":{},"lfs":{{"oid":"{}","size":{}}}}}]}}"#,
+                    "a".repeat(40), bytes2.len(), sha, bytes2.len()));
+            }
             let lower = req.to_lowercase();
             let range_from: Option<usize> = lower
                 .lines()

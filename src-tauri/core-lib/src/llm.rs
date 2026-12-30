@@ -76,6 +76,24 @@ pub fn normalize_config(v: &Value) -> LlmConfig {
     }
 }
 
+/// 精確解析 host 判斷 loopback（#425）：localhost.evil.com 不是本機。
+pub fn is_loopback_url(url: &str) -> bool {
+    let rest = match url.split_once("://") {
+        Some((_, r)) => r,
+        None => return false,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // 去掉 userinfo
+    let hostport = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(stripped) = hostport.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    }
+    .to_lowercase();
+    host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
 /// 設定不完整回中文錯誤訊息；完整回 None（與 llm-core.js validateConfig 同文案）。
 pub fn validate_config(cfg: &LlmConfig) -> Option<String> {
     if cfg.engine == "api" {
@@ -88,8 +106,14 @@ pub fn validate_config(cfg: &LlmConfig) -> Option<String> {
         if cfg.api_model.is_empty() {
             return Some("尚未填 API 模型名。請到「偏好設定 → AI / LLM」填寫服務商提供的模型名稱。".into());
         }
-        let local = cfg.api_base_url.contains("://localhost")
-            || cfg.api_base_url.contains("://127.0.0.1");
+        let local = is_loopback_url(&cfg.api_base_url);
+        // #425 與 JS 版一致：API 金鑰不可經明文 HTTP 送往非本機端點
+        if !cfg.api_key.is_empty()
+            && cfg.api_base_url.to_lowercase().starts_with("http://")
+            && !local
+        {
+            return Some("API 金鑰不可經明文 HTTP 傳送到非本機端點，請改用 https://。".into());
+        }
         if cfg.api_key.is_empty() && !local {
             return Some("尚未填 API 金鑰。請到「偏好設定 → AI / LLM」填寫（金鑰只存本機設定檔）。".into());
         }
@@ -1026,6 +1050,21 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3),
             "取消應立即返回，實際 {:?}", started.elapsed());
         drop(server);
+    }
+
+    #[test]
+    fn loopback_exact_host_and_http_key_block() {
+        // #425 localhost.evil.com 不是本機，明文 HTTP 不送金鑰
+        assert!(is_loopback_url("http://localhost:8080/v1"));
+        assert!(is_loopback_url("http://127.0.0.1:11434"));
+        assert!(is_loopback_url("http://[::1]:8080/v1"));
+        assert!(!is_loopback_url("http://localhost.evil.com/v1"));
+        assert!(!is_loopback_url("http://evil.com/localhost"));
+        let cfg = normalize_config(&json!({
+            "llmEngine": "api", "llmApiBaseUrl": "http://localhost.evil.com/v1",
+            "llmApiKey": "sk-test", "llmApiModel": "m"
+        }));
+        assert!(validate_config(&cfg).unwrap().contains("明文 HTTP"));
     }
 
     #[test]

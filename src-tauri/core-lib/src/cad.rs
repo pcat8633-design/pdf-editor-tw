@@ -69,11 +69,23 @@ fn scan_program_files(vendor: &str, dir_prefix: &str, exe: &str) -> Option<PathB
     None
 }
 
-fn custom_or_scan(custom: Option<&str>, scan: impl Fn() -> Option<PathBuf>) -> Option<PathBuf> {
-    if let Some(c) = custom.map(str::trim).filter(|s| !s.is_empty()) {
-        let p = PathBuf::from(c);
-        // 自訂路徑填了就以它為準；不存在回 None 誠實呈現，不偷換別的引擎
-        return if p.is_file() { Some(p) } else { None };
+/// 自訂 CAD 引擎路徑檔名白名單（#425）：只接受預期引擎執行檔，
+/// 匯入設定或偏好被植入其他 exe 時拒絕執行，不偷換別的引擎。
+fn custom_engine_path(custom: Option<&str>, allowed: &[&str]) -> Option<PathBuf> {
+    let c = custom.map(str::trim).filter(|s| !s.is_empty())?;
+    let p = PathBuf::from(c);
+    let name = p.file_name()?.to_string_lossy().to_lowercase();
+    if allowed.contains(&name.as_str()) && p.is_file() { Some(p) } else { None }
+}
+
+fn custom_or_scan(
+    custom: Option<&str>,
+    allowed: &[&str],
+    scan: impl Fn() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if custom.map(str::trim).filter(|s| !s.is_empty()).is_some() {
+        // 自訂路徑填了就以它為準；檔名不在白名單或不存在回 None 誠實呈現
+        return custom_engine_path(custom, allowed);
     }
     scan()
 }
@@ -81,7 +93,7 @@ fn custom_or_scan(custom: Option<&str>, scan: impl Fn() -> Option<PathBuf>) -> O
 /// 引擎偵測：偏好自訂路徑優先，其次掃描 Windows 預設安裝路徑與 PATH。
 pub fn detect_cad_engines(autocad_custom: Option<&str>, oda_custom: Option<&str>) -> CadEngines {
     CadEngines {
-        autocad: custom_or_scan(autocad_custom, || {
+        autocad: custom_or_scan(autocad_custom, &["accoreconsole.exe", "accoreconsole"], || {
             scan_program_files("Autodesk", "AutoCAD", "accoreconsole.exe").or_else(|| {
                 util::find_program(
                     "PDF_EDITOR_ACCORECONSOLE",
@@ -90,7 +102,7 @@ pub fn detect_cad_engines(autocad_custom: Option<&str>, oda_custom: Option<&str>
                 )
             })
         }),
-        oda: custom_or_scan(oda_custom, || {
+        oda: custom_or_scan(oda_custom, &["odafileconverter.exe", "odafileconverter"], || {
             scan_program_files("ODA", "ODAFileConverter", "ODAFileConverter.exe").or_else(|| {
                 util::find_program(
                     "PDF_EDITOR_ODA",
@@ -404,6 +416,18 @@ mod tests {
         let r = dwg_to_pdf("plan.dwg", b"AC1032....", &engines).unwrap();
         assert_eq!(r["engine"], "autocad");
         assert!(util::base64_decode(r["base64"].as_str().unwrap()).unwrap().starts_with(b"%PDF-"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn custom_engine_filename_whitelist() {
+        // #425 植入其他 exe 拒絕，預期檔名才接受
+        let dir = util::temp_dir("cad-whitelist").unwrap();
+        let evil = dir.join("evil.exe");
+        std::fs::write(&evil, b"x").unwrap();
+        assert!(custom_engine_path(evil.to_str(), &["accoreconsole.exe"]).is_none());
+        let good = dir.join("accoreconsole.exe");
+        std::fs::write(&good, b"x").unwrap();
+        assert!(custom_engine_path(good.to_str(), &["accoreconsole.exe"]).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

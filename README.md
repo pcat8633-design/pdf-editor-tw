@@ -24,7 +24,8 @@
 
 | 版本 | 說明 |
 | --- | --- |
-| **[v12.10.43（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.43)** | 整合三件實機修正（#422、#423、#424）：翻譯取代執行逐段跳過空譯文段、其餘照常取代（全選不勾空段）；編輯文字進行中一律顯示右側屬性窗、面板改樣式即時生效不結束編輯；透明底圖片移動／編輯不變白框、多段 cm 移動存檔重開圖片不消失。詳見 [RELEASE-v12.10.43.md](RELEASE-v12.10.43.md) |
+| **[v12.10.44（Latest）](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.44)** | 安全性修復五項（#425、PR #426）：匯入設定不帶 CAD 程式路徑與本機端點、CAD 自訂路徑檔名白名單、內部介面剝除測試覆寫欄位、GGUF 模型下載釘版本並驗 SHA-256 才轉正、非本機明文 HTTP 不送 API 金鑰、pdf.js 升級 4.10.38。詳見 [RELEASE-v12.10.44.md](RELEASE-v12.10.44.md) |
+| **[v12.10.43](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.43)** | 整合三件實機修正（#422、#423、#424）：翻譯取代執行逐段跳過空譯文段、其餘照常取代（全選不勾空段）；編輯文字進行中一律顯示右側屬性窗、面板改樣式即時生效不結束編輯；透明底圖片移動／編輯不變白框、多段 cm 移動存檔重開圖片不消失。詳見 [RELEASE-v12.10.43.md](RELEASE-v12.10.43.md) |
 | **[v12.10.42](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.42)** | 整合八件（#407、#409、#410、#412、#416、#417、#418、#420）：向量線條／圓形完整編輯（細高亮＋端點中點、右側屬性即時改色改寬、拖移刪除無殘留）、翻譯放不下誤判修正、翻譯取代原底色不動＋譯文原文字顏色無色塊、編輯文字屬性視窗不再被 AI 面板蓋住、已存檔不跳未存警示、透明底圖片未編輯不變白底、AI 結果面板浮動拉伸等比例縮放＋最大化還原、移除編輯文字浮動工具列。詳見 [RELEASE-v12.10.42.md](RELEASE-v12.10.42.md) |
 | **[v12.10.41](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.41)** | 整合預覽縮放、裁切方框與 MTP 判定（#403、#405）：調整尺寸與裁切／分割視窗手拉時預覽跟著縮放、左欄固定清晰；邊距裁切真方框拖拉、確定立即只顯示框內；MTP 檔名優先 draft-mtp 不誤報 DFlash，成敗以 llama.cpp 為準。詳見 [RELEASE-v12.10.41.md](RELEASE-v12.10.41.md) |
 | **[v12.10.40](https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor/releases/tag/v12.10.40)** | 整合六件實機修正（#392、#396、#398、#400）：調整尺寸與裁切／分割預覽占約 65%、屬性顯示套用後尺寸、分割線自由拖拉、真分割只顯示該塊、Ctrl+C／Ctrl+V 以最後複製為主、下載確認按鈕恢復「開始下載」並即時更新總大小。詳見 [RELEASE-v12.10.40.md](RELEASE-v12.10.40.md) |

@@ -144,7 +144,16 @@ for (const key of ['已選輔助檔', '輔助檔（自行勾選）', '只顯示�
     '同名自動改名 (1)');
   const bytes = Buffer.alloc(1024, 65);
   fs.writeFileSync(dest + '.part', bytes.subarray(0, 512));
-  const fetchImpl = async () => ({
+  const crypto = require('crypto');
+  const fetchImpl = async (url) => String(url).includes('/api/models/') ? ({
+    ok: true, status: 200,
+    headers: { get: () => null },
+    json: async () => ({ id: 'a/B-GGUF', sha: 'd'.repeat(40), siblings: [
+      { rfilename: 'm-q4.gguf', size: bytes.length,
+        lfs: { oid: crypto.createHash('sha256').update(bytes).digest('hex'),
+               size: bytes.length } }] }),
+    text: async () => ''
+  }) : ({
     ok: true, status: 206,
     headers: { get: k => k === 'content-range' ? 'bytes 512-1023/1024'
       : k === 'content-length' ? '512' : null },

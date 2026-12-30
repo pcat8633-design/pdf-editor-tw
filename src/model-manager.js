@@ -251,7 +251,11 @@ function parseModelFiles(json) {
     .filter(s => s && typeof s.rfilename === 'string' && /\.gguf$/i.test(s.rfilename))
     .map(s => ({
       name: s.rfilename,
-      size: (typeof s.size === 'number') ? s.size : null,
+      size: (typeof s.size === 'number') ? s.size
+        : (s.lfs && typeof s.lfs.size === 'number' ? s.lfs.size : null),
+      /* #425 LFS SHA-256（oid 即內容雜湊），下載完成驗證用 */
+      sha256: (s.lfs && /^[0-9a-f]{64}$/i.test(String(s.lfs.sha256 || s.lfs.oid || '')))
+        ? String(s.lfs.sha256 || s.lfs.oid).toLowerCase() : null,
       quant: quantOf(s.rfilename)
     }))
     .sort((a, b) => (a.size || 0) - (b.size || 0));
@@ -261,6 +265,9 @@ function parseModelFiles(json) {
     gated: (json && json.gated) || false,
     downloads: Number(json && json.downloads) || 0,
     likes: Number(json && json.likes) || 0,
+    /* #425 釘住 commit revision，下載不用浮動 main */
+    revision: (json && /^[0-9a-f]{7,64}$/i.test(String(json.sha || '')))
+      ? String(json.sha) : null,
     files
   };
 }
@@ -287,10 +294,21 @@ function buildFilesUrl(apiBase, repoId) {
   return base + '/api/models/' + encodeRepoId(repoId) + '?blobs=true';
 }
 
-function buildResolveUrl(apiBase, repoId, fileName) {
+function buildResolveUrl(apiBase, repoId, fileName, revision) {
   const base = String(apiBase || HF_DEFAULT_BASE).replace(/\/+$/, '');
-  return base + '/' + encodeRepoId(repoId) + '/resolve/main/' +
+  const rev = /^[0-9a-f]{7,64}$/i.test(String(revision || ''))
+    ? String(revision) : 'main';
+  return base + '/' + encodeRepoId(repoId) + '/resolve/' + rev + '/' +
     String(fileName).split('/').map(encodeURIComponent).join('/');
+}
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const rs = fs.createReadStream(file);
+    rs.on('data', d => hash.update(d));
+    rs.on('error', reject);
+    rs.on('end', () => resolve(hash.digest('hex')));
+  });
 }
 
 function encodeRepoId(repoId) {
@@ -498,6 +516,34 @@ async function downloadModel(opts) {
     return { id, path: dest, size: fs.statSync(dest).size, resumedFrom: 0, alreadyComplete: true };
   }
 
+  /* #425 下載前先向 HF 查 LFS SHA-256 與 commit revision 並釘住；
+     查不到就取消，不下載未驗證模型。expectedSha256/revision 覆寫僅供
+     core 單元測試，IPC 層已剝除，renderer 無法注入。 */
+  let expectedSha256 = /^[0-9a-f]{64}$/i.test(String(opts.expectedSha256 || ''))
+    ? String(opts.expectedSha256).toLowerCase() : null;
+  let revision = /^[0-9a-f]{7,64}$/i.test(String(opts.revision || ''))
+    ? String(opts.revision) : null;
+  let expectedSize = null;
+  if (!expectedSha256 || !revision) {
+    const detail = await hfFiles({ repoId, token: opts.token,
+      apiBase: opts.apiBase, fetchImpl });
+    const entry = (detail.files || []).find(f => f.name === fileName);
+    if (!entry || !entry.sha256 || !detail.revision)
+      throw new Error('無法取得此模型檔的 LFS SHA-256 / revision，已取消下載' +
+        '（不下載未驗證的模型檔）。請確認 repo 與檔名，或稍後再試。');
+    expectedSha256 = entry.sha256;
+    revision = detail.revision;
+    expectedSize = entry.size;
+  }
+  const verifyPart = async () => {
+    const actual = await sha256File(part);
+    if (actual !== expectedSha256) {
+      try { fs.unlinkSync(part); } catch (e) { /* 已不存在 */ }
+      throw new Error('模型檔 SHA-256 驗證失敗（檔案可能被竄改或下載損壞），' +
+        '已刪除未驗證的 .part 暫存檔，不會轉正使用。請重新下載。');
+    }
+  };
+
   const controller = new AbortController();
   const state = { controller, repoId, fileName, received: resumedFrom, total: null };
   activeDownloads.set(id, state);
@@ -526,7 +572,7 @@ async function downloadModel(opts) {
     if (resumedFrom > 0) headers.Range = 'bytes=' + resumedFrom + '-';
     let res;
     try {
-      res = await fetchImpl(buildResolveUrl(opts.apiBase, repoId, fileName),
+      res = await fetchImpl(buildResolveUrl(opts.apiBase, repoId, fileName, revision),
         { headers, signal: controller.signal, redirect: 'follow' });
     } catch (e) {
       if (controller.signal.aborted) throw cancelledError(id);
@@ -534,7 +580,11 @@ async function downloadModel(opts) {
     }
 
     if (res.status === 416 && resumedFrom > 0) {
-      /* Range 超出檔案大小：.part 已是完整檔案，直接轉正。 */
+      /* #425 416 不未驗轉正：大小與 SHA-256 都對才轉正。 */
+      if (expectedSize && resumedFrom !== expectedSize)
+        throw new Error('續傳檔案大小與 HF 記錄不符（' + formatBytes(resumedFrom) +
+          ' ≠ ' + formatBytes(expectedSize) + '），已保留 .part 檔，未轉正。');
+      await verifyPart();
       const finalDest416 = finalizePartFile(part, dest);
       state.received = resumedFrom; state.total = resumedFrom;
       emitProgress(true);
@@ -549,8 +599,16 @@ async function downloadModel(opts) {
     }
 
     const append = res.status === 206 && resumedFrom > 0;
-    if (!append) { resumedFrom = 0; state.received = 0; }
     const contentRange = res.headers && res.headers.get && res.headers.get('content-range');
+    if (append) {
+      /* #425 續傳必須驗 Content-Range 起點與總大小，防拼錯檔。 */
+      const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(String(contentRange || '').trim());
+      if (!m || parseInt(m[1], 10) !== resumedFrom ||
+          (expectedSize && parseInt(m[3], 10) !== expectedSize))
+        throw new Error('續傳回應 Content-Range 不符（' + (contentRange || '無') +
+          '），已保留 .part 檔，未拼接。請再按一次下載。');
+    }
+    if (!append) { resumedFrom = 0; state.received = 0; }
     const rangeTotal = contentRange && /\/(\d+)\s*$/.exec(contentRange);
     const contentLength = res.headers && res.headers.get &&
       parseInt(res.headers.get('content-length'), 10);
@@ -590,10 +648,12 @@ async function downloadModel(opts) {
     });
 
     const finalSize = fs.statSync(part).size;
-    if (state.total && finalSize !== state.total) {
+    const wantSize = expectedSize || state.total;
+    if (wantSize && finalSize !== wantSize) {
       throw new Error('下載大小不符（收到 ' + formatBytes(finalSize) + '，應為 ' +
-        formatBytes(state.total) + '），已保留 .part 檔，請再按一次下載續傳。');
+        formatBytes(wantSize) + '），已保留 .part 檔，請再按一次下載續傳。');
     }
+    await verifyPart();
     const finalDest = finalizePartFile(part, dest);
     state.received = finalSize;
     emitProgress(true);

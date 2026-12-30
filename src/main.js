@@ -7,7 +7,7 @@ let win = null;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1024, minHeight: 640,
-    title: 'PWD-Editor v12.10.43',
+    title: 'PWD-Editor v12.10.44',
     // Windows 工作列/標題列圖示：明確指定，避免退回通用視窗圖示
     icon: path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png'),
     skipTaskbar: false,
@@ -567,11 +567,11 @@ function sendModelProgress(p) {
 }
 // IPC 層不接受 renderer 指定 apiBase，避免 HF token 被送往任意 host
 ipcMain.handle('model-search', async (_e, opts) => {
-  opts = Object.assign({}, opts); delete opts.apiBase;
+  opts = Object.assign({}, opts); delete opts.apiBase; delete opts.url; delete opts.sha256; delete opts.expectedSha256; delete opts.revision; delete opts.sizeBytes;
   return require('./model-manager.js').hfSearch(opts);
 });
 ipcMain.handle('model-files', async (_e, opts) => {
-  opts = Object.assign({}, opts); delete opts.apiBase;
+  opts = Object.assign({}, opts); delete opts.apiBase; delete opts.url; delete opts.sha256; delete opts.expectedSha256; delete opts.revision; delete opts.sizeBytes;
   return require('./model-manager.js').hfFiles(opts);
 });
 ipcMain.handle('model-download', async (_e, opts) => {
@@ -619,7 +619,7 @@ ipcMain.handle('model-delete', async (_e, opts) => {
   return { deleted };
 });
 ipcMain.handle('model-aux-compat', async (_e, opts) => {
-  opts = Object.assign({}, opts || {}); delete opts.apiBase;
+  opts = Object.assign({}, opts || {}); delete opts.apiBase; delete opts.url; delete opts.sha256; delete opts.expectedSha256; delete opts.revision; delete opts.sizeBytes;
   return require('./model-manager.js').auxCompatCheck(opts);
 });
 ipcMain.handle('model-status', async (_e, opts) => {

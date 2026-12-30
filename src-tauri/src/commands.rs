@@ -815,15 +815,29 @@ fn model_dir_of(app: &tauri::AppHandle, opts: &Value) -> Result<PathBuf, String>
     Ok(dir)
 }
 
+
+/// #425 IPC 層剝除測試覆寫欄位：renderer 不得指定 apiBase/url/sha256
+/// 等欄位，避免 HF token 被送往任意 host 或安裝未驗證的假 runtime。
+/// 正式路徑固定用內建 HF 端點與釘版雜湊；覆寫僅供 core-lib 單元測試。
+fn strip_test_overrides(opts: &mut Value) {
+    if let Some(obj) = opts.as_object_mut() {
+        for k in ["apiBase", "url", "sha256", "expectedSha256", "revision", "sizeBytes"] {
+            obj.remove(k);
+        }
+    }
+}
+
 #[tauri::command]
-pub async fn hf_search(opts: Value) -> Result<Value, String> {
+pub async fn hf_search(mut opts: Value) -> Result<Value, String> {
+    strip_test_overrides(&mut opts);
     tauri::async_runtime::spawn_blocking(move || models::hf_search(&opts))
         .await
         .map_err(|e| format!("模型搜尋工作失敗：{}", e))?
 }
 
 #[tauri::command]
-pub async fn hf_files(opts: Value) -> Result<Value, String> {
+pub async fn hf_files(mut opts: Value) -> Result<Value, String> {
+    strip_test_overrides(&mut opts);
     tauri::async_runtime::spawn_blocking(move || models::hf_files(&opts))
         .await
         .map_err(|e| format!("模型檔案查詢工作失敗：{}", e))?
@@ -836,6 +850,7 @@ pub async fn model_download(
     mut opts: Value,
     on_progress: Channel<Value>,
 ) -> Result<Value, String> {
+    strip_test_overrides(&mut opts);
     let dir = model_dir_of(&app, &opts)?;
     opts["dir"] = json!(dir.to_string_lossy());
     tauri::async_runtime::spawn_blocking(move || {
@@ -870,6 +885,7 @@ pub async fn model_start(
     mut opts: Value,
     on_progress: Channel<Value>,
 ) -> Result<Value, String> {
+    strip_test_overrides(&mut opts);
     let dir = model_dir_of(&app, &opts)?;
     opts["dir"] = json!(dir.to_string_lossy());
     opts["bundledDir"] = json!(bundled_llama_dir(&app));
@@ -913,7 +929,7 @@ pub fn start_startup_detection(app: &tauri::AppHandle) {
 /// #359 下載前相容檢查（只讀檔頭；HF 未下載檔只抓檔頭小段）。
 #[tauri::command]
 pub async fn model_aux_compat(mut opts: Value) -> Result<Value, String> {
-    if let Some(obj) = opts.as_object_mut() { obj.remove("apiBase"); }
+    strip_test_overrides(&mut opts);
     tauri::async_runtime::spawn_blocking(move || models::aux_compat_check(&opts))
         .await
         .map_err(|e| format!("相容檢查工作失敗：{}", e))?
@@ -921,6 +937,7 @@ pub async fn model_aux_compat(mut opts: Value) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn model_status(app: tauri::AppHandle, mut opts: Value) -> Result<Value, String> {
+    strip_test_overrides(&mut opts);
     let dir = model_dir_of(&app, &opts)?;
     opts["dir"] = json!(dir.to_string_lossy());
     opts["bundledDir"] = json!(bundled_llama_dir(&app));
@@ -939,6 +956,7 @@ pub async fn model_runtime_install(
     mut opts: Value,
     on_progress: Channel<Value>,
 ) -> Result<Value, String> {
+    strip_test_overrides(&mut opts);
     let dir = model_dir_of(&app, &opts)?;
     opts["dir"] = json!(dir.to_string_lossy());
     opts["bundledDir"] = json!(bundled_llama_dir(&app));

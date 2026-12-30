@@ -353,7 +353,8 @@
      執行檔路徑或把金鑰送往攻擊者端點；既有本機值保留不被匯入覆蓋。 */
   var SENSITIVE_PREF_KEYS = ['llmApiKey', 'hfToken', 'llamaServerPath', 'modelDir',
     'llmApiBaseUrl', 'llmOllamaUrl', 'updateUrl', 'tsaUrl',
-    'searchApiKey', 'searchApiUrl'];
+    'searchApiKey', 'searchApiUrl',
+    'cadAutoCadPath', 'cadOdaPath', 'llmLlamaUrl'];
   function sanitizeImportedPrefs(imported, current) {
     var clean = Object.assign({}, imported || {});
     SENSITIVE_PREF_KEYS.forEach(function (k) { delete clean[k]; });

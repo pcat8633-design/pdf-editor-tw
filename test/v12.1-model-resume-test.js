@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const MM = require('../src/model-manager.js');
+const crypto = require('crypto');
 
 let pass = 0, fail = 0;
 function ok(cond, name) {
@@ -20,6 +21,17 @@ async function main() {
   let slow = false;
   const server = http.createServer((req, res) => {
     requests.push({ url: req.url, range: req.headers.range || null });
+    if (req.url.startsWith('/api/models/')) {
+      const sha = crypto.createHash('sha256').update(BYTES).digest('hex');
+      const names = ['gemma-4-E2B-it-UD-IQ2_M.gguf', 'm-q4.gguf',
+        'mmproj-gemma-4-E2B-it-f16.gguf'];
+      const body = JSON.stringify({ id: 'x/y', sha: 'c'.repeat(40),
+        siblings: names.map(n => ({ rfilename: n, size: BYTES.length,
+          lfs: { oid: sha, size: BYTES.length } })) });
+      res.writeHead(200, { 'content-type': 'application/json',
+        'content-length': Buffer.byteLength(body) });
+      return res.end(body);
+    }
     const m = /bytes=(\d+)-/.exec(req.headers.range || '');
     const from = m ? parseInt(m[1], 10) : 0;
     const slice = BYTES.subarray(from);

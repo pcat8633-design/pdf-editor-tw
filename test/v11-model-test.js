@@ -11,6 +11,7 @@ const { EventEmitter } = require('events');
 const MM = require('../src/model-manager.js');
 const Llm = require('../src/llm-core.js');
 const LlmNode = require('../src/llm-node.js');
+const crypto = require('crypto');
 
 let passed = 0;
 function ok(cond, name) { assert(cond, name); passed++; console.log('ok -', name); }
@@ -114,19 +115,25 @@ function jsonRes(res, status, obj) {
       return jsonRes(res, 200, {
         id: 'Qwen/Qwen2.5-7B-Instruct-GGUF', gated: false, downloads: 123456, likes: 789,
         cardData: { license: 'apache-2.0' },
+        sha: 'a'.repeat(40),
         siblings: [
           { rfilename: 'README.md', size: 10 },
-          { rfilename: 'qwen2.5-7b-instruct-q4_k_m.gguf', size: MODEL_BYTES.length }
+          { rfilename: 'qwen2.5-7b-instruct-q4_k_m.gguf', size: MODEL_BYTES.length,
+            lfs: { oid: crypto.createHash('sha256').update(MODEL_BYTES).digest('hex'),
+                   size: MODEL_BYTES.length } }
         ]
       });
     }
     if (url.pathname === '/api/models/gated/Model-GGUF') {
       return jsonRes(res, 200, {
         id: 'gated/Model-GGUF', gated: 'manual', cardData: { license: 'other' },
-        siblings: [{ rfilename: 'model-q4_k_m.gguf', size: MODEL_BYTES.length }]
+        sha: 'b'.repeat(40),
+        siblings: [{ rfilename: 'model-q4_k_m.gguf', size: MODEL_BYTES.length,
+          lfs: { oid: crypto.createHash('sha256').update(MODEL_BYTES).digest('hex'),
+                 size: MODEL_BYTES.length } }]
       });
     }
-    if (/\/resolve\/main\//.test(url.pathname)) {
+    if (/\/resolve\/[0-9a-f]+\//.test(url.pathname)) {
       if (url.pathname.startsWith('/gated/') &&
           req.headers.authorization !== 'Bearer ' + TOKEN) {
         return jsonRes(res, 401, { error: 'gated' });
