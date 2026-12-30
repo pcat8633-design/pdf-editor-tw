@@ -283,7 +283,7 @@ function openEditor(block, opts) {
     underline: !!(block.ann && block.ann.underline),
     align: (block.ann && block.ann.align) || 'left',
     lineHeight: block.lineHeight || 1.3,
-    fontFamily: window.V8Core ? window.V8Core.normalizeFontId(block.ann && block.ann.fontFamily) : 'jhenghei',
+    fontFamily: window.V8Core ? window.V8Core.normalizeFontId((block.ann && block.ann.fontFamily) || (B.store.prefs && B.store.prefs.defaultFontFamily)) : 'jhenghei',
     // 背景：既有值優先；編輯/覆蓋原文預設白底遮舊字，新增文字/打字機預設透明
     bg: (block.ann && block.ann.bg) ||
       (annType === 'note' ? '#fff59d'

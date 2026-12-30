@@ -104,23 +104,169 @@ function rowsToTable(rows) {
   return out + '</table>';
 }
 
-/* ---------- Excel (.xlsx) ---------- */
-function xlsxToHtml(bytes) {
-  const XLSX = require('xlsx');
-  let wb;
+/* ---------- Excel (.xlsx) ----------
+   不再用 xlsx（SheetJS）套件：npm 版停在 0.18.5，含已知原型污染
+   （CVE-2023-30533）與 ReDoS（CVE-2024-22363），修復版只在官方
+   CDN 發布、不在 npm。改以既有相依 JSZip 解 OOXML 自行解析
+   （workbook/rels/sharedStrings/styles/sheet），與 Tauri Rust 版
+   內建解析同定位：內容可讀、版面近似。解析有界：工作表/列/欄/
+   儲存格與 XML 大小皆設上限，惡意檔案不能灌爆記憶體。 */
+const XLSX_LIMITS = { sheets: 64, rows: 20000, cols: 256, cells: 500000, xmlChars: 32 * 1024 * 1024 };
+
+function xmlAttr(tag, name) {
+  const m = String(tag).match(new RegExp('\\b' + name.replace(':', '\\:') + '="([^"]*)"'));
+  return m ? decodeXmlEntities(m[1]) : '';
+}
+function xmlTextRuns(xml) {
+  // <t> 文字串接（rich text 多 run）；注音 <rPh> 不是儲存格內容，先剔除
+  const clean = String(xml).replace(/<rPh[\s\S]*?<\/rPh>/g, '');
+  let out = '';
+  const re = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>|<t(?:\s[^>]*)?\/>/g;
+  let m;
+  while ((m = re.exec(clean)) !== null) out += decodeXmlEntities(m[1] || '');
+  return out;
+}
+function resolveXlsxTarget(target) {
+  let parts;
+  if (target.charAt(0) === '/') parts = target.slice(1).split('/');
+  else parts = ('xl/' + target).split('/');
+  const out = [];
+  parts.forEach(p => {
+    if (p === '' || p === '.') return;
+    if (p === '..') out.pop(); else out.push(p);
+  });
+  return out.join('/');
+}
+function colIndexFromRef(ref) {
+  const m = String(ref || '').match(/^([A-Z]+)/i);
+  if (!m) return -1;
+  let n = 0;
+  for (const ch of m[1].toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+const XLSX_DATE_FMT_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22,
+  27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 45, 46, 47, 50, 57]);
+function xlsxStyleKinds(stylesXml) {
+  // 回傳 cellXfs 每個樣式的種類：'date' | 'percent' | ''
+  const custom = {};
+  const numFmts = String(stylesXml || '').match(/<numFmt\b[^>]*>/g) || [];
+  numFmts.forEach(tag => {
+    const id = parseInt(xmlAttr(tag, 'numFmtId'), 10);
+    if (id) custom[id] = xmlAttr(tag, 'formatCode');
+  });
+  const xfsBlock = (String(stylesXml || '').match(/<cellXfs[\s\S]*?<\/cellXfs>/) || [''])[0];
+  const xfs = xfsBlock.match(/<xf\b[^>]*>/g) || [];
+  return xfs.map(tag => {
+    const id = parseInt(xmlAttr(tag, 'numFmtId'), 10) || 0;
+    if (XLSX_DATE_FMT_IDS.has(id)) return 'date';
+    const code = String(custom[id] || '').replace(/"[^"]*"/g, '').replace(/\[[^\]]*\]/g, '');
+    if (code.includes('%')) return 'percent';
+    if (/[ymdhHs]/.test(code) && /[-/:]/.test(code)) return 'date';
+    return '';
+  });
+}
+function xlsxSerialToDateText(serial, date1904) {
+  if (!isFinite(serial)) return String(serial);
+  // 1900 系統含假閏日（serial 60 = 1900/02/29）：以 1899/12/30 為
+  // 基準對 serial>60 正確，serial<60 需 +1 天修正
+  let ms;
+  if (date1904) ms = Date.UTC(1904, 0, 1) + Math.round(serial * 86400000);
+  else ms = Date.UTC(1899, 11, 30) + Math.round((serial < 60 ? serial + 1 : serial) * 86400000);
+  const d = new Date(ms);
+  if (isNaN(d)) return String(serial);
+  const p2 = n => String(n).padStart(2, '0');
+  const date = d.getUTCFullYear() + '/' + p2(d.getUTCMonth() + 1) + '/' + p2(d.getUTCDate());
+  const hasTime = Math.abs(serial % 1) > 1e-9;
+  return hasTime ? date + ' ' + p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) : date;
+}
+function xlsxCellText(cellXml, sharedStrings, styleKinds, date1904) {
+  const openTag = (cellXml.match(/^<c\b[^>]*>/) || [''])[0];
+  const type = xmlAttr(openTag, 't');
+  const styleIdx = parseInt(xmlAttr(openTag, 's'), 10);
+  const kind = styleKinds[styleIdx] || '';
+  if (type === 'inlineStr') return xmlTextRuns(cellXml);
+  const vMatch = cellXml.match(/<v>([\s\S]*?)<\/v>/);
+  const raw = vMatch ? decodeXmlEntities(vMatch[1]) : '';
+  if (raw === '') return '';
+  if (type === 's') {
+    const idx = parseInt(raw, 10);
+    return (idx >= 0 && idx < sharedStrings.length) ? sharedStrings[idx] : '';
+  }
+  if (type === 'str' || type === 'e') return raw;
+  if (type === 'b') return raw === '1' || /^true$/i.test(raw) ? 'TRUE' : 'FALSE';
+  const num = Number(raw);
+  if (!isFinite(num)) return raw;
+  if (kind === 'date') return xlsxSerialToDateText(num, date1904);
+  if (kind === 'percent') return String(Math.round(num * 10000) / 100) + '%';
+  return String(num);
+}
+async function xlsxEntryText(zip, name) {
+  const entry = zip.file(name);
+  if (!entry) return null;
+  const text = await entry.async('string');
+  if (text.length > XLSX_LIMITS.xmlChars)
+    throw new Error('Excel 檔案內容過大（單一部件超過上限），已拒絕解析');
+  return text;
+}
+async function xlsxToHtml(bytes) {
+  const JSZip = require('jszip');
+  let zip;
   try {
-    wb = XLSX.read(toBuffer(bytes), { type: 'buffer', cellDates: true });
+    zip = await JSZip.loadAsync(toBuffer(bytes));
   } catch (e) {
     throw new Error('無法讀取 Excel 檔案：' + (e && e.message ? e.message : e));
   }
-  if (!wb.SheetNames || !wb.SheetNames.length) throw new Error('Excel 檔案裡沒有工作表');
-  const sections = wb.SheetNames.map(name => {
-    const ws = wb.Sheets[name];
-    // raw:false 取格式化後文字（日期、百分比等以顯示值呈現）
-    const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
-    const body = rows.length ? rowsToTable(rows) : '<p>（空白工作表）</p>';
-    return '<section class="sheet"><h2>' + escapeHtml(name) + '</h2>\n' + body + '\n</section>';
+  const workbookXml = await xlsxEntryText(zip, 'xl/workbook.xml');
+  if (!workbookXml) throw new Error('無法讀取 Excel 檔案：找不到 xl/workbook.xml');
+  const date1904 = /<workbookPr[^>]*\bdate1904="(?:1|true)"/i.test(workbookXml);
+  const relsXml = await xlsxEntryText(zip, 'xl/_rels/workbook.xml.rels') || '';
+  const relMap = {};
+  (relsXml.match(/<Relationship\b[^>]*>/g) || []).forEach(tag => {
+    const id = xmlAttr(tag, 'Id'), target = xmlAttr(tag, 'Target');
+    if (id && target) relMap[id] = resolveXlsxTarget(target);
   });
+  const sheets = (workbookXml.match(/<sheet\b[^>]*>/g) || []).map(tag => ({
+    name: xmlAttr(tag, 'name') || '工作表',
+    target: relMap[xmlAttr(tag, 'r:id')] || ''
+  })).filter(s => s.target);
+  if (!sheets.length) throw new Error('Excel 檔案裡沒有工作表');
+  if (sheets.length > XLSX_LIMITS.sheets)
+    throw new Error('Excel 工作表過多（超過 ' + XLSX_LIMITS.sheets + ' 張），已拒絕解析');
+
+  const sharedXml = await xlsxEntryText(zip, 'xl/sharedStrings.xml');
+  const sharedStrings = sharedXml
+    ? (sharedXml.match(/<si(?:\s[^>]*)?>[\s\S]*?<\/si>|<si(?:\s[^>]*)?\/>/g) || [])
+        .map(si => xmlTextRuns(si))
+    : [];
+  const styleKinds = xlsxStyleKinds(await xlsxEntryText(zip, 'xl/styles.xml') || '');
+
+  const sections = [];
+  for (const sheet of sheets) {
+    const sheetXml = await xlsxEntryText(zip, sheet.target);
+    if (sheetXml == null)
+      throw new Error('無法讀取 Excel 檔案：找不到工作表部件 ' + sheet.target);
+    const rowXmls = sheetXml.match(/<row\b[^>]*>[\s\S]*?<\/row>|<row\b[^>]*\/>/g) || [];
+    if (rowXmls.length > XLSX_LIMITS.rows)
+      throw new Error('Excel 列數過多（超過 ' + XLSX_LIMITS.rows + ' 列），已拒絕解析');
+    let cellCount = 0;
+    const rows = rowXmls.map(rowXml => {
+      const cells = [];
+      const cellXmls = rowXml.match(/<c\b[^>]*>[\s\S]*?<\/c>|<c\b[^>]*\/>/g) || [];
+      cellXmls.forEach(cellXml => {
+        if (++cellCount > XLSX_LIMITS.cells)
+          throw new Error('Excel 儲存格過多，已拒絕解析');
+        const openTag = (cellXml.match(/^<c\b[^>]*>/) || [''])[0];
+        let col = colIndexFromRef(xmlAttr(openTag, 'r'));
+        if (col < 0) col = cells.length;
+        if (col >= XLSX_LIMITS.cols) return;
+        while (cells.length <= col) cells.push('');
+        cells[col] = xlsxCellText(cellXml, sharedStrings, styleKinds, date1904);
+      });
+      return cells;
+    });
+    const body = rows.length ? rowsToTable(rows) : '<p>（空白工作表）</p>';
+    sections.push('<section class="sheet"><h2>' + escapeHtml(sheet.name) + '</h2>\n' + body + '\n</section>');
+  }
   const title = 'Excel 試算表';
   return { html: wrapHtml(title, sections.join('\n')), title };
 }
@@ -456,7 +602,7 @@ async function officeFileToHtml(name, bytes) {
   let result;
   switch (ext) {
     case 'docx': result = await docxToHtml(bytes); break;
-    case 'xlsx': result = xlsxToHtml(bytes); break;
+    case 'xlsx': result = await xlsxToHtml(bytes); break;
     case 'csv': result = csvToHtml(toBuffer(bytes).toString('utf8')); break;
     case 'pptx': result = await pptxToHtml(bytes); break;
     case 'md': result = markdownToHtml(toBuffer(bytes).toString('utf8')); break;

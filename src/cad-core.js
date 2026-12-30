@@ -143,8 +143,10 @@
         ry: Math.hypot(cur.mx, cur.my) * (cur.ratio || 1),
         angle: Math.atan2(cur.my, cur.mx) });
       else if (cur.type === 'TEXT' || cur.type === 'MTEXT') {
-        var cleaned = cleanMtext(cur.text || '');
-        if (/\\[A-Za-z]/.test(cur.text || ''))
+        /* TEXT 的 { } 與反斜線是字面字元，不套 MTEXT 格式碼清理；
+           MTEXT 才還原跳脫並移除真格式碼。 */
+        var cleaned = cur.type === 'MTEXT' ? cleanMtext(cur.text || '') : (cur.text || '');
+        if (cur.type === 'MTEXT' && mtextHasFormatting(cur.text || ''))
           diag.add('approx', 'mtext-formatting', '文字格式碼已移除',
             'MTEXT 內嵌字型、顏色與段落格式碼不保留，只保留文字內容。',
             { entityType: cur.type, layer: cur.layer });
@@ -268,8 +270,11 @@
         case 39: cur.thickness = num(val); break;
         case 51: cur.end = num(val); break;
         case 70: cur.flags = parseInt(val, 10) || 0; break;
-        case 1: cur.text += val; break;
-        case 3: cur.text += val; break;
+        /* 文字值不 trim：MTEXT 分段邊界或字首/字尾的空白是內容，
+           trim 掉會讓長文字往返時少字。群碼 3 依序在群碼 1 之前
+           出現，串接順序即原文順序。 */
+        case 1: cur.text += pairs[k][1]; break;
+        case 3: cur.text += pairs[k][1]; break;
       }
     }
     flush(); flushUnsupported();
@@ -319,9 +324,119 @@
       diagnostics: diagnostics, summary: summarizeDiagnostics(diagnostics) };
   }
 
+  /* MTEXT 寫出跳脫：反斜線與 { } 是格式碼字元，字面出現時必須
+     跳脫（\\ \{ \}），否則讀取端會把括號當分組吃掉。順序先跳脫
+     反斜線、再括號、最後換行轉 \P，避免把 \P 的反斜線重複跳脫。 */
+  function escapeMtext(text) {
+    return String(text == null ? '' : text).replace(/\r\n?/g, '\n')
+      .replace(/\\/g, '\\\\').replace(/\{/g, '\\{').replace(/\}/g, '\\}')
+      .replace(/\n/g, '\\P');
+  }
+  /* MTEXT 長文字分段：規格群碼 3 每段最多 250 字元、群碼 1 為
+     最後一段（同樣 <=250）；同時限制 UTF-8 位元組 <=250，
+     避免 250 個中文字（750 bytes）被以位元組計長的讀取端截斷。
+     切點不落在跳脫序列（\\ \{ \} \P）或 surrogate pair 中間；
+     附近有不靠空白的切點時優先用它，避免某段以空白開頭/結尾
+     被其他讀取端 trim 掉。 */
+  function utf8Bytes(str) {
+    var n = 0;
+    for (var i = 0; i < str.length; i++) {
+      var cc = str.charCodeAt(i);
+      if (cc < 0x80) n += 1;
+      else if (cc < 0x800) n += 2;
+      else if (cc >= 0xD800 && cc <= 0xDBFF && i + 1 < str.length &&
+          str.charCodeAt(i + 1) >= 0xDC00 && str.charCodeAt(i + 1) <= 0xDFFF) {
+        n += 4; i++;
+      } else n += 3;
+    }
+    return n;
+  }
+  function splitMtextChunks(escaped) {
+    var s = String(escaped || ''), chunks = [], start = 0;
+    while (s.length - start > 250 || utf8Bytes(s.slice(start)) > 250) {
+      var bounds = [], i = start, bytes = 0;
+      while (i < s.length && i - start <= 250) {
+        var step = 1, cc = s.charCodeAt(i);
+        if (s[i] === '\\' && i + 1 < s.length) step = 2;
+        else if (cc >= 0xD800 && cc <= 0xDBFF && i + 1 < s.length &&
+            s.charCodeAt(i + 1) >= 0xDC00 && s.charCodeAt(i + 1) <= 0xDFFF) step = 2;
+        var stepBytes = utf8Bytes(s.slice(i, i + step));
+        if (bytes + stepBytes > 250) break;
+        bytes += stepBytes;
+        i += step;
+        if (i - start <= 250) bounds.push(i);
+      }
+      var end = bounds[bounds.length - 1];
+      for (var bi = bounds.length - 1; bi >= 0 && bounds[bi] > start + 200; bi--) {
+        var b = bounds[bi];
+        if (!/[ \t]/.test(s[b - 1]) && !/[ \t]/.test(s[b])) { end = b; break; }
+      }
+      chunks.push(s.slice(start, end));
+      start = end;
+    }
+    chunks.push(s.slice(start));
+    return chunks;
+  }
+  /* MTEXT 讀取清理：還原跳脫字元（\\ \{ \}）、\P/\N 換行、
+     \~ 不斷行空白；移除分組括號與真格式碼（\f字型; \C顏色;
+     \H字高; \p段落; 等以 ; 結尾者，及 \L\l\O\o\K\k 開關碼）。
+     不認識且無 ; 的 \x 保留原樣，不吃掉可能是路徑等字面文字。 */
+  /* 真 MTEXT 格式碼判定：只認已知碼字母且參數形狀正確。
+     路徑文字 C:\\temp; 的 \\t 後面是 emp（追蹤碼參數必須是數字），
+     未知 \\x; 也不是格式碼，兩者都要保留字面，不能整段吃掉。 */
+  function mtextFormatCodeEnd(s, i) {
+    var n = s[i + 1];
+    if (!n || !/[A-Za-z]/.test(n)) return -1;
+    var semi = s.indexOf(';', i + 2);
+    if (semi <= i + 1 || semi - i > 64) return -1;
+    var arg = s.slice(i + 2, semi);
+    if (/[\\{}\n]/.test(arg)) return -1;
+    var ok = false;
+    if ('fF'.indexOf(n) >= 0) ok = /^[A-Za-z0-9 _\-\u4e00-\u9fff]+(\|[A-Za-z0-9]+)*$/.test(arg);
+    else if ('Cc'.indexOf(n) >= 0) ok = /^\d+$/.test(arg);
+    else if ('HhWwQqTt'.indexOf(n) >= 0) ok = /^-?\d+(\.\d+)?x?$/.test(arg);
+    else if ('Aa'.indexOf(n) >= 0) ok = /^\d$/.test(arg);
+    else if (n === 'p') ok = /^[A-Za-z0-9.,+\- ]*$/.test(arg);
+    else if (n === 'S') ok = /^[^;]*[\^#\/][^;]*$/.test(arg);
+    return ok ? semi : -1;
+  }
   function cleanMtext(s) {
-    return String(s || '').replace(/\\P/g, ' ').replace(/\\[A-Za-z][^;]*;/g, '')
-      .replace(/[{}]/g, '').trim();
+    s = String(s || '');
+    var out = '';
+    for (var i = 0; i < s.length; i++) {
+      var ch = s[i];
+      if (ch === '{' || ch === '}') continue;
+      if (ch !== '\\') { out += ch; continue; }
+      var n = s[i + 1];
+      if (n == null) { out += '\\'; break; }
+      if (n === '\\' || n === '{' || n === '}') { out += n; i++; continue; }
+      if (n === 'P' || n === 'N') { out += '\n'; i++; continue; }
+      if (n === '~') { out += '\u00A0'; i++; continue; }
+      if (/[A-Za-z]/.test(n)) {
+        if ('LlOoKk'.indexOf(n) >= 0) { i++; continue; }
+        var semi = mtextFormatCodeEnd(s, i);
+        if (semi > 0) { i = semi; continue; }
+      }
+      out += ch + n; i++;
+    }
+    return out;
+  }
+  /* 是否含真格式碼（供遺失清單）：跳脫字元不算，分組括號、
+     換行/開關碼與以 ; 結尾的格式碼才算。 */
+  function mtextHasFormatting(s) {
+    s = String(s || '');
+    for (var i = 0; i < s.length; i++) {
+      var ch = s[i];
+      if (ch === '{' || ch === '}') return true;
+      if (ch !== '\\') continue;
+      var n = s[i + 1];
+      if (n == null) break;
+      if (n === '\\' || n === '{' || n === '}') { i++; continue; }
+      if (n === 'P' || n === 'N' || n === '~' || 'LlOoKk'.indexOf(n) >= 0) return true;
+      if (mtextFormatCodeEnd(s, i) > 0) return true;
+      i++;
+    }
+    return false;
   }
 
   /* $INSUNITS → mm 倍率（1=英吋 2=英尺 4=mm 5=cm 6=m，0=未指定當 mm） */
@@ -520,7 +635,13 @@
       pair(40, e.height || 2.5); pair(41, e.width || 0); pair(71, 1); pair(72, 1);
       if (e.rotation) pair(50, e.rotation);
       pair(7, e.style || e.font || 'Standard');
-      pair(1, String(e.text || '').replace(/\n/g, '\\P')); return true;
+      /* 跳脫後分段：群碼 3 為前段（每段 <=250 字元），
+         群碼 1 為最後一段（<=250），依序串接即完整文字。 */
+      var chunks = splitMtextChunks(escapeMtext(e.text || ''));
+      chunks.forEach(function (chunk, ci) {
+        pair(ci < chunks.length - 1 ? 3 : 1, chunk);
+      });
+      return true;
     }
     if (e.type === 'line') {
       pair(0, 'LINE'); pair(5, H()); pair(330, 0);
@@ -705,6 +826,169 @@
       summary: summarizeDiagnostics(diagnostics) };
   }
 
+  /* ---------- 註解與表單文字 → DXF texts ----------
+     內容文字（getTextContent）不含註解外觀與表單值，過去轉 DXF
+     時整批默默遺失。這裡把兩邊都收進來，座標一律 PDF pt、
+     y 為 PDF 向上座標（與內容文字 transform[5] 同系，呼叫端不傳
+     pageHeightPt 時 pdfVectorToDxf 的 Y() 直接使用，不翻轉）：
+     - editorAnns：編輯器 pg.anns。text/typewriter 用 x/yTop/size，
+       note/callout/textblock/cover/placeholder/stamp/proof 用
+       x/y/w/h（y 為底邊）/size，formfield 用 x/y/w/h 與值
+       （opts.newFieldValues 目前值優先，否則 defaultValue）。
+     - sourceAnnots：來源 PDF page.getAnnotations()。FreeText/Text
+       取 contents，Widget 取 fieldValue（opts.fieldValues 為編輯器
+       目前填寫值，優先於檔案內舊值），rect 為 [x1,y1,x2,y2]。
+     轉成的文字計 info；空值、非文字註解逐型別計 skipped，不默默丟。
+     Popup 是 Text 的附屬窗，不獨立計（內容已由母註解轉出）。 */
+  function hexToRgb(hex) {
+    var m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
+    if (!m) return null;
+    var n = parseInt(m[1], 16);
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+  }
+  function annTextValue(v) {
+    if (Array.isArray(v)) return v.map(function (x) { return String(x); }).join('\n');
+    if (typeof v === 'string') return v;
+    if (typeof v === 'number' && isFinite(v)) return String(v);
+    return null;
+  }
+  function annChecked(v) {
+    return v === true || v === 1 ||
+      (typeof v === 'string' && !/^(off|false|no|0|)$/i.test(v.trim()));
+  }
+  function collectAnnotationTexts(editorAnns, sourceAnnots, opts) {
+    opts = opts || {};
+    var texts = [], diag = createDiagnostics(), converted = 0;
+    function push(text, x, y, height, extra) {
+      if (text == null || !String(text).trim()) return false;
+      texts.push(Object.assign({ text: String(text), x: +x || 0, y: +y || 0,
+        height: height > 0 ? height : 12, layer: 'ANNOTATION',
+        fontName: 'Standard' }, extra || {}));
+      converted++;
+      return true;
+    }
+    function empty(type) {
+      diag.add('skipped', 'annotation-empty', '空值註解或欄位未轉換',
+        '註解或表單欄位沒有文字內容（或未勾選、未選取），不寫入 DXF。',
+        { entityType: type || '' });
+    }
+    function nontext(type) {
+      diag.add('skipped', 'annotation-nontext', '非文字註解未轉換',
+        '此註解不是文字註解（圖形、圖片、連結或簽名等），不轉成 DXF 文字。',
+        { entityType: type || '' });
+    }
+    function fieldHeight(fontSize, h) {
+      return fontSize > 0 ? fontSize
+        : Math.max(6, Math.min(12, (h || 16) - 4));
+    }
+    (editorAnns || []).forEach(function (a) {
+      if (!a || !a.type) { nontext(''); return; }
+      var size = a.size || a.fontSize || (a.type === 'stamp' ? 18 : 12);
+      var extra = {};
+      if (a.fontFamily) extra.fontName = a.fontFamily;
+      var rgb = hexToRgb(a.textColor || a.color);
+      if (rgb) extra.color = rgb;
+      var rot = a.rotation != null ? a.rotation : a.origAngle;
+      if (rot) extra.rotation = rot;
+      var x = a.x || 0, y = a.y || 0, h = a.h || size;
+      switch (a.type) {
+        case 'text': case 'typewriter': {
+          var yTop = a.yTop != null ? a.yTop : y + h;
+          if (!push(a.text, x, yTop - size, size, extra)) empty(a.type);
+          break;
+        }
+        case 'note': case 'callout': case 'textblock': case 'cover':
+        case 'placeholder': case 'stamp': {
+          if (a.type === 'stamp' && a.dataUrl && !a.text) { nontext(a.type); break; }
+          var inset = a.type === 'note' ? 6 : a.type === 'callout' ? 8 : 0;
+          if (!push(a.text, x + inset, y + h - size, size, extra)) empty(a.type);
+          break;
+        }
+        case 'proof':
+          if (!push(a.text, x + 6, y + h + 2, size, extra)) empty(a.type);
+          break;
+        case 'measure': {
+          var pts = a.points || [];
+          if (!pts.length) { empty(a.type); break; }
+          var cx = 0, cy = 0;
+          pts.forEach(function (p) { cx += p[0]; cy += p[1]; });
+          if (!push(a.text, cx / pts.length, cy / pts.length + 3, 11, extra))
+            empty(a.type);
+          break;
+        }
+        case 'barcode':
+          if (!push(a.text, x, y + 2,
+              Math.min(12, Math.max(6, h * 0.22)), extra)) empty(a.type);
+          break;
+        case 'formfield': {
+          var val = opts.newFieldValues && opts.newFieldValues[a.name] != null
+            ? opts.newFieldValues[a.name]
+            : (a.defaultValue != null ? a.defaultValue : a.value);
+          var fh = fieldHeight(a.fontSize, a.h);
+          var fy = y + (a.h || fh) / 2 - fh * 0.35;
+          if (a.fieldType === 'signature' || a.fieldType === 'image')
+            nontext(a.type);
+          else if (a.fieldType === 'checkbox') {
+            if (!annChecked(val) || !push('X', x + 3, fy, fh, extra)) empty(a.type);
+          } else if (a.fieldType === 'radiogroup') {
+            if (!a.option || val == null || String(val) !== String(a.option) ||
+                !push(a.option, x + 3, fy, fh, extra)) empty(a.type);
+          } else if (a.fieldType === 'button') {
+            if (!push(annTextValue(val) || a.name, x + 3, fy, fh, extra))
+              empty(a.type);
+          } else if (!push(annTextValue(val), x + 3, fy, fh, extra))
+            empty(a.type);
+          break;
+        }
+        default:
+          nontext(a.type);
+      }
+    });
+    (sourceAnnots || []).forEach(function (a) {
+      if (!a || !a.subtype) { nontext(''); return; }
+      if (a.subtype === 'Popup') return;
+      var rect = Array.isArray(a.rect) ? a.rect : [0, 0, 0, 0];
+      var x1 = Math.min(rect[0] || 0, rect[2] || 0);
+      var y1 = Math.min(rect[1] || 0, rect[3] || 0);
+      var y2 = Math.max(rect[1] || 0, rect[3] || 0);
+      var rh = y2 - y1;
+      if (a.subtype === 'FreeText' || a.subtype === 'Text') {
+        var contents = a.contentsObj && a.contentsObj.str != null
+          ? a.contentsObj.str
+          : (a.contents != null ? a.contents : a.content);
+        var daSize = a.defaultAppearanceData && a.defaultAppearanceData.fontSize;
+        var size = daSize > 0 ? daSize
+          : (a.subtype === 'FreeText' ? Math.max(6, Math.min(14, rh - 4 || 12)) : 12);
+        if (!push(contents, x1 + 2, y2 - size, size)) empty(a.subtype);
+        return;
+      }
+      if (a.subtype !== 'Widget') { nontext(a.subtype); return; }
+      var val = opts.fieldValues && opts.fieldValues[a.fieldName] != null
+        ? opts.fieldValues[a.fieldName] : a.fieldValue;
+      var fh = fieldHeight(0, rh);
+      var fy = y1 + rh / 2 - fh * 0.35;
+      if (a.fieldType === 'Sig') nontext(a.subtype);
+      else if (a.checkBox) {
+        if (!annChecked(val) || !push('X', x1 + 3, fy, fh)) empty(a.subtype);
+      } else if (a.radioButton) {
+        if (a.buttonValue == null)
+          diag.add('skipped', 'annotation-radio-unknown',
+            '單選欄位位置無法判定未轉換',
+            '來源單選欄位沒有標明每個按鈕的值，無法判定選取位置，不寫入 DXF。',
+            { entityType: a.subtype });
+        else if (val == null || String(val) !== String(a.buttonValue) ||
+            !push(a.buttonValue, x1 + 3, fy, fh)) empty(a.subtype);
+      } else if (a.fieldType === 'Btn') {
+        if (!push(annTextValue(val), x1 + 3, fy, fh)) nontext(a.subtype);
+      } else if (!push(annTextValue(val), x1 + 3, fy, fh)) empty(a.subtype);
+    });
+    if (converted)
+      diag.add('info', 'annotation-text-converted', '註解與表單文字已轉換',
+        '編輯器與來源 PDF 的文字註解、表單欄位值已轉成 MTEXT；框線、引線與欄位外觀不轉。',
+        { count: converted });
+    return { texts: texts, diagnostics: diag.list(), converted: converted };
+  }
+
   function sanitizeLayer(name) {
     return String(name || '0').replace(/[<>\/\\":;?*|=`,]/g, '_').slice(0, 255) || '0';
   }
@@ -820,6 +1104,8 @@
   }
 
   var api = { parseDxf: parseDxf, dxfDocument: dxfDocument, pdfVectorToDxf: pdfVectorToDxf,
+    escapeMtext: escapeMtext, cleanMtext: cleanMtext,
+    collectAnnotationTexts: collectAnnotationTexts,
     createDiagnostics: createDiagnostics, summarizeDiagnostics: summarizeDiagnostics,
     formatDiagnostics: formatDiagnostics, formatConversionLog: formatConversionLog,
     DIAG_KIND_LABEL: DIAG_KIND_LABEL,

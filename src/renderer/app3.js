@@ -145,6 +145,8 @@ async function renderScrollPage(idx, holder) {
   if (!pg) return;
   const size = pageSizeOf(pg);
   const scaleUsed = scrollScale;
+  const mySeq = (holder._renderSeq = (holder._renderSeq || 0) + 1);
+  if (holder._renderTask) { try { holder._renderTask.cancel(); } catch (e) { /* ignore */ } holder._renderTask = null; }
   const canvas = holder.querySelector('canvas.page');
   const overlay = holder.querySelector('canvas.ann');
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -160,15 +162,20 @@ async function renderScrollPage(idx, holder) {
     if (pg.imageDataUrl) {
       const img = new Image();
       await new Promise(r => { img.onload = r; img.src = pg.imageDataUrl; });
+      if (holder._renderSeq !== mySeq) return;
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     } else if (!pg.blank) {
       const src = B.sources[pg.src];
       const page = await src.doc.getPage(pg.srcIndex + 1);
+      if (holder._renderSeq !== mySeq) return;
       const viewport = page.getViewport({ scale: scaleUsed * dpr, rotation: (page.rotate + (pg.rot || 0)) % 360 });
-      await page.render({ canvasContext: ctx, viewport }).promise;
+      const task = page.render({ canvasContext: ctx, viewport });
+      holder._renderTask = task;
+      await task.promise;
       if (scrollScale !== scaleUsed) { holder.dataset.dirty = '1'; updateScrollVisible(); return; }
     }
   } catch (e) { /* 渲染取消或失敗時留白，捲動回來會重畫 */ }
+  if (holder._renderSeq !== mySeq) return;
   // 註解完整繪製（與單頁同一套 drawAnn，含填滿/箭頭形式/圖片/表單）
   if (B.drawAnnsToCanvas) B.drawAnnsToCanvas(overlay, idx, scaleUsed);
   holder.querySelector('.scroll-pnum').textContent =
@@ -242,7 +249,7 @@ function updateScrollVisible() {
 }
 /* 連續捲動直接編輯：每頁 overlay 以目前工具操作，註解建立在被點的頁面。
    與雙頁右頁/分割區共用 AppBridge.altCreateAnn/altClickAnn。 */
-const SCROLL_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link', 'callout',
+const SCROLL_DRAG_TOOLS = ['rect', 'ellipse', 'cloud', 'cover', 'redact', 'link', 'callout', 'table',
   'highlight', 'underline', 'strikethrough', 'line', 'arrow', 'freehand',
   'fieldText', 'fieldCheck', 'fieldDropdown', 'fieldRadio', 'fieldButton',
   'fieldList', 'fieldSignature', 'crop'];
@@ -470,12 +477,32 @@ function bindScrollPageEdit(holder, idx) {
       }
       B.status('標註（' + (B.calloutStyleName || '紅色') + '）：先點了目標位置，現在拖曳畫出文字框');
     }
+    if (['polygon', 'polyline', 'measureDist', 'measurePerim', 'measureArea',
+        'measureAngle', 'measureRadius'].includes(tool) && B.handlePolyClick) {
+      /* 連續捲動（單欄/雙欄）：多點測量綁被點的這一頁，草稿畫在這一頁；
+         跨頁點第二點由 handlePolyClick 取消重來並提示，不混點。 */
+      await B.handlePolyClick(idx, px, py, (d) => refreshScrollAnns(idx, d));
+      return;
+    }
     if (SCROLL_DRAG_TOOLS.includes(tool)) {
       drag = { kind: 'draw', tool, start: [px, py], points: [[px, py]] };
     }
   });
+  ov.addEventListener('dblclick', async (e) => {
+    if (B.polyPoints && B.polyPoints.pageIdx === idx && B.finishPoly) {
+      e.preventDefault(); e.stopPropagation();
+      await B.finishPoly();
+    }
+  });
   ov.addEventListener('pointermove', (e) => {
-    if (!drag) return;
+    if (!drag) {
+      if (B.polyPoints && B.polyPoints.points.length &&
+          B.polyPoints.pageIdx === idx && B.polyDraftAnn) {
+        const { px, py } = pos(e);
+        refreshScrollAnns(idx, B.polyDraftAnn(B.polyPoints.points.concat([[px, py]])));
+      }
+      return;
+    }
     if (drag.kind === 'pan') {
       const sv = $('#scroll-view');
       if (sv) {
@@ -514,6 +541,12 @@ function bindScrollPageEdit(holder, idx) {
         styleName: cst.name, lineWidth: o.lineWidth, size: 12,
         arrowStyle: o.arrowStyle, arrowSize: o.arrowSize,
         leaderStyle: o.leaderStyle, leaderShape: o.leaderShape };
+    }
+    else if (drag.tool === 'table') {
+      const pend = window.TableUI && window.TableUI.pending
+        ? window.TableUI.pending() : { rows: 3, cols: 3, style: 'grid' };
+      draft = window.TableCore.create(r.x, r.y,
+        Math.max(4, r.w), Math.max(4, r.h), pend.rows, pend.cols, pend.style);
     }
     else if (drag.tool.startsWith('field'))
       draft = { type: 'formfield', fieldType: 'text', name: '欄位', ...r };
@@ -897,6 +930,10 @@ const v3actions = {
     if (!ok) return;
     const url = $('#update-url').value.trim();
     if (!url) { B.status('請輸入更新網址'); return; }
+    if (!Core3.validateUpdateUrl(url)) {
+      await B.showModal('檢查更新失敗', '<p>更新網址必須是 https（本機測試可用 http://localhost），避免下載連結被竄改。</p>');
+      return;
+    }
     await syncPref('updateUrl', url); // 同步 prefs.updateUrl，自動檢查用同一網址
     try {
       const info = await window.api.checkUpdate(url);
@@ -907,7 +944,14 @@ const v3actions = {
       const result = Core3.evaluateUpdate(currentVersion, info);
       const go = await B.showModal('檢查更新結果',
         '<p>' + esc(result.message) + '</p>' +
-        (result.notes ? '<p class="hint">' + esc(result.notes) + '</p>' : ''),
+        (result.notes ? '<p class="hint">' + esc(result.notes) + '</p>' : '') +
+        (result.hasUpdate && result.downloadUrl
+          ? '<p class="hint">下載主機：' + esc(result.downloadHost) +
+            '。程式不會自動安裝，下載後請自行核對來源' +
+            (result.sha256 ? '與 SHA-256：' + esc(result.sha256) : '（更新資訊未附 SHA-256）') +
+            '。</p>' : '') +
+        (result.hasUpdate && !result.downloadUrl
+          ? '<p class="hint">更新資訊未提供 https 下載連結，已拒絕開啟。</p>' : ''),
         result.hasUpdate && result.downloadUrl ? '前往下載' : '確定');
       if (go && result.hasUpdate && result.downloadUrl) window.api.openExternal(result.downloadUrl);
     } catch (err) {
@@ -1262,7 +1306,7 @@ Object.assign(v3actions, {
 
   v3VerifySig: async () => {
     if (!B.needDoc()) return;
-    const srcBytes = (B.sources && B.sources[0]) ? Array.from(B.sources[0].bytes) : await outputBytes();
+    const srcBytes = (B.sources && B.sources[0]) ? B.sources[0].bytes : await outputBytes();
     const sigRes = await window.api.verifySignatures(srcBytes);
     if (sigRes && sigRes.error) { await B.showModal('簽章驗證面板', '<p>' + esc(sigRes.error) + '</p>'); return; }
     const sigs = (sigRes && sigRes.signatures) || [];

@@ -21,6 +21,7 @@ const net = require('net');
 const os = require('os');
 const LlmCore = require('./llm-core.js');
 const AuxCompat = require('./aux-compat-core.js');
+const AccelVerify = require('./accel-verify-core.js');
 
 const HF_DEFAULT_BASE = 'https://huggingface.co';
 const LLAMA_DEFAULT_PORT = 8080;
@@ -188,7 +189,7 @@ const RECOMMENDED = [
     repoId: 'unsloth/gemma-4-E2B-it-GGUF',
     fileName: 'gemma-4-E2B-it-Q3_K_M.gguf',
     label: 'gemma-4-E2B（Q3_K_M）★ 優先推薦',
-    sizeBytesApprox: 2.4e9, ramGb: 8, license: 'apache-2.0',
+    sizeBytesApprox: 2.4e9, ramGb: 8, paramsB: 5.1, activeParamsB: 2.3, qualityScore: 72, contextTokens: 131072, kvGbPer8k: 0.45, license: 'apache-2.0',
     ollamaModel: '',
     note: '優先推薦主力：夠用、速度與品質平衡，繁中總結/翻譯好用；可自行勾選下載 mmproj 視覺與 MTP 加速輔助檔（MTP 優先，DFlash 為備選，二選一即可）。'
   },
@@ -196,7 +197,7 @@ const RECOMMENDED = [
     repoId: 'unsloth/gemma-4-26B-A4B-it-GGUF',
     fileName: 'gemma-4-26B-A4B-it-UD-Q3_K_M.gguf',
     label: 'gemma-4-26B-A4B（UD-Q3_K_M）高品質',
-    sizeBytesApprox: 11.9e9, ramGb: 24, license: 'apache-2.0',
+    sizeBytesApprox: 11.9e9, ramGb: 24, paramsB: 25.2, activeParamsB: 3.8, qualityScore: 92, contextTokens: 262144, kvGbPer8k: 0.9, license: 'apache-2.0',
     ollamaModel: '',
     note: '高品質選項：檔案與記憶體需求大，適合顯存/記憶體充足的電腦；一般使用先選上方 gemma-4-E2B 即可。輔助檔同樣自行勾選，MTP 優先、DFlash 備選。'
   }
@@ -932,7 +933,8 @@ function buildLlamaArgs(modelPath, port, mmprojPath, deviceOpts, draftPath, lora
 /* 同 buildLlamaArgs，另回傳略過不適用輔助檔的說明（啟動訊息明說）。
    #138：挑選了但與主模型家族不對應/太小的加速檔直接略過，
    不讓它弄壞啟動；適用但載入仍失敗時由 startLlama 退回停用重啟。 */
-function buildLlamaArgsWithNotes(modelPath, port, mmprojPath, deviceOpts, draftPath, loraPath) {
+function buildLlamaArgsWithNotes(modelPath, port, mmprojPath, deviceOpts, draftPath, loraPath, specDraftNMax) {
+  const nMax = [3,5,8,15].includes(parseInt(specDraftNMax,10)) ? parseInt(specDraftNMax,10) : AccelVerify.DEFAULT_N_MAX;
   const notes = [];
   const args = ['--model', String(modelPath), '--host', '127.0.0.1',
     '--port', String(parseInt(port, 10) || LLAMA_DEFAULT_PORT)];
@@ -988,11 +990,11 @@ function buildLlamaArgsWithNotes(modelPath, port, mmprojPath, deviceOpts, draftP
   if (!isAuxModel(modelPath) && draft) {
     args.push('--model-draft', String(draft),
       '--spec-type', draftIsMtp ? 'draft-mtp' : 'draft-dflash',
-      '--spec-draft-n-max', '15',
+      '--spec-draft-n-max', String(nMax),
       '--spec-draft-ngl', deviceOpts && deviceOpts.device === 'gpu' ? '999' : '0');
   } else if (!isAuxModel(modelPath) && draftPath === '__builtin__' && hasBuiltinMtp(modelPath)) {
     /* 內建 MTP head：不需輔助檔，啟動自動啟用推測解碼 */
-    args.push('--spec-type', 'draft-mtp', '--spec-draft-n-max', '15');
+    args.push('--spec-type', 'draft-mtp', '--spec-draft-n-max', String(nMax));
   }
   /* LoRA 由使用者自行挑選：未選（null/false/空）就不套用，不自動配對。
      檔頭確認為 LoRA 就帶入（檔名沒關鍵字也行）；檔頭證明不相容就略過
@@ -1788,7 +1790,7 @@ function createInferenceManager(deps) {
     /* 同模型已在跑：直接回現況（埠以實際為準，不因 UI 預設 8080 重啟） */
     const gpus = await detectGpus(opts);
     const dev = resolveDevice(opts, gpus);
-    if (state && state.kind === 'llama' && state.modelPath === modelPath &&
+    if (!opts.forceRestart && state && state.kind === 'llama' && state.modelPath === modelPath &&
         state.device === dev.device &&
         (dev.device !== 'gpu' || (state.gpuIndex === dev.gpuIndex &&
           state.gpuLayers === dev.gpuLayers)) &&
@@ -1855,7 +1857,7 @@ function createInferenceManager(deps) {
         port = await findFreePort(0);
         continue;
       }
-      const built = buildLlamaArgsWithNotes(modelPath, port, opts.noMmproj ? false : (opts.mmprojPath || null), dev, opts.noDflash ? false : (opts.draftPath || null), opts.noLora ? false : (opts.loraPath || null));
+      const built = buildLlamaArgsWithNotes(modelPath, port, opts.noMmproj ? false : (opts.mmprojPath || null), dev, opts.noDflash ? false : (opts.draftPath || null), opts.noLora ? false : (opts.loraPath || null), opts.specDraftNMax);
       const args = built.args;
       const usedMmproj = args.includes('--mmproj');
       const usedDflash = args.includes('--model-draft') || args.includes('draft-mtp');
@@ -1939,7 +1941,7 @@ function createInferenceManager(deps) {
             (built.notes.length ? '；' + built.notes.join('；') : ''),
           mmproj: auxName('--mmproj'), dflash: auxName('--model-draft'), lora: auxName('--lora'),
           auxState, selectedAux,
-          specType: auxName('--spec-type'),
+          specType: auxName('--spec-type'), specDraftNMax: auxName('--spec-draft-n-max') ? parseInt(auxName('--spec-draft-n-max'),10) : null,
           pid: thisChild.pid || null,
           startedAt: new Date().toISOString()
         };
@@ -1983,7 +1985,95 @@ function createInferenceManager(deps) {
      版 aux_fallback_for 同規格）。自動裝置模式下 GPU/Vulkan 啟動
      失敗 -> CPU 重試。使用者明確選 GPU 時不擅自退回，誠實報錯。
      退回成功會在 deviceNote 明說，不假裝 GPU/視覺可用。 */
+
+  /* #449 加速速度驗證：同模型同問題開/不開各測一次比 tok/s。
+     慢了先換 n-max 再測，還是慢就自動關加速。結果快取同組合不重測。
+     測速失敗不擋啟動，保留使用者選的加速並標無法驗證。 */
+  async function benchOnce(r) {
+    const t0 = Date.now();
+    const res = await fetchImpl(r.baseUrl + '/v1/chat/completions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(AccelVerify.benchRequestBody(r.model)),
+      signal: AbortSignal.timeout(120000)
+    });
+    if (!res.ok) throw new Error('測速 HTTP ' + res.status);
+    const j = await res.json();
+    const v = AccelVerify.tokensPerSecond(j, Date.now() - t0);
+    if (!v) throw new Error('測速取不到速度（llama.cpp 未回 timings）');
+    return v;
+  }
+  async function verifyAccel(opts, first) {
+    const draftKey = opts.draftPath || '__builtin__';
+    const key = AccelVerify.cacheKey(opts.modelPath, draftKey,
+      opts.deviceMode || 'auto');
+    const cache = (loadHwCache().accelVerify || {});
+    const restart = (patch) => startLlama(Object.assign({}, opts,
+      { accelVerifyDone: true, forceRestart: true }, patch));
+    const finish = (r, verdict) => {
+      r.accelVerify = verdict;
+      r.deviceNote = (r.deviceNote ? r.deviceNote + '；' : '') +
+        '加速速度驗證：' + verdict.reason;
+      if (state) { state.deviceNote = r.deviceNote; state.accelVerify = verdict; }
+      return r;
+    };
+    if (cache[key] && !opts.accelVerifyForce) {
+      const v = cache[key];
+      if (v.action === 'disable')
+        return finish(await restart({ noDflash: true }),
+          Object.assign({}, v, { cached: true }));
+      if (v.nMax && v.nMax !== AccelVerify.DEFAULT_N_MAX)
+        return finish(await restart({ specDraftNMax: v.nMax }),
+          Object.assign({}, v, { cached: true }));
+      return finish(first, Object.assign({}, v, { cached: true }));
+    }
+    try {
+      const on = await benchOnce(first);
+      const offR = await restart({ noDflash: true });
+      const off = await benchOnce(offR);
+      let d = AccelVerify.decide({ on, off });
+      let samples = { on, off };
+      if (d.action === 'keep') {
+        const r = await restart({});
+        saveHwCache({ accelVerify: Object.assign({}, cache, { [key]: d }) });
+        return finish(r, Object.assign({}, d, { samples }));
+      }
+      const tunedR = await restart({ specDraftNMax: AccelVerify.TUNED_N_MAX });
+      const tuned = await benchOnce(tunedR);
+      samples.tuned = tuned;
+      d = AccelVerify.decide(samples);
+      saveHwCache({ accelVerify: Object.assign({}, cache, { [key]: d }) });
+      if (d.action === 'keep')
+        return finish(tunedR, Object.assign({}, d, { samples }));
+      const r = await restart({ noDflash: true });
+      if (r.auxState) r.auxState.accel = { status: 'disabled-slow',
+        name: r.auxState.accel ? r.auxState.accel.name : '',
+        reason: d.reason };
+      return finish(r, Object.assign({}, d, { samples }));
+    } catch (e) {
+      /* 測速失敗：盡量回到使用者選的加速設定，不擋啟動 */
+      let r = first;
+      try { if (!state || !state.specType) r = await restart({}); } catch (e2) {}
+      return finish(r, { action: 'unknown',
+        reason: '無法驗證（' + LlmCore.normalizeError(e) + '），保留使用者選的加速' });
+    }
+  }
   async function startLlama(opts) {
+    /* #449 快取結論先套用，避免每次啟動先開加速再重啟關閉 */
+    if (!opts.accelVerifyDone && opts.accelVerify !== false &&
+        opts.draftPath && !opts.noDflash && !opts.accelVerifyForce) {
+      const key = AccelVerify.cacheKey(opts.modelPath, opts.draftPath,
+        opts.deviceMode || 'auto');
+      const v = (loadHwCache().accelVerify || {})[key];
+      if (v && v.action === 'disable')
+        opts = Object.assign({}, opts, { noDflash: true, accelVerifyDone: true,
+          accelVerifyCached: v });
+      else if (v && v.nMax && v.nMax !== AccelVerify.DEFAULT_N_MAX)
+        opts = Object.assign({}, opts, { specDraftNMax: v.nMax,
+          accelVerifyDone: true, accelVerifyCached: v });
+      else if (v)
+        opts = Object.assign({}, opts, { accelVerifyDone: true,
+          accelVerifyCached: v });
+    }
     let cur = Object.assign({}, opts);
     const notes = [];
     for (let attempt = 0; attempt < 6; attempt++) {
@@ -2006,6 +2096,10 @@ function createInferenceManager(deps) {
           r.deviceNote = (r.deviceNote ? r.deviceNote + '；' : '') + notes.join('；');
           if (state) state.deviceNote = r.deviceNote;
         }
+        if (cur.accelVerifyCached) { r.accelVerify = Object.assign({}, cur.accelVerifyCached, { cached: true }); r.deviceNote += '；加速速度驗證（已測過）：' + cur.accelVerifyCached.reason; }
+        if (!cur.accelVerifyDone && cur.accelVerify !== false &&
+            r.specType && !cur.noDflash)
+          return verifyAccel(cur, r);
         return r;
       } catch (e) {
         const text = (e && e.message) || '';

@@ -23,5 +23,6 @@ pub mod office;
 pub mod ops;
 pub mod protect;
 pub mod scanner;
+pub mod secrets;
 pub mod util;
 pub mod web;

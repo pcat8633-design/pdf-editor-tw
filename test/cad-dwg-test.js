@@ -341,5 +341,163 @@ check('CAD 每頁各輸出檔案', diagApp.includes("'-p' + (pi + 1)") &&
   diagApp.includes('savedList.push(saved)'));
 check('CAD 掃描頁跳過彙報', diagApp.includes('scan-pages') && diagApp.includes('掃描頁已跳過'));
 
+/* MTEXT 跳脫：{ } 與反斜線是格式碼字元，字面文字必須跳脫往返 */
+function mtextChunks(dxf) {
+  const lines = dxf.split('\n');
+  let inM = false;
+  const out = [];
+  for (let i = 0; i + 1 < lines.length; i += 2) {
+    if (lines[i] === '0') { inM = lines[i + 1] === 'MTEXT'; continue; }
+    if (inM && (lines[i] === '3' || lines[i] === '1')) out.push([lines[i], lines[i + 1]]);
+  }
+  return out;
+}
+const escText = 'A{B}C\\D \\P {x}\n第二行 {未閉合 \\';
+const escDxf = Cad.dxfDocument([{ type: 'text', layer: 'ANNO', x: 1, y: 2, height: 3, text: escText }]);
+check('MTEXT 寫出跳脫括號與反斜線', escDxf.includes('A\\{B\\}C\\\\D') &&
+  escDxf.includes('\\\\P') && escDxf.includes('\\P第二行'), mtextChunks(escDxf).join('|'));
+check('MTEXT 括號反斜線換行往返完整',
+  Cad.parseDxf(escDxf).entities.find(e => e.type === 'text').text === escText);
+const escOnly = Cad.parseDxf(Cad.dxfDocument([{ type: 'text', layer: 'ANNO',
+  x: 0, y: 0, height: 3, text: 'A{B}\\C' }]));
+check('跳脫字元不誤報格式碼移除', escOnly.entities[0].text === 'A{B}\\C' &&
+  !escOnly.diagnostics.some(d => d.code === 'mtext-formatting'),
+  JSON.stringify(escOnly.diagnostics));
+check('cleanMtext 移除真格式碼保留文字',
+  Cad.cleanMtext('{\\fSimSun;廚房}\\P第二行 \\L底線\\l \\C1;紅色') ===
+  '廚房\n第二行 底線 紅色');
+check('cleanMtext 還原跳脫且不吃無分號路徑',
+  Cad.cleanMtext('\\{x\\} \\\\') === '{x} \\' &&
+  Cad.cleanMtext('C:\\path') === 'C:\\path');
+const textEnt = Cad.parseDxf(['0','SECTION','2','ENTITIES',
+  '0','TEXT','8','ANNO','10','1','20','2','40','2.5','1','A{B}\\C',
+  '0','ENDSEC','0','EOF',''].join('\n'));
+check('TEXT 圖元括號反斜線字面保留',
+  textEnt.entities[0].text === 'A{B}\\C', JSON.stringify(textEnt.entities));
+
+/* MTEXT 長文字分段：群碼 3 每段 <=250、群碼 1 最後一段 <=250 */
+const longText = '字'.repeat(600);
+const longDxf = Cad.dxfDocument([{ type: 'text', layer: 'ANNO', x: 0, y: 0, height: 3, text: longText }]);
+const longChunks = mtextChunks(longDxf);
+check('長文字分段群碼3/1且每段<=250字元與250位元組',
+  longChunks[longChunks.length - 1][0] === '1' &&
+  longChunks.slice(0, -1).every(c => c[0] === '3') &&
+  longChunks.every(c => c[1].length <= 250 && Buffer.byteLength(c[1], 'utf8') <= 250),
+  longChunks.map(c => c[0] + ':' + c[1].length).join(','));
+check('MTEXT 路徑與未知碼字面保留、真格式碼仍移除',
+  Cad.cleanMtext('路徑 C:\\temp; 備註') === '路徑 C:\\temp; 備註' &&
+  Cad.cleanMtext('A\\x;B') === 'A\\x;B' &&
+  Cad.cleanMtext('{\\fArial;粗體} \\C1;紅字 \\H2.5x;大') === '粗體 紅字 大');
+check('長文字分段往返完整',
+  Cad.parseDxf(longDxf).entities.find(e => e.type === 'text').text === longText);
+const escBoundary = 'a'.repeat(249) + '{' + 'b'.repeat(100);
+const escBChunks = mtextChunks(Cad.dxfDocument([{ type: 'text', layer: 'A',
+  x: 0, y: 0, height: 3, text: escBoundary }]));
+check('分段不切斷跳脫序列', escBChunks[0][1].length === 249 &&
+  escBChunks.map(c => c[1]).join('') === Cad.escapeMtext(escBoundary) &&
+  Cad.parseDxf(Cad.dxfDocument([{ type: 'text', layer: 'A', x: 0, y: 0,
+    height: 3, text: escBoundary }])).entities[0].text === escBoundary,
+  escBChunks.map(c => c[1].length).join(','));
+const surrogateBoundary = 'a'.repeat(249) + '\u{1F600}' + 'b'.repeat(50);
+const surChunks = mtextChunks(Cad.dxfDocument([{ type: 'text', layer: 'A',
+  x: 0, y: 0, height: 3, text: surrogateBoundary }]));
+check('分段不切斷 surrogate pair', surChunks[0][1].length === 249 &&
+  surChunks.every(c => c[1].length <= 250) &&
+  Cad.parseDxf(Cad.dxfDocument([{ type: 'text', layer: 'A', x: 0, y: 0,
+    height: 3, text: surrogateBoundary }])).entities[0].text === surrogateBoundary);
+const spaceBoundary = 'a'.repeat(248) + '  ' + 'b'.repeat(100);
+const spaceChunks = mtextChunks(Cad.dxfDocument([{ type: 'text', layer: 'A',
+  x: 0, y: 0, height: 3, text: spaceBoundary }]));
+check('分段邊界避開首尾空白且往返完整',
+  spaceChunks.every(c => c[1].length <= 250 && !/^[ \t]|[ \t]$/.test(c[1])) &&
+  Cad.parseDxf(Cad.dxfDocument([{ type: 'text', layer: 'A', x: 0, y: 0,
+    height: 3, text: spaceBoundary }])).entities[0].text === spaceBoundary,
+  spaceChunks.map(c => c[1].length).join(','));
+const mixedLong = '{標註}\\路徑\n'.repeat(80);
+check('長文字含括號反斜線換行往返完整',
+  Cad.parseDxf(Cad.dxfDocument([{ type: 'text', layer: 'A', x: 0, y: 0,
+    height: 3, text: mixedLong }])).entities[0].text === mixedLong);
+
+/* 註解與表單文字收集：編輯器註解＋來源註解/Widget，座標 PDF pt y 向上 */
+const collected = Cad.collectAnnotationTexts([
+  { type: 'text', text: '編輯文字', x: 50, yTop: 800, w: 300, size: 14 },
+  { type: 'note', text: '便籤內容', x: 10, y: 700, w: 175, h: 100, size: 12 },
+  { type: 'callout', text: '標註內容', x: 200, y: 600, w: 160, h: 60, size: 12,
+    points: [[100, 500]] },
+  { type: 'formfield', fieldType: 'text', name: '姓名', x: 60, y: 640, w: 220, h: 26, fontSize: 14 },
+  { type: 'formfield', fieldType: 'checkbox', name: '同意', x: 60, y: 600, w: 18, h: 18 },
+  { type: 'formfield', fieldType: 'radiogroup', name: '性別', option: '男', x: 60, y: 560, w: 16, h: 16 },
+  { type: 'formfield', fieldType: 'radiogroup', name: '性別', option: '女', x: 120, y: 560, w: 16, h: 16 },
+  { type: 'note', text: '', x: 0, y: 0, w: 175, h: 100, size: 12 },
+  { type: 'rect', x: 0, y: 0, w: 50, h: 50 },
+  { type: 'link', x: 0, y: 0, w: 50, h: 20, url: 'https://example.invalid' }
+], [
+  { subtype: 'FreeText', rect: [100, 600, 300, 640],
+    contentsObj: { str: '來源標註' }, defaultAppearanceData: { fontSize: 14 } },
+  { subtype: 'Text', rect: [20, 500, 44, 524], contents: '來源便籤' },
+  { subtype: 'Widget', rect: [60, 500, 280, 526], fieldName: '地址',
+    fieldType: 'Tx', fieldValue: '舊地址' },
+  { subtype: 'Widget', rect: [60, 460, 78, 478], fieldName: '訂閱',
+    fieldType: 'Btn', checkBox: true, fieldValue: true },
+  { subtype: 'Widget', rect: [60, 420, 76, 436], fieldName: '方案',
+    fieldType: 'Btn', radioButton: true, buttonValue: '基本', fieldValue: '基本' },
+  { subtype: 'Widget', rect: [120, 420, 136, 436], fieldName: '方案',
+    fieldType: 'Btn', radioButton: true, buttonValue: '進階', fieldValue: '基本' },
+  { subtype: 'Widget', rect: [60, 380, 280, 406], fieldName: '備註欄',
+    fieldType: 'Tx', fieldValue: '' },
+  { subtype: 'Highlight', rect: [0, 0, 100, 20], contents: '不轉的留言' },
+  { subtype: 'Popup', rect: [44, 500, 244, 600] }
+], { newFieldValues: { '姓名': '王小明', '同意': true, '性別': '男' },
+     fieldValues: { '地址': '新地址' } });
+const collectedTexts = collected.texts.map(t => t.text);
+check('編輯器文字/便籤/標註轉 DXF texts',
+  ['編輯文字', '便籤內容', '標註內容'].every(t => collectedTexts.includes(t)),
+  collectedTexts.join(','));
+check('編輯器表單目前值與勾選/單選轉換',
+  collectedTexts.includes('王小明') && collectedTexts.includes('X') &&
+  collectedTexts.includes('男') && !collectedTexts.includes('女'));
+check('來源 FreeText/Text/Widget 轉換且目前值優先',
+  ['來源標註', '來源便籤', '新地址', '基本'].every(t => collectedTexts.includes(t)) &&
+  !collectedTexts.includes('舊地址') && !collectedTexts.includes('進階') &&
+  !collectedTexts.includes('不轉的留言'), collectedTexts.join(','));
+const noteText = collected.texts.find(t => t.text === '便籤內容');
+const freeText = collected.texts.find(t => t.text === '來源標註');
+check('註解座標 PDF pt 且 y 向上不翻轉',
+  collected.texts[0].x === 50 && collected.texts[0].y === 786 &&
+  noteText.x === 16 && noteText.y === 788 &&
+  freeText.x === 102 && freeText.y === 626 && freeText.height === 14,
+  JSON.stringify(collected.texts.slice(0, 2)));
+const annInfo = collected.diagnostics.find(d => d.code === 'annotation-text-converted');
+check('註解轉換 info 計數', !!annInfo && annInfo.kind === 'info' &&
+  annInfo.count === collected.texts.length && collected.converted === collected.texts.length,
+  JSON.stringify(collected.diagnostics));
+check('空值與非文字註解計入 skipped',
+  collected.diagnostics.some(d => d.code === 'annotation-empty' &&
+    d.entityType === 'note' && d.count === 1) &&
+  collected.diagnostics.some(d => d.code === 'annotation-empty' &&
+    d.entityType === 'Widget' && d.count === 2) &&
+  ['rect', 'link', 'Highlight'].every(t => collected.diagnostics.some(
+    d => d.code === 'annotation-nontext' && d.entityType === t && d.count === 1)) &&
+  !collected.diagnostics.some(d => d.entityType === 'Popup'),
+  JSON.stringify(collected.diagnostics));
+const annDxf = Cad.pdfVectorToDxf([], collected.texts, { unit: 'mm' });
+const annBack = Cad.parseDxf(annDxf.dxf).entities.filter(e => e.type === 'text');
+check('註解文字進 DXF 且座標換算正確',
+  annBack.some(e => e.text === '便籤內容' &&
+    Math.abs(e.y - 788 * 25.4 / 72) < 1e-6) &&
+  annBack.some(e => e.text === '王小明') &&
+  annBack.some(e => e.text === '來源標註'),
+  JSON.stringify(annBack.map(e => e.text)));
+check('app.js 接線收集註解與表單文字',
+  appSrc.includes('collectAnnotationTexts') && appSrc.includes('getAnnotations()') &&
+  appSrc.includes('annotation-read-failed') &&
+  appSrc.includes('註解與表單欄位文字一併轉成 DXF 文字'));
+check('DXF 轉 PDF 多行文字逐行繪製',
+  appSrc.includes("String(e.text).split('\\n')"));
+check('註解診斷英俄字典同步',
+  ['註解與表單文字已轉換', '空值註解或欄位未轉換', '非文字註解未轉換',
+   '單選欄位位置無法判定未轉換', '來源註解讀取失敗未轉換']
+    .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
+
 console.log(`\ncad-dwg: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -1,6 +1,6 @@
 [package]
 name = "pdf-editor-tw"
-version = "12.10.44"
+version = "12.10.45"
 edition = "2021"
 description = "PWD-Editor（Tauri 版：Rust 後端 + 既有 HTML/CSS/JS 介面）"
 
@@ -31,3 +31,5 @@ pdf-editor-core-lib = { path = "core-lib" }
 [profile.release]
 opt-level = 3
 strip = true
+# 不把建置機的絕對路徑（使用者名稱/目錄）留在發版 exe 的 panic/除錯字串裡
+trim-paths = "all"

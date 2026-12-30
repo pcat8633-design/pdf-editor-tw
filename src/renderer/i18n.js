@@ -73,8 +73,10 @@
     if (!root) return;
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode: function (node) {
-        return excluded(node.parentElement)
-          ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+        var pe = node.parentElement;
+        if (!pe || pe.tagName === 'TEXTAREA' || pe.isContentEditable || excluded(pe))
+          return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
       }
     });
     var nodes = [];

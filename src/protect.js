@@ -21,17 +21,18 @@ async function encryptPdf(bytes, opts) {
   return doc.save();
 }
 
+async function decryptPdfWithReport(bytes, password) {
+  const PDFLib = require('@cantoo/pdf-lib');
+  const DecryptCore = require('./decrypt-core.js');
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  /* 真解密並保留書籤／表單／附件／圖層等文件結構，回報保留／未保留清單；
+     失敗一律友善中文錯誤，不開半套文件（舊做法只複製頁面，結構靜默遺失）。 */
+  return DecryptCore.decryptPdfBytes(PDFLib, u8, password || '');
+}
+
 async function decryptPdf(bytes, password) {
-  const { PDFDocument } = require('@cantoo/pdf-lib');
-  const src = await PDFDocument.load(bytes, { password: password || '' });
-  // 真解密：把頁面複製到新文件（內容串流在記憶體中已解密），
-  // 避免存檔時加密來源被靜默洗成空白頁（QA B-1）
-  const out = await PDFDocument.create();
-  const copied = await out.copyPages(src, src.getPageIndices());
-  copied.forEach(pg => out.addPage(pg));
-  try { if (src.getTitle()) out.setTitle(src.getTitle()); } catch (e) { /* ignore */ }
-  try { if (src.getAuthor()) out.setAuthor(src.getAuthor()); } catch (e) { /* ignore */ }
-  return out.save();
+  const report = await decryptPdfWithReport(bytes, password);
+  return report.bytes;
 }
 
 function makeSelfSignedP12(commonName, password) {
@@ -61,7 +62,8 @@ async function signPdfBytes(bytes, opts) {
   const { pdflibAddPlaceholder } = require('@signpdf/placeholder-pdf-lib');
   const { P12Signer } = require('@signpdf/signer-p12');
   const signpdf = require('@signpdf/signpdf').default;
-  const doc = await PDFDocument.load(bytes);
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+  const wasEncrypted = !!doc.isEncrypted;
   pdflibAddPlaceholder({
     pdfDoc: doc,
     reason: opts.reason || '文件簽署',
@@ -73,7 +75,16 @@ async function signPdfBytes(bytes, opts) {
   const p12 = opts.p12Buffer || makeSelfSignedP12(opts.name, opts.p12Password || '');
   const signer = new P12Signer(p12, { passphrase: opts.p12Password || '' });
   const signed = await signpdf.sign(Buffer.from(withPlaceholder), signer);
-  return new Uint8Array(signed);
+  const outBytes = new Uint8Array(signed);
+  if (wasEncrypted) {
+    /* 簽署不得靜默降級：原本加密的文件簽完若變未加密，寧可中止報錯，
+       不交出看似成功但保護已消失的檔案。 */
+    const check = await PDFDocument.load(outBytes, { ignoreEncryption: true });
+    if (!check.isEncrypted) {
+      throw new Error('簽署後文件加密狀態遺失，已中止簽署以免保護被靜默移除。請先解密另存後再簽署，或改用一般另存。');
+    }
+  }
+  return outBytes;
 }
 
-module.exports = { encryptPdf, decryptPdf, makeSelfSignedP12, signPdfBytes };
+module.exports = { encryptPdf, decryptPdf, decryptPdfWithReport, makeSelfSignedP12, signPdfBytes };

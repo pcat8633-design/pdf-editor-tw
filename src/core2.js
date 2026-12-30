@@ -59,6 +59,43 @@ lines.push('第 ' + r.page + ' 頁【' + (label[r.type] || r.type || '差異') +
 });
 return lines.join('\n');
 }
+/* 視覺像素比對：紅＝僅原檔（刪除）、藍＝僅新檔（新增）、紫＝雙方皆改、淡灰＝未變更 */
+function computeVisualDiff(rgbaA, rgbaB, width, height, opts) {
+opts = opts || {};
+var w = Math.max(0, width | 0), h = Math.max(0, height | 0);
+var totalPixels = w * h;
+var out = new Uint8ClampedArray(totalPixels * 4);
+if (!totalPixels) return { diffPixels: 0, totalPixels: 0, diffPercent: 0, diffRgba: out };
+var threshold = opts.threshold != null ? Math.max(1, Number(opts.threshold)) : 24;
+var fade = opts.fade != null ? Number(opts.fade) : 0.32;
+var diffPixels = 0;
+for (var p = 0; p < totalPixels; p++) {
+var i = p * 4;
+var rA = rgbaA ? rgbaA[i] : 255, gA = rgbaA ? rgbaA[i + 1] : 255, bA = rgbaA ? rgbaA[i + 2] : 255;
+var rB = rgbaB ? rgbaB[i] : 255, gB = rgbaB ? rgbaB[i + 1] : 255, bB = rgbaB ? rgbaB[i + 2] : 255;
+var d = Math.max(Math.abs(rA - rB), Math.abs(gA - gB), Math.abs(bA - bB));
+if (d <= threshold) {
+var lum = Math.round((0.299 * rA + 0.587 * gA + 0.114 * bA) * fade + 255 * (1 - fade));
+out[i] = lum; out[i + 1] = lum; out[i + 2] = lum; out[i + 3] = 255;
+} else {
+diffPixels++;
+var lumA = 0.299 * rA + 0.587 * gA + 0.114 * bA;
+var lumB = 0.299 * rB + 0.587 * gB + 0.114 * bB;
+if (lumA + 18 < lumB) {
+// 原檔較深（原檔有內容、新檔變淺／移除）→ 紅色
+out[i] = 225; out[i + 1] = 45; out[i + 2] = 57; out[i + 3] = 255;
+} else if (lumB + 18 < lumA) {
+// 新檔較深（新檔新增內容）→ 藍色
+out[i] = 37; out[i + 1] = 99; out[i + 2] = 235; out[i + 3] = 255;
+} else {
+// 兩者亮度相近但色相／內容改變 → 紫色
+out[i] = 168; out[i + 1] = 40; out[i + 2] = 210; out[i + 3] = 255;
+}
+}
+}
+var diffPercent = Math.round((diffPixels / totalPixels) * 10000) / 100;
+return { diffPixels: diffPixels, totalPixels: totalPixels, diffPercent: diffPercent, diffRgba: out };
+}
 
 /* ---------- 進階搜尋 ---------- */
 function findMatches(text, query, opts) {
@@ -147,6 +184,27 @@ var p = points[i], q = points[(i + 1) % points.length];
 a += p[0] * q[1] - q[0] * p[1];
 }
 return Math.abs(a / 2) * (scale || 1) * (scale || 1);
+}
+function measureAngle(p1, vertex, p2) {
+if (!p1 || !vertex || !p2) return 0;
+var ax = p1[0] - vertex[0], ay = p1[1] - vertex[1];
+var bx = p2[0] - vertex[0], by = p2[1] - vertex[1];
+var la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+if (la === 0 || lb === 0) return 0;
+var cos = (ax * bx + ay * by) / (la * lb);
+if (cos > 1) cos = 1;
+if (cos < -1) cos = -1;
+return Math.acos(cos) * 180 / Math.PI;
+}
+function measureRadius(center, edgePt, scale) {
+if (!center || !edgePt) return { radius: 0, diameter: 0, circumference: 0, area: 0 };
+var r = Math.hypot(edgePt[0] - center[0], edgePt[1] - center[1]) * (scale || 1);
+return {
+radius: r,
+diameter: r * 2,
+circumference: 2 * Math.PI * r,
+area: Math.PI * r * r
+};
 }
 
 /* ---------- 表格文字擷取（CSV/Excel 用）：依 y 分行、x 排序、間距分欄 ---------- */
@@ -518,8 +576,10 @@ function parsePageRange(str, total) {
 
 var api = {
 diffLines: diffLines, compareDocuments: compareDocuments, diffReportText: diffReportText,
+computeVisualDiff: computeVisualDiff,
 findMatches: findMatches, detectFormCandidates: detectFormCandidates,
 measureDistance: measureDistance, measureArea: measureArea,
+measureAngle: measureAngle, measureRadius: measureRadius,
 itemsToRows: itemsToRows, rowsToCsv: rowsToCsv,
 buildDocx: buildDocx, buildXlsx: buildXlsx, buildPptx: buildPptx, pagesToHtml: pagesToHtml,
 formDataToXfdf: formDataToXfdf, parseXfdf: parseXfdf, annotationsToXfdf: annotationsToXfdf,

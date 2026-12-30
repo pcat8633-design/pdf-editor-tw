@@ -33,7 +33,7 @@ npm test                          # Node 測試全套（含 LLM mock server）
 xvfb-run -a npm run test:ui:shell # UI 模擬輸入測試（其餘 test:ui:* 見 package.json）
 cargo test --manifest-path src-tauri/core-lib/Cargo.toml
 npm run tauri:build               # Windows 上建置 Tauri 版
-npm run build:win                 # Electron Windows ZIP
+npm run build:win:electron-dev    # Electron 開發備援打包（未對外發版，見 SECURITY.md）
 ```
 
 ## 誠實標示規則（重要）

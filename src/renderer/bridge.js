@@ -1,6 +1,6 @@
 /* 繁中 PDF 編輯器：執行環境 bridge。
    同一份 renderer 介面跑在兩種殼層：
-     Electron（fallback 版）：window.api 由 preload.js 提供，本檔不介入。
+     Electron（開發/測試備援，未對外發版）：window.api 由 preload.js 提供。
      Tauri（Rust 後端）：偵測 window.__TAURI__，把 window.api 介面
        對映到 Tauri invoke / dialog / opener plugin，介面操作方式不變。
    v12 全功能支援：Office/網頁轉 PDF、OCR、加密、簽章、簽章驗證、
@@ -278,9 +278,13 @@
     };
   }
 
+  function toUint8(bytes) {
+    return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  }
+
   async function encryptPdfFrontend(bytes, opts) {
     var PDFLib = window.PDFLib;
-    var doc = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true });
+    var doc = await PDFLib.PDFDocument.load(toUint8(bytes), { ignoreEncryption: true });
     var p = (opts && opts.permissions) || {};
     doc.encrypt({
       algorithm: opts.algorithm === 'AES-128' ? 'AES-128' : 'AES-256',
@@ -299,11 +303,22 @@
     return doc.save();
   }
 
+  async function decryptPdfFrontend(bytes, password) {
+    var PDFLib = window.PDFLib;
+    /* 真解密並保留書籤／表單／附件／圖層等文件結構，回報保留／未保留；
+       失敗一律友善中文錯誤，不開半套文件。 */
+    if (window.DecryptCore && window.DecryptCore.decryptPdfBytes) {
+      return window.DecryptCore.decryptPdfBytes(PDFLib, toUint8(bytes), password || '');
+    }
+    throw new Error('解密失敗：密碼不正確、文件損壞或加密方式不受支援，無法開啟。');
+  }
+
   function bytesToLatin1(bytes) {
+    var u8 = toUint8(bytes);
     var s = '';
     var CHUNK = 0x8000;
-    for (var i = 0; i < bytes.length; i += CHUNK)
-      s += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+    for (var i = 0; i < u8.length; i += CHUNK)
+      s += String.fromCharCode.apply(null, u8.subarray(i, i + CHUNK));
     return s;
   }
 
@@ -313,7 +328,8 @@
     var forge = window.forge;
     if (!forge) throw new Error('簽章元件載入失敗，請重新開啟程式再試');
     var PDFLib = window.PDFLib;
-    var doc = await PDFLib.PDFDocument.load(bytes);
+    var doc = await PDFLib.PDFDocument.load(toUint8(bytes), { ignoreEncryption: true });
+    var wasEncrypted = !!doc.isEncrypted;
     if (!doc.getPageCount()) throw new Error('文件沒有頁面，無法簽署');
     var page = doc.getPage(0);
     var ctx = doc.context;
@@ -427,6 +443,13 @@
     hex = hex.padEnd(16384, '0');
     for (var wi = 0; wi < hex.length; wi++)
       out[contentsStart + wi] = hex.charCodeAt(wi);
+    if (wasEncrypted) {
+      /* 簽署不得靜默降級：原本加密簽完變未加密就中止報錯。 */
+      var checkDoc = await PDFLib.PDFDocument.load(out.slice(), { ignoreEncryption: true });
+      if (!checkDoc.isEncrypted) {
+        throw new Error('簽署後文件加密狀態遺失，已中止簽署以免保護被靜默移除。請先解密另存後再簽署，或改用一般另存。');
+      }
+    }
     return out;
   }
 
@@ -684,6 +707,10 @@
     readFont: function () { return readAsset('NotoSansTC-Regular.otf'); },
     readIcc: function () { return readAsset('sRGB.icc'); },
     openExternal: function (url) {
+      // 只允許 http/https/mailto（與 Electron 版一致）：PDF 連結
+      // 註解或被攻陷的 renderer 不得用 file:/自訂 protocol 喚起本機程式
+      if (!/^(https?|mailto):/i.test(String(url || '')))
+        return Promise.reject(new Error('不允許開啟此連結類型'));
       return invoke('plugin:opener|open_url', { url: url, with: null });
     },
     emailDocument: function (opts) {
@@ -838,6 +865,7 @@
     },
     onOcrProgress: function (cb) { ocrState.progressCb = cb; },
     encryptPdf: function (bytes, opts) { return encryptPdfFrontend(bytes, opts); },
+    decryptPdf: function (bytes, password) { return decryptPdfFrontend(bytes, password); },
     signPdf: function (bytes, opts) { return signPdfFrontend(bytes, opts); },
     officeToPdf: async function (name, bytes) {
       var r = await invoke('office_to_pdf', {

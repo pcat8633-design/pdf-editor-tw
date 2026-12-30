@@ -13,7 +13,9 @@ fn no_window_command(prog: &str) -> std::process::Command {
 }
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use pdf_editor_core_lib::{cad, llm, models, ocr, office, ops, protect, scanner, util, web};
+use pdf_editor_core_lib::{
+    cad, llm, models, ocr, office, ops, protect, scanner, secrets, util, web,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -126,11 +128,15 @@ fn file_json(path: &Path) -> Result<Value, String> {
 
 #[tauri::command]
 pub fn read_file_base64(path: String) -> Result<Value, String> {
+    util::guard_read_path(&path)?;
+    util::guard_renderer_read_path(&path)?;
     file_json(Path::new(&path))
 }
 
 #[tauri::command]
 pub fn write_file_base64(path: String, base64: String) -> Result<String, String> {
+    util::guard_write_path(&path)?;
+    util::guard_renderer_write_path(&path)?;
     let bytes = STANDARD
         .decode(&base64)
         .map_err(|e| format!("檔案內容解碼失敗：{}", e))?;
@@ -149,6 +155,8 @@ pub fn write_file_base64(path: String, base64: String) -> Result<String, String>
 /// 由前端自動改新檔名重試；原圖與任何既有檔案都不會被刪/被蓋。
 #[tauri::command]
 pub fn write_file_base64_no_overwrite(path: String, base64: String) -> Result<String, String> {
+    util::guard_write_path(&path)?;
+    util::guard_renderer_write_path(&path)?;
     use std::io::Write;
     let bytes = STANDARD
         .decode(&base64)
@@ -185,6 +193,7 @@ pub fn save_overwrite(
     if !path.to_lowercase().ends_with(".pdf") {
         return Err("原地覆寫只支援既有 PDF 路徑".into());
     }
+    util::guard_write_path(&path)?;
     let target = Path::new(&path);
     if !target.exists() {
         return Err(format!("原檔案不存在：{}", path));
@@ -230,10 +239,12 @@ pub fn store_get(app: tauri::AppHandle) -> Value {
         Ok(p) => p,
         Err(_) => return json!({}),
     };
-    std::fs::read_to_string(&path)
+    let raw = std::fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| json!({}))
+        .unwrap_or_else(|| json!({}));
+    // 金鑰欄位在磁碟上為 DPAPI 密文（舊明文原樣回傳，下次寫入遷移）
+    secrets::decrypt_store_from_disk(&raw, &secrets::platform_decrypt)
 }
 
 #[tauri::command]
@@ -245,8 +256,16 @@ pub fn store_set(app: tauri::AppHandle, data: Value) -> Result<Value, String> {
             dst.insert(k.clone(), v.clone());
         }
     }
-    let text = serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?;
+    // 寫入磁碟的副本加密金鑰欄位；回傳 renderer 的 merged 維持明文
+    // （既有介面契約：密碼欄與 API 呼叫需要明文）
+    let disk = secrets::encrypt_store_for_disk(&merged, &secrets::platform_encrypt);
+    let text = serde_json::to_string_pretty(&disk).map_err(|e| e.to_string())?;
     std::fs::write(&path, text).map_err(|e| format!("寫入設定檔失敗：{}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
     Ok(merged)
 }
 
@@ -721,7 +740,11 @@ pub fn email_document(
     };
     let path = temp_file(&file_name, &base64)?;
     if let Some(url) = mailto {
-        let _ = app.opener().open_url(url, None::<&str>);
+        // 只允許 mailto：任意 scheme（file:/自訂 protocol）不得由
+        // renderer 經此 command 喚起本機程式（與 Electron 版一致）
+        if url.to_lowercase().starts_with("mailto:") {
+            let _ = app.opener().open_url(url, None::<&str>);
+        }
     }
     if let Some(dir) = path.parent() {
         let _ = app
@@ -735,6 +758,8 @@ pub fn email_document(
 /// 傳入檔案時開其所在資料夾，絕不執行檔案。
 #[tauri::command]
 pub fn open_folder(app: tauri::AppHandle, target: String) -> Result<String, String> {
+    // 只開資料夾（不讀寫、不執行），且模型資料夾本就在 app data，
+    // 不套路徑守衛，避免誤擋正常用途。
     let t = PathBuf::from(target.trim());
     if target.trim().is_empty() || !t.exists() {
         return Err(format!("資料夾不存在：{}", target));
@@ -799,6 +824,11 @@ fn bundled_llama_dir(app: &tauri::AppHandle) -> String {
 }
 
 fn model_dir_of(app: &tauri::AppHandle, opts: &Value) -> Result<PathBuf, String> {
+    // 自訂模型資料夾須過路徑守衛（預設 app data/models 不在此限）；
+    // 否則 renderer 可把模型目錄指到系統位置再經 model_delete 刪檔。
+    if let Some(custom) = opts.get("dir").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        util::guard_dir_path(custom)?;
+    }
     let dir = opts
         .get("dir")
         .and_then(|v| v.as_str())

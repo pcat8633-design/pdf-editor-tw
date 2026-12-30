@@ -32,13 +32,38 @@
     }
     return 0;
   }
+  /* 更新驗證：更新 JSON 與下載連結都必須 https（本機測試允許
+     http loopback）。舊版任意 http/downloadUrl 皆可，中間人或
+     惡意更新伺服器可把使用者導向假安裝檔。程式不自動安裝，
+     只開瀏覽器下載；若 JSON 附 sha256，顯示供使用者核對。 */
+  function isLoopbackHost(host) {
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  }
+  function validateUpdateUrl(url) {
+    var u;
+    try { u = new URL(String(url || '').trim()); } catch (e) { return false; }
+    if (u.protocol === 'https:') return true;
+    return u.protocol === 'http:' && isLoopbackHost(u.hostname.toLowerCase());
+  }
   function evaluateUpdate(currentVersion, info) {
     if (!info || !info.version) return { ok: false, hasUpdate: false, message: '更新資訊格式不正確（缺少 version）' };
-    var cmp = compareVersions(info.version, currentVersion);
+    var version = String(info.version).trim();
+    if (!/^v?\d+(\.\d+){0,3}([-+][0-9A-Za-z.-]+)?$/.test(version))
+      return { ok: false, hasUpdate: false, message: '更新資訊格式不正確（version 不是版號）' };
+    var cmp = compareVersions(version, currentVersion);
+    var downloadUrl = String(info.downloadUrl || '').trim();
+    var downloadHost = '';
+    if (downloadUrl) {
+      if (!validateUpdateUrl(downloadUrl)) downloadUrl = '';
+      else { try { downloadHost = new URL(downloadUrl).host; } catch (e) { downloadUrl = ''; } }
+    }
+    var sha256 = /^[a-f0-9]{64}$/i.test(String(info.sha256 || '').trim())
+      ? String(info.sha256).trim().toLowerCase() : '';
     return {
-      ok: true, hasUpdate: cmp > 0, latestVersion: String(info.version),
-      downloadUrl: info.downloadUrl || '', notes: info.notes || '',
-      message: cmp > 0 ? '有新版本 v' + info.version + ' 可下載'
+      ok: true, hasUpdate: cmp > 0, latestVersion: version,
+      downloadUrl: downloadUrl, downloadHost: downloadHost, sha256: sha256,
+      notes: String(info.notes || '').slice(0, 500),
+      message: cmp > 0 ? '有新版本 v' + version.replace(/^v/i, '') + ' 可下載'
         : '目前已是最新版本（v' + currentVersion + '）'
     };
   }
@@ -1379,6 +1404,7 @@
 
   var api = {
     esc: esc, compareVersions: compareVersions, evaluateUpdate: evaluateUpdate,
+    validateUpdateUrl: validateUpdateUrl,
     computeScrollLayout: computeScrollLayout, visibleRange: visibleRange,
     LAYOUT_PRESETS: LAYOUT_PRESETS, layoutPreset: layoutPreset,
     classifyClipboard: classifyClipboard,

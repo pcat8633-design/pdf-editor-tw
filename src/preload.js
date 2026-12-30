@@ -45,6 +45,7 @@ contextBridge.exposeInMainWorld('api', {
   ocrCancel: () => ipcRenderer.invoke('ocr-cancel'),
   onOcrProgress: (cb) => ipcRenderer.on('ocr-progress', (_e, p) => cb(p)),
   encryptPdf: (bytes, opts) => ipcRenderer.invoke('encrypt-pdf', bytes, opts),
+  decryptPdf: (bytes, password) => ipcRenderer.invoke('decrypt-pdf', bytes, password),
   signPdf: (bytes, opts) => ipcRenderer.invoke('sign-pdf', bytes, opts),
   pendingOpen: () => ipcRenderer.invoke('pending-open'),
   appVersion: () => ipcRenderer.invoke('app-version'),

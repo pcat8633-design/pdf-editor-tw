@@ -7,7 +7,6 @@
 //! 無外部 crate 依賴（手寫最小 JSON 擷取），與原 sidecar 相同。
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, Write};
 
 // ISO/IEC 15417 Code 128 symbol patterns (values 0..=106), same standard
 // table as ../src/barcode.js CODE128_BARS. Each entry is the 11-module
@@ -702,7 +701,7 @@ fn rewrite_vector_shapes(content: &str, line: &str) -> (String, usize) {
         } }
         if !ox.is_finite() { ox = 0.0; oy = 0.0; }
         let mut point_idx = 0usize;
-        let mut pt = |p: &(f64, f64), point_idx: &mut usize| -> String {
+        let pt = |p: &(f64, f64), point_idx: &mut usize| -> String {
             let (qx, qy) = if *point_idx < edit_points.len() {
                 edit_points[*point_idx]
             } else {

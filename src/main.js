@@ -1,4 +1,5 @@
-const { app, BrowserWindow, dialog, ipcMain, shell, clipboard, nativeImage } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell, clipboard, nativeImage, safeStorage } = require('electron');
+const SecretStore = require('./secret-store.js');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -7,7 +8,7 @@ let win = null;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1024, minHeight: 640,
-    title: 'PWD-Editor v12.10.44',
+    title: 'PWD-Editor v12.10.45',
     // Windows 工作列/標題列圖示：明確指定，避免退回通用視窗圖示
     icon: path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png'),
     skipTaskbar: false,
@@ -103,6 +104,8 @@ ipcMain.handle('open-files', async (_e, opts) => {
   return r.canceled ? [] : readFiles(r.filePaths);
 });
 ipcMain.handle('read-file-path', async (_e, p) => {
+  // 設定檔含加密金鑰與全部偏好，不經 renderer 任意路徑讀取
+  if (path.basename(String(p || '')).toLowerCase() === 'pdf-editor-tw-store.json') return null;
   if (!fs.existsSync(p)) return null;
   return { name: path.basename(p), path: p, bytes: new Uint8Array(fs.readFileSync(p)) };
 });
@@ -183,6 +186,10 @@ ipcMain.handle('save-to-folder', async (_e, folder, files) => {
   const saved = [];
   for (const f of files) {
     const safe = String(f.name).replace(/[\\/:*?"<>|]/g, '_');
+    // 與 Tauri write_file_base64 同守衛：拒絕可執行/腳本與設定檔
+    if (/\.(exe|dll|com|scr|msi|bat|cmd|ps1|vbs|js|wsf|hta|lnk|url|reg)$/i.test(safe.trimEnd()) ||
+        safe.toLowerCase() === 'pdf-editor-tw-store.json')
+      throw new Error('不允許寫入可執行/腳本檔案或程式設定檔：' + safe);
     const p = path.join(folder, safe);
     fs.writeFileSync(p, Buffer.from(f.bytes));
     saved.push(p);
@@ -258,13 +265,31 @@ ipcMain.handle('clipboard-write-image', async (_e, dataUrl) => {
   return true;
 });
 function storePath() { return path.join(app.getPath('userData'), 'pdf-editor-tw-store.json'); }
+/* 金鑰保存時加密（safeStorage：Windows DPAPI）。舊明文讀出原樣，
+   下一次 store-set 自動遷移密文；加密不可用時維持明文（不假裝）。 */
+function secretEncryptor() {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return null;
+    return v => safeStorage.encryptString(v).toString('base64');
+  } catch (e) { return null; }
+}
+function secretDecryptor() {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return null;
+    return b64 => safeStorage.decryptString(Buffer.from(b64, 'base64'));
+  } catch (e) { return null; }
+}
 function readStore() {
-  try { return JSON.parse(fs.readFileSync(storePath(), 'utf8')); } catch (e) { return {}; }
+  try {
+    const raw = JSON.parse(fs.readFileSync(storePath(), 'utf8'));
+    return SecretStore.decryptStoreFromDisk(raw, secretDecryptor());
+  } catch (e) { return {}; }
 }
 ipcMain.handle('store-get', async () => readStore());
 ipcMain.handle('store-set', async (_e, data) => {
   const merged = Object.assign({}, readStore(), data);
-  fs.writeFileSync(storePath(), JSON.stringify(merged, null, 2));
+  const disk = SecretStore.encryptStoreForDisk(merged, secretEncryptor());
+  fs.writeFileSync(storePath(), JSON.stringify(disk, null, 2), { mode: 0o600 });
   return merged;
 });
 ipcMain.handle('url-to-pdf', async (_e, url) => {
@@ -312,6 +337,8 @@ ipcMain.handle('ocr-cancel', async () => {
 });
 ipcMain.handle('encrypt-pdf', async (_e, bytes, opts) =>
   require('./protect.js').encryptPdf(new Uint8Array(bytes), opts));
+ipcMain.handle('decrypt-pdf', async (_e, bytes, password) =>
+  require('./protect.js').decryptPdfWithReport(new Uint8Array(bytes), password));
 ipcMain.handle('sign-pdf', async (_e, bytes, opts) =>
   require('./protect.js').signPdfBytes(new Uint8Array(bytes), opts));
 
@@ -421,11 +448,17 @@ ipcMain.handle('app-version', async () => app.getVersion());
 ipcMain.handle('read-icc', async () =>
   new Uint8Array(fs.readFileSync(path.join(__dirname, '..', 'assets', 'sRGB.icc'))));
 ipcMain.handle('check-update', async (_e, url) => {
-  // 僅在使用者按「檢查更新」時連網，讀取使用者自訂的 JSON 網址（限 http/https）
-  if (!/^https?:\/\//i.test(String(url || ''))) throw new Error('更新網址只支援 http/https');
+  // 僅在使用者按「檢查更新」時連網。只允許 https（本機測試允許
+  // http loopback）：任意 http 可被中間人竄改下載連結（與 Tauri 一致）
+  const Core3 = require('./core3.js');
+  if (!Core3.validateUpdateUrl(url))
+    throw new Error('更新網址必須是 https（本機測試可用 http://localhost）');
   const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+  if (!Core3.validateUpdateUrl(res.url)) throw new Error('更新網址被導向非 https，已拒絕');
   if (!res.ok) throw new Error('更新伺服器回應 ' + res.status);
-  return res.json();
+  const text = await res.text();
+  if (text.length > 256 * 1024) throw new Error('更新資訊回應過大，已拒絕');
+  return JSON.parse(text);
 });
 ipcMain.handle('clipboard-read', async () => {
   const img = clipboard.readImage();

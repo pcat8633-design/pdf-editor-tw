@@ -437,6 +437,219 @@ var PAGE_SIZES = {
   legal: { w: 612, h: 1008, label: 'Legal' }
 };
 
+/* ---------- 雙面掃描交錯合併（Interleave） ---------- */
+function interleavePages(frontPages, backPages, opts) {
+  opts = opts || {};
+  var f = (frontPages || []).slice();
+  var b = (backPages || []).slice();
+  if (opts.reverseBack !== false) b.reverse();
+  var step = Math.max(1, parseInt(opts.groupSize, 10) || 1);
+  var first = opts.startWith === 'back' ? b : f;
+  var second = opts.startWith === 'back' ? f : b;
+  var out = [];
+  var fi = 0, si = 0;
+  while (fi < first.length || si < second.length) {
+    for (var k = 0; k < step && fi < first.length; k++) out.push(first[fi++]);
+    for (var j = 0; j < step && si < second.length; j++) out.push(second[si++]);
+  }
+  return out;
+}
+
+/* ---------- 空白頁像素偵測（忽略掃描邊緣陰影） ---------- */
+function isBlankPageRgba(rgba, width, height, opts) {
+  opts = opts || {};
+  var w = Math.max(0, width | 0), h = Math.max(0, height | 0);
+  if (!rgba || !w || !h) return { isBlank: true, nonWhiteRatio: 0, nonWhitePixels: 0, checkedPixels: 0 };
+  var margin = opts.marginRatio != null ? Math.max(0, Math.min(0.4, Number(opts.marginRatio))) : 0.05;
+  var whiteThr = opts.whiteThreshold != null ? Number(opts.whiteThreshold) : 242;
+  var maxRatio = opts.maxNonWhiteRatio != null ? Number(opts.maxNonWhiteRatio) : 0.0025;
+  var x0 = Math.floor(w * margin), x1 = Math.max(x0 + 1, Math.ceil(w * (1 - margin)));
+  var y0 = Math.floor(h * margin), y1 = Math.max(y0 + 1, Math.ceil(h * (1 - margin)));
+  var nonWhite = 0, checked = 0;
+  for (var y = y0; y < y1; y++) {
+    var rowOff = y * w * 4;
+    for (var x = x0; x < x1; x++) {
+      var i = rowOff + x * 4;
+      var a = rgba[i + 3];
+      checked++;
+      if (a === 0) continue;
+      var r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+      var luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (luma < whiteThr) nonWhite++;
+    }
+  }
+  var ratio = checked > 0 ? nonWhite / checked : 0;
+  return {
+    isBlank: ratio <= maxRatio,
+    nonWhiteRatio: ratio,
+    nonWhitePixels: nonWhite,
+    checkedPixels: checked
+  };
+}
+
+/* ---------- 依空白分隔頁切分頁面區段 ---------- */
+function splitRangesByBlanks(totalPages, blankIndices) {
+  var blankSet = {};
+  (blankIndices || []).forEach(function (i) { blankSet[i] = true; });
+  var segments = [];
+  var cur = [];
+  for (var p = 0; p < totalPages; p++) {
+    if (blankSet[p]) {
+      if (cur.length) { segments.push(cur); cur = []; }
+    } else {
+      cur.push(p);
+    }
+  }
+  if (cur.length) segments.push(cur);
+  return segments;
+}
+
+/* ---------- 頁面重新著色（省墨黑白／灰階／暖黃護眼／夜間反色／自訂前後景色） ---------- */
+function parseHexRgb(hex, fallback) {
+  var m = String(hex || '').trim().match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return fallback || [0, 0, 0];
+  var v = parseInt(m[1], 16);
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+function recolorRgba(rgba, width, height, mode, opts) {
+  opts = opts || {};
+  var len = Math.min(rgba ? rgba.length : 0, Math.max(0, (width | 0) * (height | 0) * 4));
+  var out = new Uint8ClampedArray(len);
+  var thr = opts.threshold != null ? Number(opts.threshold) : 185;
+  var fg = parseHexRgb(opts.fg, [17, 17, 17]);
+  var bg = parseHexRgb(opts.bg, [253, 246, 227]);
+  for (var i = 0; i < len; i += 4) {
+    var r = rgba[i], g = rgba[i + 1], b = rgba[i + 2], a = rgba[i + 3];
+    var y = 0.299 * r + 0.587 * g + 0.114 * b;
+    var nr = r, ng = g, nb = b;
+    if (mode === 'bw-ink') {
+      // 高對比省墨：淡背景歸純白，深色字壓純黑，中間保留 18 灰階平滑過渡
+      var band = 18;
+      var t = y <= thr - band ? 0 : y >= thr + band ? 1 : (y - (thr - band)) / (2 * band);
+      var v = Math.round(t * 255);
+      nr = v; ng = v; nb = v;
+    } else if (mode === 'grayscale') {
+      var gv = Math.round(y);
+      nr = gv; ng = gv; nb = gv;
+    } else if (mode === 'invert') {
+      nr = 255 - r; ng = 255 - g; nb = 255 - b;
+    } else if (mode === 'sepia') {
+      var ts = y / 255;
+      nr = Math.round(42 + (248 - 42) * ts);
+      ng = Math.round(32 + (239 - 32) * ts);
+      nb = Math.round(22 + (216 - 22) * ts);
+    } else if (mode === 'custom') {
+      var tc = y / 255;
+      nr = Math.round(fg[0] + (bg[0] - fg[0]) * tc);
+      ng = Math.round(fg[1] + (bg[1] - fg[1]) * tc);
+      nb = Math.round(fg[2] + (bg[2] - fg[2]) * tc);
+    }
+    out[i] = nr; out[i + 1] = ng; out[i + 2] = nb; out[i + 3] = a;
+  }
+  return out;
+}
+
+/* ---------- 光柵化／重新著色後註解座標轉換 ----------
+   重新著色把「目前檢視方向」的畫面烘焙成圖片頁（rot:0、尺寸 vs.w×vs.h），
+   但註解座標是未旋轉底頁的 PDF 使用者座標（含 CropBox／裁切原點 ox,oy）。
+   若原樣保留，旋轉 90°/270° 的註解會整框移到頁外被裁掉、裁切過的頁面
+   註解會整批位移（wang 實機回報、PR #427 複驗證實）。
+   本函式把每個註解的幾何（x/y/w/h、yTop、points、rects、x1..y2、
+   coverRects/eraseRect/coverPolys）換算到新圖片頁座標（左下原點）。
+   vs 為 pageViewSize 形狀 {w,h,rot,baseW,baseH,ox,oy}。
+   回傳新陣列，不修改原註解（Ctrl+Z 歷史裡的舊頁面不受影響）。 */
+function rasterPoint(x, y, vs) {
+  var u = x - (vs.ox || 0), v = y - (vs.oy || 0);
+  var rot = ((vs.rot % 360) + 360) % 360;
+  if (rot === 90) return [v, vs.baseW - u];
+  if (rot === 180) return [vs.baseW - u, vs.baseH - v];
+  if (rot === 270) return [vs.baseH - v, u];
+  return [u, v];
+}
+function rasterRect(r, vs) {
+  if (!r || r.x == null || r.y == null) return r;
+  var w = r.w || 0, h = r.h || 0;
+  var pts = [rasterPoint(r.x, r.y, vs), rasterPoint(r.x + w, r.y, vs),
+    rasterPoint(r.x, r.y + h, vs), rasterPoint(r.x + w, r.y + h, vs)];
+  var xs = pts.map(function (p) { return p[0]; });
+  var ys = pts.map(function (p) { return p[1]; });
+  return Object.assign({}, r, {
+    x: Math.min.apply(null, xs), y: Math.min.apply(null, ys),
+    w: Math.max.apply(null, xs) - Math.min.apply(null, xs),
+    h: Math.max.apply(null, ys) - Math.min.apply(null, ys)
+  });
+}
+function rasterAnns(anns, vs) {
+  if (!vs || !vs.baseW || !vs.baseH) return (anns || []).slice();
+  var rot = ((vs.rot % 360) + 360) % 360;
+  if (!rot && !vs.ox && !vs.oy) return (anns || []).slice();
+  return (anns || []).map(function (a) {
+    var b = Object.assign({}, a);
+    if (Array.isArray(a.points)) {
+      b.points = a.points.map(function (p) {
+        var q = Array.isArray(p) ? rasterPoint(p[0], p[1], vs)
+          : rasterPoint(p.x, p.y, vs);
+        return Array.isArray(p) ? q : Object.assign({}, p, { x: q[0], y: q[1] });
+      });
+    }
+    if (Array.isArray(a.rects)) b.rects = a.rects.map(function (r) { return rasterRect(r, vs); });
+    if (Array.isArray(a.coverRects)) b.coverRects = a.coverRects.map(function (r) { return rasterRect(r, vs); });
+    if (a.eraseRect) b.eraseRect = rasterRect(a.eraseRect, vs);
+    if (Array.isArray(a.coverPolys)) {
+      b.coverPolys = a.coverPolys.map(function (poly) {
+        return (poly || []).map(function (p) {
+          return Array.isArray(p) ? rasterPoint(p[0], p[1], vs)
+            : (function (q) { return Object.assign({}, p, { x: q[0], y: q[1] }); })(rasterPoint(p.x, p.y, vs));
+        });
+      });
+    }
+    if (a.x1 != null && a.y1 != null && a.x2 != null && a.y2 != null) {
+      var p1 = rasterPoint(a.x1, a.y1, vs), p2 = rasterPoint(a.x2, a.y2, vs);
+      b.x1 = p1[0]; b.y1 = p1[1]; b.x2 = p2[0]; b.y2 = p2[1];
+    }
+    /* 主框：callout/cloud 的 x/y/w/h 是文字框；points 型註解的 x/y 若存在
+       多為快取外框，一併換算保持一致。text/typewriter 以 yTop 為上緣。 */
+    if (a.x != null && (a.y != null || a.yTop != null)) {
+      var isText = a.type === 'text' || a.type === 'typewriter';
+      var bw = a.w, bh = a.h;
+      if (bw == null && a.type === 'note') bw = 24;
+      if (bw == null && a.type === 'attachment') bw = 22;
+      if (bh == null && a.type === 'note') bh = 24;
+      if (bh == null && a.type === 'attachment') bh = 22;
+      if (bh == null && isText) {
+        bh = String(a.text || '').split('\n').length *
+          (a.size || 16) * (a.lineSpacing || a.lineHeight || 1.35);
+      }
+      if (bw != null && bh != null) {
+        var by = a.y != null ? a.y : a.yTop - bh;
+        var box = rasterRect({ x: a.x, y: by, w: bw, h: bh }, vs);
+        /* 文字框（text/callout/textblock/cover）在 90°/270° 若跟著互換
+           寬高，文字會擠成直條逐字換行；保留原寬高、以換算後外框中心
+           對齊並夾回頁內，文字保持可讀、位置大致不變。 */
+        var textBox = ['text', 'typewriter', 'callout', 'textblock', 'cover']
+          .indexOf(a.type) >= 0 && (rot === 90 || rot === 270);
+        if (textBox) {
+          var cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+          box = { x: Math.max(0, Math.min(Math.max(0, vs.w - bw), cx - bw / 2)),
+            y: Math.max(0, Math.min(Math.max(0, vs.h - bh), cy - bh / 2)),
+            w: bw, h: bh };
+        }
+        b.x = box.x;
+        if (a.y != null) b.y = box.y;
+        if (a.w != null) b.w = box.w;
+        if (a.h != null) b.h = box.h;
+        if (a.yTop != null) b.yTop = box.y + box.h;
+      } else {
+        var pt = rasterPoint(a.x, a.y != null ? a.y : a.yTop, vs);
+        b.x = pt[0];
+        if (a.y != null) b.y = pt[1];
+        if (a.yTop != null) b.yTop = pt[1];
+      }
+    }
+    return b;
+  });
+}
+
 /* ---------- 工作階段 ----------
    session: {name, savedAt, docs:[{name,path,page,scale}], active} */
 function sessionSerialize(name, docs, active) {
@@ -503,6 +716,9 @@ var api = {
   bmExportText: bmExportText, bmExportHtml: bmExportHtml, bmParseImport: bmParseImport,
   bmEveryNPages: bmEveryNPages, bmFromHeadingLines: bmFromHeadingLines,
   pageDuplicate: pageDuplicate, pageReverse: pageReverse, pageSwap: pageSwap,
+  interleavePages: interleavePages, isBlankPageRgba: isBlankPageRgba, splitRangesByBlanks: splitRangesByBlanks,
+  recolorRgba: recolorRgba, parseHexRgb: parseHexRgb,
+  rasterPoint: rasterPoint, rasterRect: rasterRect, rasterAnns: rasterAnns,
   hashText: hashText, findDuplicatePages: findDuplicatePages, PAGE_SIZES: PAGE_SIZES, resizePlan: resizePlan,
   sessionSerialize: sessionSerialize, sessionValidate: sessionValidate,
   annotSummary: annotSummary, esc: esc

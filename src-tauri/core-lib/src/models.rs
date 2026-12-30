@@ -384,7 +384,7 @@ pub fn sibling_aux(model_path: &str, needle: &str) -> Option<PathBuf> {
     let main_name = Path::new(model_path).file_name()?.to_string_lossy().to_string();
     if is_aux_model_name(&main_name) { return None; }
     let mut cands: Vec<(i32, u64, PathBuf)> = Vec::new();
-    let mut scan = |folder: &Path, top: bool, cands: &mut Vec<(i32,u64,PathBuf)>| {
+    let scan = |folder: &Path, top: bool, cands: &mut Vec<(i32,u64,PathBuf)>| {
         if let Ok(rd) = std::fs::read_dir(folder) {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().to_lowercase();
@@ -1081,6 +1081,21 @@ pub fn aux_llama_args(
     no_lora: bool,
     gpu: bool,
 ) -> (Vec<String>, String, String, String, Vec<String>) {
+    aux_llama_args_nmax(model_path, mmproj_choice, draft_choice, lora_choice,
+        no_mmproj, no_dflash, no_lora, gpu, 15)
+}
+pub fn aux_llama_args_nmax(
+    model_path: &str,
+    mmproj_choice: Option<&str>,
+    draft_choice: Option<&str>,
+    lora_choice: Option<&str>,
+    no_mmproj: bool,
+    no_dflash: bool,
+    no_lora: bool,
+    gpu: bool,
+    n_max: u64,
+) -> (Vec<String>, String, String, String, Vec<String>) {
+    let n_max = if [3,5,8,15].contains(&n_max) { n_max } else { 15 };
     let mut args = Vec::new();
     let mut mm_name = String::new();
     let mut draft_name = String::new();
@@ -1135,7 +1150,7 @@ pub fn aux_llama_args(
                     args.push("--spec-type".to_string());
                     args.push("draft-mtp".to_string());
                     args.push("--spec-draft-n-max".to_string());
-                    args.push("15".to_string());
+                    args.push(n_max.to_string());
                 }
             }
             Some(draft) => {
@@ -1163,7 +1178,7 @@ pub fn aux_llama_args(
                     args.push("--spec-type".to_string());
                     args.push(spec_type.to_string());
                     args.push("--spec-draft-n-max".to_string());
-                    args.push("15".to_string());
+                    args.push(n_max.to_string());
                     args.push("--spec-draft-ngl".to_string());
                     args.push(if gpu { "999".to_string() } else { "0".to_string() });
                 } else {
@@ -1206,7 +1221,7 @@ pub fn recommended_json() -> Value {
             "repoId": "unsloth/gemma-4-E2B-it-GGUF",
             "fileName": "gemma-4-E2B-it-Q3_K_M.gguf",
             "label": "gemma-4-E2B（Q3_K_M）★ 優先推薦",
-            "sizeBytesApprox": 2_400_000_000u64, "ramGb": 8, "license": "apache-2.0",
+            "sizeBytesApprox": 2_400_000_000u64, "ramGb": 8, "paramsB": 5.1, "activeParamsB": 2.3, "qualityScore": 72, "contextTokens": 131072, "kvGbPer8k": 0.45, "license": "apache-2.0",
             "ollamaModel": "",
             "note": "優先推薦主力：夠用、速度與品質平衡，繁中總結/翻譯好用；可自行勾選下載 mmproj 視覺與 MTP 加速輔助檔（MTP 優先，DFlash 為備選，二選一即可）。"
         },
@@ -1214,7 +1229,7 @@ pub fn recommended_json() -> Value {
             "repoId": "unsloth/gemma-4-26B-A4B-it-GGUF",
             "fileName": "gemma-4-26B-A4B-it-UD-Q3_K_M.gguf",
             "label": "gemma-4-26B-A4B（UD-Q3_K_M）高品質",
-            "sizeBytesApprox": 11_900_000_000u64, "ramGb": 24, "license": "apache-2.0",
+            "sizeBytesApprox": 11_900_000_000u64, "ramGb": 24, "paramsB": 25.2, "activeParamsB": 3.8, "qualityScore": 92, "contextTokens": 262144, "kvGbPer8k": 0.9, "license": "apache-2.0",
             "ollamaModel": "",
             "note": "高品質選項：檔案與記憶體需求大，適合顯存/記憶體充足的電腦；一般使用先選上方 gemma-4-E2B 即可。輔助檔同樣自行勾選，MTP 優先、DFlash 備選。"
         }
@@ -2271,6 +2286,18 @@ fn detect_llama_server_inner(
     bundled_dir: Option<&str>,
 ) -> Value {
     if !explicit_path.is_empty() {
+        // 只接受 llama-server 執行檔（與 JS detectLlamaServerInner 一致）：
+        // 自訂路徑來自偏好設定/renderer，不得啟動任意 exe
+        let base = Path::new(explicit_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if base != "llama-server" && base != "llama-server.exe" {
+            return json!({
+                "found": false, "path": explicit_path,
+                "source": "使用者指定（檔名不是 llama-server）"
+            });
+        }
         let found = Path::new(explicit_path).exists();
         return json!({
             "found": found, "path": explicit_path,
@@ -2975,8 +3002,151 @@ fn aux_fallback_for(e: &LlamaStartError, no_dflash: bool, no_mmproj: bool,
 /// 自動修復退回：加速/視覺檔帶入後啟動失敗（結束或逾時，含無輸出）
 /// -> 不用加速/純文字重試；自動裝置模式下 GPU/Vulkan 啟動失敗
 /// -> CPU 重試。使用者明確選 GPU 時不擅自退回，誠實報錯。
+
+/* #449 加速速度驗證：同模型同問題開/不開比 tok/s（與 JS accel-verify-core 同規格）。
+   開沒明顯快（+5%）：換 n-max 15->5 再測，還是慢就自動關加速。
+   速度以 llama.cpp timings.predicted_per_second 為準，沒有才牆鐘估算。 */
+pub fn accel_decide(off: Option<f64>, on: Option<f64>, tuned: Option<f64>)
+    -> (String, Option<u64>, String) {
+    let f = |v: f64| (v * 10.0).round() / 10.0;
+    match (off, on) {
+        (Some(off), Some(on)) => {
+            if on >= off * 1.05 {
+                return ("keep".into(), Some(15),
+                    format!("加速有效：開 {} vs 不開 {} tok/s", f(on), f(off)));
+            }
+            match tuned {
+                None => ("tune".into(), Some(5),
+                    format!("開加速 {} tok/s 沒有比不開 {} tok/s 快，換參數（n-max 15→5）再測", f(on), f(off))),
+                Some(t) if t >= off * 1.05 => ("keep".into(), Some(5),
+                    format!("換參數後加速有效：n-max 5 為 {} vs 不開 {} tok/s", f(t), f(off))),
+                Some(t) => ("disable".into(), None,
+                    format!("加速沒有比較快（開 {}、換參數 {}、不開 {} tok/s），已自動關閉加速", f(on), f(t), f(off))),
+            }
+        }
+        _ => ("unknown".into(), Some(15),
+            "測速資料不足，無法驗證加速是否有效，保留使用者選的加速".into()),
+    }
+}
+fn accel_bench(base_url: &str, model: &str) -> Result<f64, String> {
+    let body = json!({
+        "model": model,
+        "messages": [{"role": "user", "content":
+            "請用繁體中文寫一段約兩百字的說明，介紹如何把 PDF 檔案整理好，包含命名、分類、備份三個重點，條理清楚，不要用條列。"}],
+        "temperature": 0, "max_tokens": 160, "stream": false, "cache_prompt": false
+    });
+    let t0 = Instant::now();
+    let resp = ollama_post(&format!("{}/v1/chat/completions", base_url),
+        &body, Duration::from_secs(120))?;
+    let status = resp.status();
+    let mut text = String::new();
+    let _ = resp.into_reader().take(4 * 1024 * 1024).read_to_string(&mut text);
+    if !(200..300).contains(&status) {
+        return Err(format!("測速 HTTP {}", status));
+    }
+    let j: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("測速回應不是 JSON：{}", e))?;
+    if let Some(v) = j["timings"]["predicted_per_second"].as_f64() {
+        if v > 0.0 { return Ok(v); }
+    }
+    let n = j["usage"]["completion_tokens"].as_f64().unwrap_or(0.0);
+    let secs = t0.elapsed().as_secs_f64();
+    if n > 0.0 && secs > 0.0 { return Ok(n / secs); }
+    Err("測速取不到速度（llama.cpp 未回 timings）".into())
+}
+fn accel_verify(opts: &Value, first: Value) -> Result<Value, String> {
+    let key = format!("{}|{}|{}", get_str(opts, "modelPath"),
+        get_str(opts, "draftPath"),
+        { let m = get_str(opts, "deviceMode"); if m.is_empty() { "auto" } else { m } });
+    let restart = |patch: Value| -> Result<Value, String> {
+        let mut o = opts.clone();
+        o["accelVerifyDone"] = json!(true);
+        o["forceRestart"] = json!(true);
+        if let (Some(dst), Some(src)) = (o.as_object_mut(), patch.as_object()) {
+            for (k, v) in src { dst.insert(k.clone(), v.clone()); }
+        }
+        start_llama(&o)
+    };
+    let finish = |mut r: Value, verdict: Value| -> Value {
+        let reason = verdict["reason"].as_str().unwrap_or("").to_string();
+        let prev = r["deviceNote"].as_str().unwrap_or("").to_string();
+        r["deviceNote"] = json!(format!("{}；加速速度驗證：{}", prev, reason));
+        r["accelVerify"] = verdict;
+        if let Some(inf) = inference_slot().lock().unwrap().as_mut() {
+            inf.device_note = r["deviceNote"].as_str().unwrap_or("").to_string();
+        }
+        r
+    };
+    let run = |first: Value| -> Result<Value, String> {
+        let on = accel_bench(first["baseUrl"].as_str().unwrap_or(""),
+            first["model"].as_str().unwrap_or("local"))?;
+        let off_r = restart(json!({"noDflash": true}))?;
+        let off = accel_bench(off_r["baseUrl"].as_str().unwrap_or(""),
+            off_r["model"].as_str().unwrap_or("local"))?;
+        let (action, n_max, reason) = accel_decide(Some(off), Some(on), None);
+        if action == "keep" {
+            let verdict = json!({"action": action, "nMax": n_max, "reason": reason,
+                "samples": {"on": on, "off": off}});
+            let mut cache = load_hw_cache().get("accelVerify").cloned()
+                .unwrap_or_else(|| json!({}));
+            cache[&key] = verdict.clone();
+            save_hw_cache("accelVerify", &cache);
+            return Ok(finish(restart(json!({}))?, verdict));
+        }
+        let tuned_r = restart(json!({"specDraftNMax": 5}))?;
+        let tuned = accel_bench(tuned_r["baseUrl"].as_str().unwrap_or(""),
+            tuned_r["model"].as_str().unwrap_or("local"))?;
+        let (action, n_max, reason) = accel_decide(Some(off), Some(on), Some(tuned));
+        let verdict = json!({"action": action, "nMax": n_max, "reason": reason,
+            "samples": {"on": on, "off": off, "tuned": tuned}});
+        let mut cache = load_hw_cache().get("accelVerify").cloned()
+            .unwrap_or_else(|| json!({}));
+        cache[&key] = verdict.clone();
+        save_hw_cache("accelVerify", &cache);
+        if action == "keep" {
+            return Ok(finish(tuned_r, verdict));
+        }
+        let mut r = restart(json!({"noDflash": true}))?;
+        r["auxState"]["accel"] = json!({"status": "disabled-slow",
+            "name": r["auxState"]["accel"]["name"].clone(),
+            "reason": verdict["reason"].clone()});
+        Ok(finish(r, verdict))
+    };
+    match run(first.clone()) {
+        Ok(r) => Ok(r),
+        Err(e) => {
+            // 測速失敗不擋啟動：盡量回到使用者選的加速
+            let r = if inference_status()["dflash"].as_str().unwrap_or("").is_empty() {
+                restart(json!({})).unwrap_or(first)
+            } else { first };
+            Ok(finish(r, json!({"action": "unknown",
+                "reason": format!("無法驗證（{}），保留使用者選的加速", e)})))
+        }
+    }
+}
+
 fn start_llama(opts: &Value) -> Result<Value, String> {
     let mut cur = opts.clone();
+    // #449 快取結論先套用，避免每次先開加速再重啟
+    if !cur.get("accelVerifyDone").and_then(|v| v.as_bool()).unwrap_or(false)
+        && cur.get("accelVerify").and_then(|v| v.as_bool()) != Some(false)
+        && !get_str(&cur, "draftPath").is_empty()
+        && !cur.get("noDflash").and_then(|v| v.as_bool()).unwrap_or(false)
+        && !cur.get("accelVerifyForce").and_then(|v| v.as_bool()).unwrap_or(false)
+    {
+        let key = format!("{}|{}|{}", get_str(&cur, "modelPath"),
+            get_str(&cur, "draftPath"),
+            { let m = get_str(&cur, "deviceMode"); if m.is_empty() { "auto" } else { m } });
+        if let Some(v) = load_hw_cache().get("accelVerify")
+            .and_then(|c| c.get(&key)).cloned() {
+            cur["accelVerifyDone"] = json!(true);
+            cur["accelVerifyCached"] = v.clone();
+            if v["action"] == "disable" { cur["noDflash"] = json!(true); }
+            else if let Some(n) = v["nMax"].as_u64() {
+                if n != 15 { cur["specDraftNMax"] = json!(n); }
+            }
+        }
+    }
     let mut notes: Vec<String> = Vec::new();
     let mut force_cpu = false;
     let mut no_mmproj = false;
@@ -3022,6 +3192,18 @@ fn start_llama(opts: &Value) -> Result<Value, String> {
                         inf.device_note = r["deviceNote"].as_str().unwrap_or("").to_string();
                         inf.aux_state = r["auxState"].clone();
                     }
+                }
+                if let Some(v) = cur.get("accelVerifyCached").cloned() {
+                    r["deviceNote"] = json!(format!("{}；加速速度驗證（已測過）：{}",
+                        r["deviceNote"].as_str().unwrap_or(""),
+                        v["reason"].as_str().unwrap_or("")));
+                    r["accelVerify"] = v;
+                }
+                if !cur.get("accelVerifyDone").and_then(|v| v.as_bool()).unwrap_or(false)
+                    && cur.get("accelVerify").and_then(|v| v.as_bool()) != Some(false)
+                    && !r["dflash"].as_str().unwrap_or("").is_empty()
+                {
+                    return accel_verify(&cur, r);
                 }
                 return Ok(r);
             }
@@ -3097,7 +3279,8 @@ fn start_llama_once(opts: &Value) -> Result<Value, LlamaStartError> {
         let slot = inference_slot().lock().unwrap();
         if let Some(inf) = slot.as_ref() {
             // 同模型+同裝置已在跑：直接回現況（埠以實際為準）
-            if inf.kind == "llama"
+            if !opts.get("forceRestart").and_then(|v| v.as_bool()).unwrap_or(false)
+                && inf.kind == "llama"
                 && inf.model_path == model_path
                 && inf.device == device
                 && (device != "gpu" || (inf.gpu_index == gpu_index
@@ -3200,7 +3383,7 @@ fn start_llama_once(opts: &Value) -> Result<Value, LlamaStartError> {
         let mmproj_choice = get_str(opts, "mmprojPath");
         let draft_choice = get_str(opts, "draftPath");
         let lora_choice = get_str(opts, "loraPath");
-        let (aux_args, aux_mmproj, aux_dflash, aux_lora, aux_notes) = aux_llama_args(
+        let (aux_args, aux_mmproj, aux_dflash, aux_lora, aux_notes) = aux_llama_args_nmax(
             &model_path,
             Some(&mmproj_choice),
             Some(&draft_choice),
@@ -3209,6 +3392,7 @@ fn start_llama_once(opts: &Value) -> Result<Value, LlamaStartError> {
             no_dflash,
             no_lora,
             device == "gpu",
+            opts.get("specDraftNMax").and_then(|v| v.as_u64()).unwrap_or(15),
         );
         extra2.extend(aux_args);
         let args = build_llama_args(&model_path, port, &extra2);
@@ -4000,6 +4184,15 @@ mod tests {
     }
 
     #[test]
+    fn accel_verify_decide() {
+        assert_eq!(accel_decide(Some(50.0), Some(80.0), None).0, "keep");
+        assert_eq!(accel_decide(Some(50.0), Some(51.0), None).0, "tune");
+        assert_eq!(accel_decide(Some(50.0), Some(40.0), Some(60.0)).1, Some(5));
+        assert_eq!(accel_decide(Some(50.0), Some(40.0), Some(45.0)).0, "disable");
+        assert_eq!(accel_decide(None, Some(40.0), None).0, "unknown");
+    }
+
+    #[test]
     fn llama_detect_and_missing() {
         let missing = detect_llama_server("/no/such/llama-server", "", Some(""));
         assert_eq!(missing["found"], false);
@@ -4425,9 +4618,9 @@ HTTPServer(('127.0.0.1', port), H).serve_forever()
     fn gguf_aux_compat_and_no_overwrite() {
         fn gguf(meta: &[(&str, Value)], tensors: &[&str]) -> Vec<u8> {
             let mut buf = Vec::new();
-            let mut u32v = |buf: &mut Vec<u8>, v: u32| buf.extend(v.to_le_bytes());
-            let mut u64v = |buf: &mut Vec<u8>, v: u64| buf.extend(v.to_le_bytes());
-            let mut s = |buf: &mut Vec<u8>, v: &str| {
+            let u32v = |buf: &mut Vec<u8>, v: u32| buf.extend(v.to_le_bytes());
+            let u64v = |buf: &mut Vec<u8>, v: u64| buf.extend(v.to_le_bytes());
+            let s = |buf: &mut Vec<u8>, v: &str| {
                 buf.extend((v.len() as u64).to_le_bytes());
                 buf.extend(v.as_bytes());
             };

@@ -1,12 +1,11 @@
 /* Office 轉換 / 掃描器腳本 / CLI 自動化測試：node test/office-cli-test.js
-   樣本 docx / pptx 以 JSZip 現場組最小 OOXML，xlsx 以 SheetJS 寫出。 */
+   樣本 docx / pptx / xlsx 皆以 JSZip 現場組最小 OOXML。 */
 'use strict';
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const JSZip = require('jszip');
-const XLSX = require('xlsx');
 const PDFLib = require('@cantoo/pdf-lib');
 const office = require('../src/office.js');
 const scanner = require('../src/scanner.js');
@@ -49,17 +48,45 @@ async function makeDocx() {
   return zip.generateAsync({ type: 'nodebuffer' });
 }
 
-function makeXlsx() {
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet([
-    ['姓名', '分數'],
-    ['王小明', 95],
-    ['<b>李小華</b>', 88]
-  ]);
-  XLSX.utils.book_append_sheet(wb, ws, '成績表');
-  const ws2 = XLSX.utils.aoa_to_sheet([['項目', '數量'], ['蘋果', 3]]);
-  XLSX.utils.book_append_sheet(wb, ws2, '庫存');
-  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+async function makeXlsx() {
+  // 手組 OOXML：sharedStrings + inlineStr + 數字 + 日期/百分比樣式
+  const zip = new JSZip();
+  const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  zip.file('xl/workbook.xml',
+    '<?xml version="1.0"?><workbook ' + NS + '><sheets>' +
+    '<sheet name="成績表" sheetId="1" r:id="rId1"/>' +
+    '<sheet name="庫存" sheetId="2" r:id="rId2"/></sheets></workbook>');
+  zip.file('xl/_rels/workbook.xml.rels',
+    '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>' +
+    '</Relationships>');
+  const shared = ['姓名', '分數', '王小明', '<b>李小華</b>', '項目', '數量', '蘋果'];
+  zip.file('xl/sharedStrings.xml',
+    '<?xml version="1.0"?><sst ' + NS + '>' +
+    shared.map(t => '<si><t>' + t.replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</t></si>').join('') +
+    '</sst>');
+  // 樣式 1 = 日期（numFmtId 14）、樣式 2 = 百分比（自訂 0.00%）
+  zip.file('xl/styles.xml',
+    '<?xml version="1.0"?><styleSheet ' + NS + '>' +
+    '<numFmts count="1"><numFmt numFmtId="164" formatCode="0.00%"/></numFmts>' +
+    '<cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/>' +
+    '<xf numFmtId="164" applyNumberFormat="1"/></cellXfs></styleSheet>');
+  zip.file('xl/worksheets/sheet1.xml',
+    '<?xml version="1.0"?><worksheet ' + NS + '><sheetData>' +
+    '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c>' +
+    '<c r="C1" t="inlineStr"><is><t>日期</t></is></c><c r="D1" t="inlineStr"><is><t>比率</t></is></c></row>' +
+    '<row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>95</v></c>' +
+    '<c r="C2" s="1"><v>45658</v></c><c r="D2" s="2"><v>0.955</v></c></row>' +
+    '<row r="3"><c r="A3" t="s"><v>3</v></c><c r="B3"><v>88</v></c></row>' +
+    '</sheetData></worksheet>');
+  zip.file('xl/worksheets/sheet2.xml',
+    '<?xml version="1.0"?><worksheet ' + NS + '><sheetData>' +
+    '<row r="1"><c r="A1" t="s"><v>4</v></c><c r="B1" t="s"><v>5</v></c></row>' +
+    '<row r="2"><c r="A2" t="s"><v>6</v></c><c r="B2"><v>3</v></c></row>' +
+    '</sheetData></worksheet>');
+  return zip.generateAsync({ type: 'nodebuffer' });
 }
 
 const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
@@ -108,12 +135,14 @@ async function makePdf(pages, label) {
   check('docx html 為完整文件且含繁中字型', docx.html.includes('<!DOCTYPE html>') &&
     docx.html.includes('Noto Sans TC') && docx.html.includes('lang="zh-Hant"'));
 
-  const xlsx = office.xlsxToHtml(makeXlsx());
+  const xlsx = await office.xlsxToHtml(await makeXlsx());
   check('xlsx html 含工作表名稱與表頭', xlsx.html.includes('成績表') && xlsx.html.includes('<th>姓名</th>'));
   check('xlsx html 含儲存格值', xlsx.html.includes('王小明') && xlsx.html.includes('95'));
   check('xlsx html 跳脫儲存格 HTML', xlsx.html.includes('&lt;b&gt;李小華&lt;/b&gt;') &&
     !xlsx.html.includes('<b>李小華</b>'));
   check('xlsx html 含第二張工作表', xlsx.html.includes('庫存') && xlsx.html.includes('蘋果'));
+  check('xlsx 日期樣式轉日期文字', xlsx.html.includes('2025/01/01'));
+  check('xlsx 百分比樣式轉百分比', xlsx.html.includes('95.5%'));
 
   const csv = office.csvToHtml('姓名,備註\n"王,小明","他說""好"""\n李小華,<b>粗體</b>\n');
   check('csv html 含表頭與引號欄位', csv.html.includes('<th>姓名</th>') &&

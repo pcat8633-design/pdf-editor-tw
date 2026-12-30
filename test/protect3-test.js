@@ -117,6 +117,13 @@ function mockGrantedResponseWithTstInfo() {
   check('cert.serial 有值', !!sig.cert && !!sig.cert.serial);
   check('detail 為繁中說明', !!sig.detail && sig.detail.length > 0);
 
+  console.log('== 權限密碼 PDF 簽署驗證 ==');
+  const { encryptPdf } = require('../src/protect.js');
+  const permProtected = await encryptPdf(unsigned, { userPassword: '', ownerPassword: 'owner-secret', allowPrint: true });
+  const signedPerm = await signPdfBytes(permProtected, { name: 'Perm Signer', reason: '權限檔簽署' });
+  const permSigs = Protect3.verifySignatures(signedPerm).signatures;
+  check('權限密碼 PDF 簽署成功且可驗證', permSigs.length === 1 && permSigs[0].verdict === 'valid');
+
   console.log('== 竄改內容後驗證 ==');
   const tampered = Buffer.from(signed);
   const tamperedText = tampered.toString('latin1');

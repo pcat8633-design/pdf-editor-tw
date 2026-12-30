@@ -32,9 +32,9 @@ check('首頁群組分類：工具/尋找/快照/縮放/編輯/註解（無獨�
 const editLabels = [...byLabel['編輯'].body.matchAll(
   /class="rb-lg[^"]*"[^>]*>(?:(?!<\/button>).)*?<span class="rb-label">([^<]+)<\/span>/gs)]
   .map(m => m[1]);
-check('編輯群組只留編輯文字/所有內容/圖像/選擇',
+check('編輯群組只留編輯文字/表格/所有內容/圖像/選擇（#435 新增表格）',
   JSON.stringify(editLabels) ===
-  JSON.stringify(['編輯文字', '所有內容', '圖像', '選擇']), editLabels.join('/'));
+  JSON.stringify(['編輯文字', '表格', '所有內容', '圖像', '選擇']), editLabels.join('/'));
 check('首頁無文字元件/形狀大按鈕（註解頁籤仍有文字框/形狀）',
   !home.includes('<span class="rb-label">文字元件</span>') &&
   !home.includes('<span class="rb-label">形狀</span>') &&

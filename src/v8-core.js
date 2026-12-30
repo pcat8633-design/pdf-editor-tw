@@ -153,6 +153,7 @@
     ] },
     { id: 'editing', name: '編輯', settings: [
       S('defaultFontSize', '新增文字預設字級', 'number', 14),
+      S('defaultFontFamily', '新增文字預設字型', 'select', 'jhenghei', fontOptions()),
       S('defaultColor', '工具預設顏色', 'color', '#d32f2f'),
       S('defaultLineWidth', '形狀/線條預設線寬', 'number', 2),
       S('defaultOpacity', '註解預設不透明度（%）', 'number', 100)
@@ -344,6 +345,7 @@
       else if (['standard', 'reading', 'editing', 'forms', 'minimal'].indexOf(out.layout) < 0)
         out.layout = 'standard';
       out.uiFont = normalizeFontId(out.uiFont);
+      out.defaultFontFamily = normalizeFontId(out.defaultFontFamily);
       if (out.ribbonButtonSizes !== undefined)
         out.ribbonButtonSizes = sanitizeRibbonButtonSizes(out.ribbonButtonSizes);
     }

@@ -545,16 +545,39 @@ pub fn test_connection(cfg: &LlmConfig) -> Result<String, String> {
     Ok(reply.trim().chars().take(100).collect())
 }
 
+/// 更新資訊網址驗證：只允許 https（本機測試允許 http loopback）。
+/// 真因：舊版任意 http 皆可，中間人可竄改 version/downloadUrl，
+/// 把使用者導向假安裝檔；程式不自動安裝，但下載連結必須可信。
+pub fn validate_update_url(url: &str) -> Result<(), String> {
+    let u = url.trim();
+    if u.to_lowercase().starts_with("https://") {
+        return Ok(());
+    }
+    if u.to_lowercase().starts_with("http://") && is_loopback_url(u) {
+        return Ok(());
+    }
+    Err("更新網址必須是 https（本機測試可用 http://localhost）".into())
+}
+
 /// 通用 GET JSON（檢查更新用；只在使用者按下時由前端呼叫）。
+/// https 限定 + 回應大小上限，避免任意 URL 探測內網/灌爆記憶體。
 pub fn http_get_json(url: &str) -> Result<Value, String> {
+    validate_update_url(url)?;
     let resp = agent(Duration::from_secs(15))
-        .get(url)
+        .get(url.trim())
         .call()
         .map_err(|e| format!("連線失敗：{}", e))?;
-    let mut text = String::new();
+    // 轉址後仍須 https（防 https 入口 302 降級 http 竄改內容）
+    validate_update_url(resp.get_url())?;
+    let mut bytes = Vec::new();
     resp.into_reader()
-        .read_to_string(&mut text)
+        .take(256 * 1024 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
+    if bytes.len() > 256 * 1024 {
+        return Err("更新資訊回應過大，已拒絕".into());
+    }
+    let text = String::from_utf8_lossy(&bytes);
     serde_json::from_str(&text).map_err(|e| format!("回應不是 JSON：{}", e))
 }
 
@@ -581,6 +604,18 @@ pub fn web_search(query: &str, api_url: &str, api_key: &str) -> Result<Value, St
             .replace("&quot;", "\"").replace("&#x27;", "'").trim().to_string()
     };
     if !api_url.trim().is_empty() {
+        // 搜尋 API 金鑰不得走明文 http（本機 loopback 除外），
+        // 與 LLM API 金鑰同一規則（#425 Rust/JS 對齊後補搜尋路徑）
+        let lower = api_url.trim().to_lowercase();
+        if !lower.starts_with("http://") && !lower.starts_with("https://") {
+            return Err("搜尋 API URL 需以 http:// 或 https:// 開頭".into());
+        }
+        if !api_key.trim().is_empty()
+            && lower.starts_with("http://")
+            && !is_loopback_url(api_url.trim())
+        {
+            return Err("搜尋 API 使用明文 HTTP 時不送出金鑰，請改用 https".into());
+        }
         let url = if api_url.contains("{q}") {
             api_url.replace("{q}", &enc)
         } else {
@@ -1065,6 +1100,17 @@ mod tests {
             "llmApiKey": "sk-test", "llmApiModel": "m"
         }));
         assert!(validate_config(&cfg).unwrap().contains("明文 HTTP"));
+    }
+
+    #[test]
+    fn update_url_requires_https_except_loopback() {
+        assert!(validate_update_url("https://example.com/update.json").is_ok());
+        assert!(validate_update_url("http://localhost:8080/update.json").is_ok());
+        assert!(validate_update_url("http://127.0.0.1/update.json").is_ok());
+        assert!(validate_update_url("http://example.com/update.json").is_err());
+        assert!(validate_update_url("http://localhost.evil.com/update.json").is_err());
+        assert!(validate_update_url("file:///etc/passwd").is_err());
+        assert!(http_get_json("http://example.com/update.json").is_err());
     }
 
     #[test]

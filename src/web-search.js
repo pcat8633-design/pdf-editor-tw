@@ -41,6 +41,14 @@ async function searchWeb(query, opts) {
   if (!q) throw new Error('搜尋關鍵字是空的');
   const headers = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) PWD-Editor' };
   if (opts.apiUrl) {
+    if (!/^https?:\/\//i.test(String(opts.apiUrl)))
+      throw new Error('搜尋 API URL 需以 http:// 或 https:// 開頭');
+    // 搜尋 API 金鑰不得走明文 http（本機 loopback 除外）
+    let host = '';
+    try { host = new URL(opts.apiUrl).hostname.toLowerCase(); } catch (e) { /* 下方 fetch 報錯 */ }
+    if (opts.apiKey && /^http:\/\//i.test(String(opts.apiUrl)) &&
+        !['localhost', '127.0.0.1', '::1', '[::1]'].includes(host))
+      throw new Error('搜尋 API 使用明文 HTTP 時不送出金鑰，請改用 https');
     const url = opts.apiUrl.includes('{q}')
       ? opts.apiUrl.replace('{q}', encodeURIComponent(q))
       : opts.apiUrl + (opts.apiUrl.includes('?') ? '&' : '?') + 'q=' + encodeURIComponent(q);

@@ -63,6 +63,34 @@ function applyPrefs(startup) {
   return p;
 }
 
+/* 記住上次用的顏色/粗細/透明度/字級/字型，跨重開保留（寫回偏好） */
+(function rememberLastStyle() {
+  let timer = null;
+  window.__rememberStyle = function (patch) {
+    const p = prefs(); let changed = false;
+    Object.keys(patch || {}).forEach((k) => {
+      if (patch[k] != null && p[k] !== patch[k]) { p[k] = patch[k]; changed = true; }
+    });
+    if (!changed) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => { savePrefs().catch(() => {}); }, 300);
+  };
+  const map = { 'opt-color': ['defaultColor', v => v],
+    'opt-size': ['defaultFontSize', v => parseInt(v, 10) || null],
+    'opt-linewidth': ['defaultLineWidth', v => parseFloat(v) || null],
+    'opt-linewidth-range': ['defaultLineWidth', v => parseFloat(v) || null],
+    'opt-opacity': ['defaultOpacity', v => { const n = parseInt(v, 10); return isNaN(n) ? null : n; }],
+    'prop-font': ['defaultFontFamily', v => V8.normalizeFontId(v)] };
+  document.addEventListener('input', (e) => {
+    const m = e.target && map[e.target.id];
+    if (m) window.__rememberStyle({ [m[0]]: m[1](e.target.value) });
+  }, true);
+  document.addEventListener('change', (e) => {
+    const m = e.target && map[e.target.id];
+    if (m) window.__rememberStyle({ [m[0]]: m[1](e.target.value) });
+  }, true);
+})();
+
 /* 右上語言切換鈕（設定旁，國旗）：內建 SVG 國旗，不依賴 emoji（Windows 不顯示國旗 emoji） */
 (function initLangQuick() {
   const btn = document.querySelector('#ui-lang-quick');

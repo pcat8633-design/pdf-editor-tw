@@ -1130,6 +1130,7 @@
     try {
       const b = B(); const p = b && b.store && b.store.prefs;
       if (!p || !p.updateAutoCheck || !p.updateUrl) return;
+      if (window.Core3 && !window.Core3.validateUpdateUrl(p.updateUrl)) return;
       const info = await window.api.checkUpdate(p.updateUrl);
       const ver = (document.title.match(/v([0-9.]+)/) || [])[1] || '0.0.0';
       if (info && info.version && info.version !== ver)
