@@ -61,7 +61,7 @@ const v8js=fs.readFileSync(__dirname+'/../src/renderer/v8.js','utf8');
 check('#406 內容窗格不截斷串流',!v8js.includes('content.slice(0, limit)'));
 check('#430 遮罩後重繪交叉向量',app.includes('maskVectorOriginal')&&
   app.includes('drawVectorShapeAppearance(ctx, other, null)'));
-check('#430 遮罩精確寬度',app.includes('(sh.lineWidth || 1) * scale + 1')&&
+check('#465 遮罩寬度蓋殘影不切交叉',app.includes('(sh.lineWidth || 1) * scale + 2')&&
   !app.includes('(sh.lineWidth || 1) * scale + 3'));
 check('#430 多選狀態與增減',app.includes('selectedVectors')&&
   app.includes('opts.additive')&&ux.includes('additiveAtDown'));

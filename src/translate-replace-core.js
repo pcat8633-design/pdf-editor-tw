@@ -212,7 +212,8 @@
     /* #152：台灣用語/中英對照只適用繁中目標；選俄文等其他語言時
        明確要求譯文只用該語言，避免混入中文說明。 */
     var isZhTw = lang.indexOf('繁體中文') === 0;
-    var system = '你是專業文件翻譯。把每段原文翻譯成' + lang + '，' +
+    var srcNote = opts && opts.sourceLang ? '原文是' + opts.sourceLang + '，' : '原文語言自動偵測，';
+    var system = '你是專業文件翻譯。' + srcNote + '把每段原文翻譯成' + lang + '，' +
       (isZhTw
         ? '用台灣慣用詞彙與標點，不要用中國大陸用語。'
         : '譯文只用' + lang + '，不要混入其他語言的說明。') +

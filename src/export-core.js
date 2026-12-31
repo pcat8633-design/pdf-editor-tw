@@ -12,6 +12,10 @@
     (typeof require !== 'undefined' ? require('./v8-core.js') : null);
   var V9Core = global.V9Core ||
     (typeof require !== 'undefined' ? require('./v9-core.js') : null);
+  function hfCore() {
+    return global.HeaderFooterCore ||
+      (typeof require !== 'undefined' ? require('./header-footer-core.js') : null);
+  }
   function tableCore() {
     return global.TableCore ||
       (typeof require !== 'undefined' ? require('./table-core.js') : null);
@@ -1393,6 +1397,14 @@
   }
 
   function formatPageText(tpl, pageNo, total, extra) {
+    var HF = hfCore();
+    if (HF) return HF.expandTemplate(tpl, {
+      page: pageNo, total: total, pad: (extra && extra.pad) || 1,
+      displayPage: HF.displayPage(extra || {}, pageNo),
+      fileName: (extra && extra.fileName) || '',
+      title: (extra && extra.title) || '',
+      date: extra && extra.date, time: extra && extra.time
+    });
     return String(tpl || '')
       .replace(/\{page\}/g, pageNo).replace(/\{total\}/g, total)
       .replace(/\{n\}/g, String(pageNo).padStart((extra && extra.pad) || 1, '0'))
@@ -1413,28 +1425,162 @@
       for (var yy = 80; yy < size.height; yy += 220) for (var xx = 120; xx < size.width; xx += 320) draw(xx, yy);
     } else draw(size.width / 2, size.height / 2);
   }
+  /* 頁首/頁尾/頁碼寫入：每段包標記內容（/Artifact + /PWDHF kind），
+     「全部移除」與重新加入時只刪自己寫的段落。邊距 mm（舊資料無邊距
+     時沿用原固定位置：左右 36pt、頁首距頂 30pt、頁尾距底 24pt）。 */
   function drawHeaderFooter(page, font, PDFLib, hf, pageNo, total) {
     var size = page.getSize();
     var fs = hf.size || 11;
     var color = hexToRgb(PDFLib, hf.color || '#555555');
-    var put = function (tpl, y, align) {
+    var HF = hfCore();
+    var mg = hf.marginsMm ? {
+      left: HF.mmToPt(hf.marginsMm.left), right: HF.mmToPt(hf.marginsMm.right),
+      top: HF.mmToPt(hf.marginsMm.top), bottom: HF.mmToPt(hf.marginsMm.bottom)
+    } : { left: 36, right: 36, top: 30 - fs, bottom: 24 };
+    var kind = hf.kind === 'pageNumber' ? 'pageNumber' : 'headerFooter';
+    var put = function (tpl, y, align, subtype) {
       if (!tpl) return;
-      var text = formatPageText(tpl, pageNo, total, hf);
-      var tw = font.widthOfTextAtSize(text, fs);
-      var x = align === 'left' ? 36 : align === 'right' ? size.width - 36 - tw : (size.width - tw) / 2;
-      page.drawText(text, { x: x, y: y, size: fs, font: font, color: color });
+      putText(formatPageText(tpl, pageNo, total, hf), y, align, subtype);
     };
-    put(hf.headerLeft, size.height - 30, 'left');
-    put(hf.headerCenter, size.height - 30, 'center');
-    put(hf.headerRight, size.height - 30, 'right');
-    put(hf.footerLeft, 24, 'left');
-    put(hf.footerCenter, 24, 'center');
-    put(hf.footerRight, 24, 'right');
+    /* 已展開的文字直接寫入（Bates 前綴是字面文字，不展開代碼），
+       同樣包 /PWDHF 標記，重新加入取代、全部移除才移除得掉 */
+    var putText = function (text, y, align, subtype) {
+      if (!text) return;
+      var tw = font.widthOfTextAtSize(text, fs);
+      var x = align === 'left' ? mg.left
+        : align === 'right' ? size.width - mg.right - tw
+        : (size.width - tw) / 2;
+      try {
+        page.pushOperators(PDFLib.PDFOperator.of(
+          PDFLib.PDFOperatorNames.BeginMarkedContentSequence,
+          [PDFLib.PDFName.of('Artifact'), page.doc.context.obj({
+            Type: 'Pagination', Subtype: subtype, PWDHF: PDFLib.PDFString.of(kind)
+          })]));
+      } catch (e) { /* 標記失敗仍畫文字（移除時退回存檔前旗標） */ }
+      if (hf.italic && PDFLib.concatTransformationMatrix) {
+        page.pushOperators(PDFLib.pushGraphicsState(),
+          PDFLib.concatTransformationMatrix(1, 0, 0.25, 1, -0.25 * y, 0));
+      }
+      page.drawText(text, { x: x, y: y, size: fs, font: font, color: color });
+      if (hf.bold) page.drawText(text, { x: x + Math.max(0.3, fs * 0.03), y: y, size: fs, font: font, color: color });
+      if (hf.italic && PDFLib.concatTransformationMatrix)
+        page.pushOperators(PDFLib.popGraphicsState());
+      try { page.pushOperators(PDFLib.endMarkedContent()); } catch (e) { /* ignore */ }
+    };
+    var hy = size.height - mg.top - fs;
+    put(hf.headerLeft, hy, 'left', 'Header');
+    put(hf.headerCenter, hy, 'center', 'Header');
+    put(hf.headerRight, hy, 'right', 'Header');
+    put(hf.footerLeft, mg.bottom, 'left', 'Footer');
+    put(hf.footerCenter, mg.bottom, 'center', 'Footer');
+    put(hf.footerRight, mg.bottom, 'right', 'Footer');
     if (hf.batesPrefix) {
-      var bt = hf.batesPrefix + String((hf.batesStart || 1) + pageNo - 1).padStart(hf.pad || 6, '0');
-      var btw = font.widthOfTextAtSize(bt, fs);
-      page.drawText(bt, { x: size.width - 36 - btw, y: 40, size: fs, font: font, color: color });
+      var bt = HF && HF.batesText ? HF.batesText(hf, pageNo)
+        : hf.batesPrefix + String((hf.batesStart == null ? 1 : hf.batesStart) + pageNo - 1)
+            .padStart(hf.pad || 6, '0');
+      putText(bt, mg.bottom + fs + 6, 'right', 'Footer');
     }
+  }
+
+  /* 讀頁面內容串流文字（Contents 可能是 ref、ref 陣列或直接串流物件） */
+  function pageContentTexts(doc, page, PDFLib) {
+    var contentsRaw = page.node.get(PDFLib.PDFName.of('Contents'));
+    if (!contentsRaw) return [];
+    var contents = doc.context.lookup(contentsRaw);
+    var refs = [];
+    if (contents && contents.asArray) contents.asArray().forEach(function (r) { refs.push(r); });
+    else refs.push(contentsRaw);
+    return refs.map(function (ref, ri) {
+      var stream = null, decoded = null;
+      try { stream = doc.context.lookup(ref); } catch (e) { stream = null; }
+      if (stream && PDFLib.decodePDFRawStream) {
+        try { decoded = PDFLib.decodePDFRawStream(stream).decode(); }
+        catch (e) { decoded = null; }
+      }
+      var text = null;
+      if (decoded) {
+        text = '';
+        for (var bi = 0; bi < decoded.length; bi += 8192)
+          text += String.fromCharCode.apply(null, decoded.subarray(bi, bi + 8192));
+      }
+      return { ref: ref, index: ri, contents: contents, text: text };
+    });
+  }
+  function writePageContentText(doc, page, entry, newText, PDFLib) {
+    if (entry.ref && typeof entry.ref.objectNumber === 'number') {
+      doc.context.assign(entry.ref, doc.context.flateStream(newText));
+    } else {
+      var newRef = doc.context.register(doc.context.flateStream(newText));
+      if (entry.contents && entry.contents.asArray && entry.contents.set)
+        entry.contents.set(entry.index, newRef);
+      else page.node.set(PDFLib.PDFName.of('Contents'), newRef);
+    }
+  }
+  /* 移除本程式寫入的頁首/頁尾/頁碼標記段落。kind 省略=兩種都移除。
+     回傳移除段數；解不開的串流不動（誠實保留）。 */
+  function stripHeaderFooterFromPage(doc, page, PDFLib, kind) {
+    var HF = hfCore(); if (!HF) return 0;
+    var removed = 0;
+    pageContentTexts(doc, page, PDFLib).forEach(function (entry) {
+      if (entry.text == null) return;
+      var r = HF.stripMarked(entry.text, kind);
+      if (r.removed) {
+        writePageContentText(doc, page, entry, r.text, PDFLib);
+        removed += r.removed;
+      }
+    });
+    return removed;
+  }
+  function pageHasHeaderFooter(doc, page, PDFLib, kind) {
+    var HF = hfCore(); if (!HF) return false;
+    return pageContentTexts(doc, page, PDFLib).some(function (entry) {
+      return entry.text != null && HF.hasMarked(entry.text, kind);
+    });
+  }
+  /* 對整份 PDF bytes 移除標記（全部移除立即套用到目前文件用）。
+     回傳 {bytes, removed}；無標記時 bytes 原樣回傳。 */
+  async function removeHeaderFooterFromBytes(opts) {
+    var PDFLib = opts.PDFLib;
+    var doc = await PDFLib.PDFDocument.load(opts.bytes, { ignoreEncryption: true });
+    /* 加密文件：內容串流解不開、存檔又會默默解密，原樣回傳並明說，
+       不要讓畫面誤報「沒有可移除的」 */
+    if (doc.isEncrypted) return { bytes: opts.bytes, removed: 0, encrypted: true };
+    var removed = 0;
+    doc.getPages().forEach(function (page) {
+      removed += stripHeaderFooterFromPage(doc, page, PDFLib, opts.kind);
+    });
+    if (!removed) return { bytes: opts.bytes, removed: 0 };
+    return { bytes: await doc.save(), removed: removed };
+  }
+  async function hasHeaderFooterInBytes(opts) {
+    var PDFLib = opts.PDFLib;
+    var doc = await PDFLib.PDFDocument.load(opts.bytes, { ignoreEncryption: true });
+    return doc.getPages().some(function (page) {
+      return pageHasHeaderFooter(doc, page, PDFLib, opts.kind);
+    });
+  }
+  /* 縮小頁面內容避免被頁首頁尾覆蓋：既有內容等比縮進邊距框內。
+     在畫頁首頁尾「之前」呼叫，只縮當時已存在的內容串流。 */
+  function shrinkPageContent(page, PDFLib, marginsMm) {
+    var HF = hfCore(); if (!HF || !marginsMm || !page.scaleContent) return false;
+    var size = page.getSize();
+    var ml = HF.mmToPt(marginsMm.left), mr = HF.mmToPt(marginsMm.right);
+    var mt = HF.mmToPt(marginsMm.top), mb = HF.mmToPt(marginsMm.bottom);
+    var availW = size.width - ml - mr, availH = size.height - mt - mb;
+    if (availW < 36 || availH < 36) return false;
+    var s = Math.min(availW / size.width, availH / size.height);
+    if (s >= 0.999) return false;
+    try {
+      page.scaleContent(s, s);
+      page.translateContent(ml + (availW - size.width * s) / 2,
+        mb + (availH - size.height * s) / 2);
+      return true;
+    } catch (e) { return false; }
+  }
+  function hfAppliesTo(hf, pageNo) {
+    if (!hf) return false;
+    if (Array.isArray(hf.pages)) return hf.pages.indexOf(pageNo) >= 0;
+    return inRange(hf.range, pageNo);
   }
 
   /* 寫入書籤大綱。items: [{title,page(outIndex),depth}] */
@@ -1989,7 +2135,23 @@
         } catch (e) { /* 字元不在字型內時略過 */ }
       });
       if (opts.watermark && inRange(opts.watermark.range, k + 1)) drawWatermark(page, font, PDFLib, opts.watermark, k + 1, total);
-      if (opts.headerFooter && inRange(opts.headerFooter.range, k + 1)) drawHeaderFooter(page, font, PDFLib, opts.headerFooter, k + 1, total);
+      /* 頁首頁尾/頁碼：先移除同類舊標記（重新加入取代舊的、不疊加；
+         removeHeaderFooter 旗標=全部移除存檔時生效），縮小內容後再畫新的 */
+      var removeKinds = opts.removeHeaderFooter === true
+        ? ['headerFooter', 'pageNumber']
+        : (Array.isArray(opts.removeHeaderFooter) ? opts.removeHeaderFooter : []);
+      ['headerFooter', 'pageNumber'].forEach(function (kind) {
+        var spec = kind === 'headerFooter' ? opts.headerFooter : opts.pageNumber;
+        if (spec || removeKinds.indexOf(kind) >= 0)
+          stripHeaderFooterFromPage(out, page, PDFLib, kind);
+      });
+      var hfShrunk = false;
+      [opts.headerFooter, opts.pageNumber].forEach(function (spec) {
+        if (spec && hfAppliesTo(spec, k + 1)) {
+          if (spec.shrink && !hfShrunk) hfShrunk = shrinkPageContent(page, PDFLib, spec.marginsMm);
+          drawHeaderFooter(page, font, PDFLib, spec, k + 1, total);
+        }
+      });
       if (pg.targetSize && pg.targetSize.w > 0 && pg.targetSize.h > 0) {
         // 正規化：內容等比縮放至目標尺寸並置中，頁面框改為目標尺寸
         try {
@@ -2174,12 +2336,17 @@
       if (opts.rotate) page.setRotation(PDFLib.degrees(((page.getRotation().angle + opts.rotate) % 360 + 360) % 360));
       if (opts.watermark) drawWatermark(page, font, PDFLib,
         Object.assign({}, opts.watermark, { text: expand(opts.watermark.text, i) }), i + 1, pages.length);
-      if (opts.headerFooter) {
-        var hf = Object.assign({}, opts.headerFooter);
+      [opts.headerFooter, opts.pageNumber].forEach(function (spec) {
+        if (!spec) return;
+        stripHeaderFooterFromPage(doc, page, PDFLib,
+          spec.kind === 'pageNumber' ? 'pageNumber' : 'headerFooter');
+        if (!hfAppliesTo(spec, i + 1)) return;
+        var hf = Object.assign({}, spec);
         ['headerLeft', 'headerCenter', 'headerRight', 'footerLeft', 'footerCenter', 'footerRight']
           .forEach(function (kk) { if (hf[kk]) hf[kk] = expand(hf[kk], i); });
+        if (hf.shrink) shrinkPageContent(page, PDFLib, hf.marginsMm);
         drawHeaderFooter(page, font, PDFLib, hf, i + 1, pages.length);
-      }
+      });
     });
     if (opts.metadata) {
       if (opts.metadata.title) doc.setTitle(expand(opts.metadata.title, 0));
@@ -2234,7 +2401,10 @@
     buildPdf: buildPdf, getFormFields: getFormFields, hexToRgb: hexToRgb, wrapLines: wrapLines,
     batchTransform: batchTransform, imposePdf: imposePdf, bookletOrder: bookletOrder,
     readTables: readTables,
-    createFormFields: createFormFields, formatPageText: formatPageText, flattenSourceAnnots: flattenSourceAnnots
+    createFormFields: createFormFields, formatPageText: formatPageText, flattenSourceAnnots: flattenSourceAnnots,
+    drawHeaderFooter: drawHeaderFooter, stripHeaderFooterFromPage: stripHeaderFooterFromPage,
+    removeHeaderFooterFromBytes: removeHeaderFooterFromBytes,
+    hasHeaderFooterInBytes: hasHeaderFooterInBytes
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.ExportCore = api;

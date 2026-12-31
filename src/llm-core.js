@@ -29,6 +29,48 @@
     return code || '繁體中文（台灣用語）';
   }
 
+  /* #470 原始語言自動偵測（本機判斷，不送網路）：文字系統＋常用詞。
+     回 {code,label}；判不出回 code:'auto'。繁/簡以常用異體字判。 */
+  function detectLanguage(text) {
+    var t = String(text || '').slice(0, 8000);
+    var count = function (re) { return (t.match(re) || []).length; };
+    var kana = count(/[\u3040-\u30ff]/g), hangul = count(/[\uac00-\ud7af]/g);
+    var thai = count(/[\u0e00-\u0e7f]/g), cyr = count(/[\u0400-\u04ff]/g);
+    var han = count(/[\u3400-\u9fff]/g), latin = count(/[A-Za-z]/g);
+    var total = kana + hangul + thai + cyr + han + latin;
+    if (!total) return { code: 'auto', label: '自動偵測' };
+    var code = null;
+    if (kana >= 3 && kana / total > 0.08) code = 'ja';
+    else if (hangul / total > 0.3) code = 'ko';
+    else if (thai / total > 0.3) code = 'th';
+    else if (cyr / total > 0.3) code = 'ru';
+    else if (han / total > 0.25) {
+      var simp = count(/[这国语时个为来对说过还进远运达选边连开关门问间阳阴阵阶随隐难双鸡观欢权汉]/g);
+      var trad = count(/[這國語時個為來對說過還進遠運達選邊連開關門問間陽陰陣階隨隱難雙雞觀歡權漢]/g);
+      code = simp > trad ? 'zh-CN' : 'zh-TW';
+    } else if (latin / total > 0.4) {
+      if (count(/[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/gi) >= 3) code = 'vi';
+      else {
+        var words = ' ' + t.toLowerCase().replace(/[^a-zà-ÿ ]/g, ' ') + ' ';
+        var score = function (list) {
+          return list.reduce(function (n, w) {
+            return n + (words.split(' ' + w + ' ').length - 1);
+          }, 0);
+        };
+        var scores = [
+          ['en', score(['the','and','of','to','is','in','for','with','this','that','are','from'])],
+          ['fr', score(['le','la','les','des','est','dans','pour','avec','une','sur','qui','par'])],
+          ['de', score(['der','die','das','und','ist','in','für','mit','den','von','ein','eine'])],
+          ['es', score(['el','la','los','las','es','en','para','con','una','por','que','del'])],
+          ['id', score(['yang','dan','di','untuk','dengan','ini','adalah','dari','pada','tidak','akan'])]
+        ].sort(function (a, b) { return b[1] - a[1]; });
+        code = scores[0][1] > 0 ? scores[0][0] : 'en';
+      }
+    }
+    if (!code) return { code: 'auto', label: '自動偵測' };
+    return { code: code, label: languageLabel(code) };
+  }
+
   var DEFAULTS = {
     engine: 'ollama',
     apiBaseUrl: 'https://api.openai.com/v1',
@@ -39,6 +81,7 @@
     llamaUrl: 'http://localhost:8080/v1',
     llamaModel: '',
     targetLang: 'zh-TW',
+    sourceLang: 'auto',
     chatLang: 'zh-TW',
     chunkChars: 6000,
     stream: true,
@@ -63,6 +106,7 @@
       llamaUrl: String(get('llamaUrl', 'llmLlamaUrl') || '').trim().replace(/\/+$/, ''),
       llamaModel: String(get('llamaModel', 'llmLlamaModel') || '').trim(),
       targetLang: String(get('targetLang', 'llmTargetLang') || 'zh-TW'),
+      sourceLang: String(get('sourceLang', 'llmSourceLang') || 'auto'),
       chatLang: String(get('chatLang', 'llmChatLang') || 'zh-TW'),
       chunkChars: Math.max(1000, Math.min(60000,
         parseInt(get('chunkChars', 'llmChunkChars'), 10) || DEFAULTS.chunkChars)),
@@ -243,10 +287,12 @@
       }).join('\n\n') }
     ];
   }
-  function translateMessages(chunk, langCode) {
+  function translateMessages(chunk, langCode, sourceLangCode) {
     var lang = languageLabel(langCode);
+    var src = sourceLangCode && sourceLangCode !== 'auto'
+      ? '原文是' + languageLabel(sourceLangCode) + '，' : '原文語言自動偵測，';
     return [
-      { role: 'system', content: '你是專業翻譯。把使用者提供的文字翻譯成' + lang + '。保留原本的段落結構與換行（段落之間空一行），專有名詞、型號、數字與單位保持正確，不要加註解、不要寫開場白，只輸出譯文。' },
+      { role: 'system', content: '你是專業翻譯。' + src + '把使用者提供的文字翻譯成' + lang + '。保留原本的段落結構與換行（段落之間空一行），專有名詞、型號、數字與單位保持正確，不要加註解、不要寫開場白，只輸出譯文。' },
       { role: 'user', content: chunk }
     ];
   }
@@ -304,6 +350,9 @@
   }
 
   async function translate(text, cfg, chatFn, onProgress, onDelta) {
+    var detected = detectLanguage(text);
+    var resolvedSource = cfg.sourceLang && cfg.sourceLang !== 'auto'
+      ? cfg.sourceLang : detected.code;
     var chunks = chunkText(text, cfg.chunkChars);
     if (!chunks.length) throw new Error('沒有可翻譯的文字（請先選取文字，或此頁沒有文字層，掃描檔請先做 OCR）。');
     var out = [], backend = null;
@@ -311,12 +360,13 @@
       if (onProgress) onProgress({ stage: 'translate', index: i, total: chunks.length,
         message: '翻譯第 ' + (i + 1) + ' / ' + chunks.length + ' 段…' });
       var r = normalizeChatResult(await chatFn(
-        translateMessages(chunks[i], cfg.targetLang), { onDelta: onDelta }));
+        translateMessages(chunks[i], cfg.targetLang, resolvedSource), { onDelta: onDelta }));
       if (r.backend) backend = r.backend;
       if (!r.text.trim()) throw new Error('模型沒有回傳譯文，請確認模型名正確或換一個模型再試。');
       out.push(r.text.trim());
     }
-    return { text: out.join('\n\n'), chunks: chunks.length, backend: backend };
+    return { text: out.join('\n\n'), chunks: chunks.length, backend: backend,
+      sourceLang: resolvedSource, detectedLang: detected.code };
   }
 
   /* 金鑰保底遮罩：任何要顯示/記錄的字串先過這裡。 */
@@ -522,7 +572,17 @@
     var kept = (history || []).filter(function (m) {
       return m && (m.role === 'user' || m.role === 'assistant') &&
         typeof m.content === 'string' && m.content.trim();
-    }).map(function (m) { return { role: m.role, content: m.content }; });
+    }).map(function (m) {
+      var out = { role: m.role, content: m.content };
+      if (Array.isArray(m.images)) {
+        var imgs = m.images.filter(function (u) {
+          return typeof u === 'string' &&
+            /^data:image\/(png|jpe?g|gif|webp);base64,/i.test(u);
+        }).slice(0, 3);
+        if (imgs.length) out.images = imgs;
+      }
+      return out;
+    });
     var validCount = kept.length;
     var chars = function () {
       return kept.reduce(function (n, m) { return n + m.content.length; }, 0);
@@ -566,7 +626,9 @@
       system += '\n（對話歷史已達上限，僅保留最近 ' + trimmed.history.length +
         ' 則，更早的 ' + trimmed.dropped + ' 則未送出。）';
     var msgs = [{ role: 'system', content: system }];
-    trimmed.history.forEach(function (m) { msgs.push(m); });
+    trimmed.history.forEach(function (m) {
+      msgs.push({ role: m.role, content: m.content });
+    });
     return { messages: msgs, truncated: truncated, contextChars: ctx.length,
       historyDropped: trimmed.dropped,
       historyTruncated: trimmed.truncated,
@@ -756,6 +818,7 @@
     parseChatResponse: parseChatResponse, createStreamParser: createStreamParser,
     chunkText: chunkText, summarizeMessages: summarizeMessages,
     mergeSummaryMessages: mergeSummaryMessages, translateMessages: translateMessages,
+    detectLanguage: detectLanguage,
     summarize: summarize, translate: translate,
     buildChatMessages: buildChatMessages,
     CHAT_HISTORY_MAX_MESSAGES: CHAT_HISTORY_MAX_MESSAGES,

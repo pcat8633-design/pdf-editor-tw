@@ -696,6 +696,106 @@ pub fn web_search(query: &str, api_url: &str, api_key: &str) -> Result<Value, St
     Ok(json!({ "query": q, "source": "duckduckgo-lite", "results": results }))
 }
 
+/// Google 翻譯（免費線上、免金鑰；wang 2026-12-31 AI/Google 可選）。
+/// 走 translate.googleapis.com gtx 端點（非官方 API，可能限流）；
+/// 文字會送到 Google，介面已明示。主機固定，不接受任意 URL。
+/// 與 src/google-translate.js 同規格：切段、POST 表單、解析譯文與偵測語言。
+pub fn parse_google_translate(data: &Value) -> Option<(String, String)> {
+    let segs = data.get(0)?.as_array()?;
+    let mut text = String::new();
+    for seg in segs {
+        if let Some(t) = seg.get(0).and_then(|v| v.as_str()) {
+            text.push_str(t);
+        }
+    }
+    if text.is_empty() {
+        return None;
+    }
+    let detected = data
+        .get(2)
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto")
+        .to_string();
+    Some((text, detected))
+}
+
+fn chunk_for_google(text: &str, max_chars: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    while chars.len() - start > max_chars {
+        let limit = start + max_chars;
+        let window: String = chars[start..limit].iter().collect();
+        let mut cut = window.rfind("\n\n").map(|i| window[..i].chars().count());
+        if cut.map_or(true, |c| (c as f64) < max_chars as f64 * 0.4) {
+            cut = window.rfind('\n').map(|i| window[..i].chars().count());
+        }
+        if cut.map_or(true, |c| (c as f64) < max_chars as f64 * 0.4) {
+            cut = window.rfind('。').map(|i| window[..i].chars().count());
+        }
+        let take = match cut {
+            Some(c) if (c as f64) >= max_chars as f64 * 0.4 => c + 1,
+            _ => max_chars,
+        };
+        chunks.push(chars[start..start + take].iter().collect());
+        start += take;
+    }
+    if start < chars.len() {
+        chunks.push(chars[start..].iter().collect());
+    }
+    chunks.into_iter().filter(|c| !c.trim().is_empty()).collect()
+}
+
+pub fn google_translate(text: &str, source: &str, target: &str) -> Result<Value, String> {
+    let src = if source.trim().is_empty() { "auto" } else { source.trim() };
+    let tgt = target.trim();
+    if tgt.is_empty() || tgt == "auto" {
+        return Err("Google 翻譯需選擇譯成語言".to_string());
+    }
+    let chunks = chunk_for_google(text, 1500);
+    if chunks.is_empty() {
+        return Err("沒有可翻譯的文字".to_string());
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut detected = "auto".to_string();
+    for chunk in &chunks {
+        let url = format!(
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl={}&tl={}&dt=t",
+            percent_encode(src),
+            percent_encode(tgt)
+        );
+        let resp = agent(Duration::from_secs(20))
+            .post(&url)
+            .set("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+            .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PWD-Editor")
+            .send_string(&format!("q={}", percent_encode(chunk)))
+            .map_err(|e| match e {
+                ureq::Error::Status(code, _) => format!(
+                    "Google 翻譯回應 {}（可能被限流，稍後再試或改用 AI 模型）", code),
+                other => format!("Google 翻譯連線失敗（可能離線）：{}", other),
+            })?;
+        let mut body = String::new();
+        resp.into_reader()
+            .take(1024 * 1024)
+            .read_to_string(&mut body)
+            .map_err(|e| e.to_string())?;
+        let json: Value = serde_json::from_str(&body)
+            .map_err(|_| "Google 翻譯回應格式異常，請改用 AI 模型再試".to_string())?;
+        let (translated, det) = parse_google_translate(&json)
+            .ok_or_else(|| "Google 翻譯回應格式異常，請改用 AI 模型再試".to_string())?;
+        if detected == "auto" {
+            detected = det;
+        }
+        out.push(translated.trim().to_string());
+    }
+    Ok(json!({
+        "text": out.join("\n\n"),
+        "detectedLang": detected,
+        "chunks": chunks.len(),
+        "backend": "google"
+    }))
+}
+
 fn percent_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -1111,6 +1211,21 @@ mod tests {
         assert!(validate_update_url("http://localhost.evil.com/update.json").is_err());
         assert!(validate_update_url("file:///etc/passwd").is_err());
         assert!(http_get_json("http://example.com/update.json").is_err());
+    }
+
+    #[test]
+    fn google_translate_parse_and_chunk() {
+        let data = json!([[["譯文一", "Hello", null, null, 3],
+            ["譯文二", "world", null, null, 3]], null, "en"]);
+        let (text, det) = parse_google_translate(&data).unwrap();
+        assert_eq!(text, "譯文一譯文二");
+        assert_eq!(det, "en");
+        assert!(parse_google_translate(&json!([null, null, "en"])).is_none());
+        let long = "段落。".repeat(800);
+        let chunks = chunk_for_google(&long, 1500);
+        assert!(chunks.len() >= 2);
+        assert!(chunks.iter().all(|c| c.chars().count() <= 1501));
+        assert!(google_translate("hi", "auto", "auto").is_err());
     }
 
     #[test]

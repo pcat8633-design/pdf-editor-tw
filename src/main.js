@@ -8,7 +8,7 @@ let win = null;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 1024, minHeight: 640,
-    title: 'PWD-Editor v12.10.46',
+    title: 'PWD-Editor v12.10.47',
     // Windows 工作列/標題列圖示：明確指定，避免退回通用視窗圖示
     icon: path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png'),
     skipTaskbar: false,
@@ -195,6 +195,11 @@ ipcMain.handle('save-to-folder', async (_e, folder, files) => {
     saved.push(p);
   }
   return saved;
+});
+ipcMain.handle('google-translate', async (_e, opts) => {
+  const { translateGoogle } = require('./google-translate.js');
+  return translateGoogle(opts && opts.text, opts && opts.source,
+    opts && opts.target);
 });
 ipcMain.handle('web-search', async (_e, opts) => {
   const { searchWeb } = require('./web-search.js');

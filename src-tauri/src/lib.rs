@@ -56,6 +56,7 @@ pub fn run() {
             commands::print_images,
             commands::list_printers,
             commands::web_search,
+            commands::google_translate,
             commands::email_document,
             commands::open_app_folder,
             commands::open_folder,

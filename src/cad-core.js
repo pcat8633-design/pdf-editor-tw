@@ -90,8 +90,16 @@
     if (meta.time) lines.push(tr('轉換時間') + colon + meta.time);
     (meta.lines || []).forEach(function (ln) {
       if (!ln || ln.value == null || ln.value === '') return;
-      lines.push(tr(ln.label) + colon +
-        (ln.translateValue ? tr(String(ln.value)) : String(ln.value)));
+      var val = String(ln.value);
+      if (ln.translateValue) {
+        var whole = tr(val);
+        /* 頁籤清單等以「、」串接的值逐項翻譯（模型/圖紙版面），
+           使用者自訂頁籤名不在字典內原樣保留 */
+        val = whole !== val ? whole
+          : val.split('、').map(function (part) { return tr(part); })
+              .join(zh ? '、' : ', ');
+      }
+      lines.push(tr(ln.label) + colon + val);
     });
     lines.push(tr('遺失摘要') + colon +
       tr('已跳過') + ' ' + sum.skipped + unit + (zh ? '・' : ' · ') +
@@ -123,6 +131,9 @@
        ENTITIES 的 INSERT 依插入點/旋轉/縮放/陣列展開，巢狀圖塊遞迴；
        *Model_Space/*Paper_Space 是圖面本身不存，避免重複繪製。 */
     var blocks = {}, currentBlock = null, blockHeader = null;
+    /* #464 OBJECTS 的 LAYOUT 物件：頁籤名稱/順序/紙張尺寸。
+       模型頁籤 tabOrder 0、名稱 Model；其餘為圖紙版面頁籤。 */
+    var layoutObjects = [], curLayoutObj = null;
     var sink = rawEntities; // 目前圖元收集處（ENTITIES 或圖塊定義內）
     var attribInsert = null; // 剛結束的 INSERT，後續 ATTRIB 歸它
     function num(v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; }
@@ -383,6 +394,8 @@
       }
       if (code === 0 && val === 'ENDSEC') {
         flush(); flushUnsupported(); tableLayer = null;
+        if (curLayoutObj && curLayoutObj.name) layoutObjects.push(curLayoutObj);
+        curLayoutObj = null;
         currentBlock = null; blockHeader = null; attribInsert = null;
         sink = rawEntities; section = null; continue;
       }
@@ -431,12 +444,36 @@
         else entityCode(code, val, pairs[k][1]);
         continue;
       }
+      if (section === 'OBJECTS') {
+        if (code === 0) {
+          if (curLayoutObj && curLayoutObj.name) layoutObjects.push(curLayoutObj);
+          curLayoutObj = val === 'LAYOUT'
+            ? { name: '', tabOrder: null, paperWidthMm: 0, paperHeightMm: 0,
+                paperName: '', rotation: 0, inLayout: false } : null;
+        } else if (curLayoutObj) {
+          if (code === 100 && val === 'AcDbLayout') curLayoutObj.inLayout = true;
+          else if (curLayoutObj.inLayout && code === 1) curLayoutObj.name = val;
+          else if (curLayoutObj.inLayout && code === 71)
+            curLayoutObj.tabOrder = parseInt(val, 10);
+          else if (!curLayoutObj.inLayout && code === 44)
+            curLayoutObj.paperWidthMm = num(val);
+          else if (!curLayoutObj.inLayout && code === 45)
+            curLayoutObj.paperHeightMm = num(val);
+          else if (!curLayoutObj.inLayout && code === 4)
+            curLayoutObj.paperName = val;
+          else if (!curLayoutObj.inLayout && code === 73)
+            curLayoutObj.rotation = parseInt(val, 10) || 0;
+        }
+        continue;
+      }
       if (section !== 'ENTITIES') continue;
       sink = rawEntities;
       if (code === 0) entityBoundary(val);
       else entityCode(code, val, pairs[k][1]);
     }
     flush(); flushUnsupported();
+    if (curLayoutObj && curLayoutObj.name) layoutObjects.push(curLayoutObj);
+    curLayoutObj = null;
 
     /* ---------- INSERT 圖塊展開 ---------- */
     var IDENT = [1, 0, 0, 1, 0, 0];
@@ -724,93 +761,162 @@
       }
     }
     expandList(rawEntities, IDENT, null, []);
-    /* ---------- 圖紙空間 / 模型空間分開（比例黑團真因之一） ----------
-       ENTITIES 同時含模型空間（大座標）與圖紙空間（版面座標）時，
-       混在一起等比縮放會把一邊擠成黑團。規則：有可用 VIEWPORT
-       就以圖紙空間為準，模型圖元依視埠比例/中心變換進圖紙並
-       附裁切框；沒有可用視埠只畫模型空間，圖紙圖元列遺失清單；
-       只有圖紙空間就畫圖紙空間。 */
-    (function selectSpace() {
-      var viewports = entities.filter(function (e) { return e.type === 'viewport'; });
-      var paper = entities.filter(function (e) {
-        return e.type !== 'viewport' && e.paperSpace; });
-      var model = entities.filter(function (e) {
-        return e.type !== 'viewport' && !e.paperSpace; });
-      var usable = viewports.filter(function (v) {
-        return v.id !== 1 && v.status !== -1 && v.viewHeight > 0 &&
-          v.width > 0 && v.height > 0; });
-      if (!paper.length && !usable.length) {
-        entities = model; return;
-      }
-      if (!model.length) { entities = paper; return; }
-      if (!usable.length) {
-        diag.add('skipped', 'paper-space-skipped', '圖紙空間圖元未繪製',
-          '檔案同時含模型與圖紙空間但沒有可用視埠，為避免兩種座標比例混畫擠成一團，只繪製模型空間；圖框與版面文字未繪製。',
-          { count: paper.length });
-        entities = model; return;
-      }
-      /* 多版面只取第一個有可用視埠的版面，其餘列清單 */
-      var layout = usable[0].layout || '';
-      var vps = usable.filter(function (v) { return (v.layout || '') === layout; });
-      var paperHere = paper.filter(function (e) {
-        return (e.layout || '') === layout || !layout; });
-      if (paper.length > paperHere.length)
-        diag.add('skipped', 'other-layout-skipped', '其他版面圖元未繪製',
-          '檔案含多個圖紙版面，本次只繪製第一個有視埠的版面，其他版面圖元未繪製。',
-          { count: paper.length - paperHere.length });
-      function mapEntity(e, vp) {
-        var k = vp.height / vp.viewHeight;
-        var tw = -(vp.twist || 0) * Math.PI / 180;
-        var cosT = Math.cos(tw), sinT = Math.sin(tw);
-        function mp(x, y) {
-          var dx = (x - vp.viewCx) * k, dy = (y - vp.viewCy) * k;
-          return [vp.cx + dx * cosT - dy * sinT, vp.cy + dx * sinT + dy * cosT];
-        }
-        var o = Object.assign({}, e);
-        o.paperSpace = true; o.layout = layout;
-        o.clipRect = { minX: vp.cx - vp.width / 2, minY: vp.cy - vp.height / 2,
-          maxX: vp.cx + vp.width / 2, maxY: vp.cy + vp.height / 2 };
-        if (e.points) o.points = e.points.map(function (pt) { return mp(pt[0], pt[1]); });
-        if (e.cx !== undefined && e.cy !== undefined) {
-          var c = mp(e.cx, e.cy); o.cx = c[0]; o.cy = c[1];
-          if (e.r) o.r = e.r * k;
-          if (e.rx) o.rx = e.rx * k;
-          if (e.ry) o.ry = e.ry * k;
-          if (e.startDeg !== undefined) {
-            o.startDeg = e.startDeg - (vp.twist || 0);
-            o.endDeg = e.endDeg - (vp.twist || 0);
-          }
-          if (e.angle !== undefined) o.angle = e.angle + tw;
-        }
-        if (e.type === 'text' || e.type === 'point') {
-          var q = mp(e.x, e.y); o.x = q[0]; o.y = q[1];
-          if (e.type === 'text') {
-            o.height = (e.height || 2.5) * k;
-            o.rotation = (e.rotation || 0) - (vp.twist || 0);
-            if (e.alignX != null && e.alignY != null) {
-              var a = mp(e.alignX, e.alignY); o.alignX = a[0]; o.alignY = a[1];
-            }
-          }
-        }
-        return o;
-      }
-      var out = paperHere.slice();
-      vps.forEach(function (vp) {
-        model.forEach(function (e) { out.push(mapEntity(e, vp)); });
-      });
-      diag.add('info', 'paper-space-viewport', '已依圖紙版面視埠繪製',
-        '檔案含圖紙版面與視埠，模型圖元已依視埠比例與中心變換到圖紙座標並裁切到視埠範圍，比例與原版面一致。',
-        { count: vps.length });
-      entities = out;
-    })();
-    var beforeFilter = entities.length;
-    entities = entities.filter(function (e) {
+    /* ---------- #464 全部頁籤建頁（模型＋各圖紙版面） ----------
+       舊版只繪第一個有視埠的版面（或只繪模型），其他頁籤列遺失
+       清單跳過。現在每個頁籤各建一頁：模型頁＝模型空間圖元；
+       圖紙版面頁＝該版面圖元＋各視埠把模型圖依比例/中心變換
+       進版面並裁切。頁籤清單來自 OBJECTS 的 LAYOUT 物件（名稱/
+       順序/紙張），缺 OBJECTS 時退回圖元 410 版面名。entities
+       維持舊語意（第一個有視埠版面，否則模型，否則第一版面），
+       供既有呼叫端相容；轉 PDF 改用 pages 逐頁籤出頁。 */
+    var expandedEntities = entities.filter(function (e) {
       return e.type !== 'polyline' || e.points.length >= 2;
     });
-    if (beforeFilter > entities.length)
+    if (expandedEntities.length < entities.length)
       diag.add('skipped', 'degenerate-polyline', '點數不足的多段線已跳過',
         '只有 0 或 1 個頂點的多段線無法繪製，已跳過。',
-        { count: beforeFilter - entities.length });
+        { count: entities.length - expandedEntities.length });
+    var modelEnts = expandedEntities.filter(function (e) {
+      return e.type !== 'viewport' && !e.paperSpace; });
+    var paperEnts = expandedEntities.filter(function (e) {
+      return e.type !== 'viewport' && e.paperSpace; });
+    var allViewports = expandedEntities.filter(function (e) {
+      return e.type === 'viewport'; });
+    function usableVp(v) {
+      return v.id !== 1 && v.status !== -1 && v.viewHeight > 0 &&
+        v.width > 0 && v.height > 0;
+    }
+    /* 頁籤清單：LAYOUT 物件優先（依 tabOrder），圖元版面名補漏 */
+    var tabs = [];
+    var seenTab = {};
+    layoutObjects.slice().sort(function (a, b) {
+      return (a.tabOrder == null ? 999 : a.tabOrder) -
+        (b.tabOrder == null ? 999 : b.tabOrder);
+    }).forEach(function (lo) {
+      var isModel = lo.tabOrder === 0 || /^model$/i.test(lo.name);
+      var id = isModel ? 'model' : 'layout:' + lo.name;
+      if (seenTab[id]) return;
+      seenTab[id] = true;
+      tabs.push({ id: id, name: isModel ? '模型' : lo.name,
+        kind: isModel ? 'model' : 'layout', layoutName: isModel ? '' : lo.name,
+        tabOrder: lo.tabOrder, paperWidthMm: lo.paperWidthMm || 0,
+        paperHeightMm: lo.paperHeightMm || 0, paperName: lo.paperName || '',
+        rotation: lo.rotation || 0 });
+    });
+    if (!seenTab.model) {
+      tabs.unshift({ id: 'model', name: '模型', kind: 'model', layoutName: '',
+        tabOrder: 0, paperWidthMm: 0, paperHeightMm: 0, paperName: '',
+        rotation: 0 });
+      seenTab.model = true;
+    }
+    expandedEntities.forEach(function (e) {
+      if (!e.paperSpace) return;
+      var ln = e.layout || '';
+      var id = 'layout:' + ln;
+      if (seenTab[id]) return;
+      /* 無名版面圖元歸到既有第一個圖紙頁籤，不另開假頁籤 */
+      if (!ln && tabs.some(function (t) { return t.kind === 'layout'; })) return;
+      seenTab[id] = true;
+      tabs.push({ id: id, name: ln || '圖紙版面', kind: 'layout',
+        layoutName: ln, tabOrder: null, paperWidthMm: 0, paperHeightMm: 0,
+        paperName: '', rotation: 0 });
+    });
+    var firstLayoutTab = tabs.filter(function (t) {
+      return t.kind === 'layout'; })[0] || null;
+    function tabPaperEnts(tab) {
+      return paperEnts.filter(function (e) {
+        var ln = e.layout || '';
+        return ln === tab.layoutName ||
+          (!ln && firstLayoutTab && tab.id === firstLayoutTab.id);
+      });
+    }
+    function tabViewports(tab) {
+      return allViewports.filter(function (v) {
+        var ln = v.layout || '';
+        return (ln === tab.layoutName ||
+          (!ln && firstLayoutTab && tab.id === firstLayoutTab.id)) &&
+          usableVp(v);
+      });
+    }
+    function mapThroughViewport(e, vp, layoutName) {
+      var k = vp.height / vp.viewHeight;
+      var tw = -(vp.twist || 0) * Math.PI / 180;
+      var cosT = Math.cos(tw), sinT = Math.sin(tw);
+      function mp(x, y) {
+        var dx = (x - vp.viewCx) * k, dy = (y - vp.viewCy) * k;
+        return [vp.cx + dx * cosT - dy * sinT, vp.cy + dx * sinT + dy * cosT];
+      }
+      var o = Object.assign({}, e);
+      o.paperSpace = true; o.layout = layoutName;
+      o.clipRect = { minX: vp.cx - vp.width / 2, minY: vp.cy - vp.height / 2,
+        maxX: vp.cx + vp.width / 2, maxY: vp.cy + vp.height / 2 };
+      if (e.points) o.points = e.points.map(function (pt) { return mp(pt[0], pt[1]); });
+      if (e.cx !== undefined && e.cy !== undefined) {
+        var c = mp(e.cx, e.cy); o.cx = c[0]; o.cy = c[1];
+        if (e.r) o.r = e.r * k;
+        if (e.rx) o.rx = e.rx * k;
+        if (e.ry) o.ry = e.ry * k;
+        if (e.startDeg !== undefined) {
+          o.startDeg = e.startDeg - (vp.twist || 0);
+          o.endDeg = e.endDeg - (vp.twist || 0);
+        }
+        if (e.angle !== undefined) o.angle = e.angle + tw;
+      }
+      if (e.type === 'text' || e.type === 'point') {
+        var q = mp(e.x, e.y); o.x = q[0]; o.y = q[1];
+        if (e.type === 'text') {
+          o.height = (e.height || 2.5) * k;
+          o.rotation = (e.rotation || 0) - (vp.twist || 0);
+          if (e.alignX != null && e.alignY != null) {
+            var a = mp(e.alignX, e.alignY); o.alignX = a[0]; o.alignY = a[1];
+          }
+        }
+      }
+      return o;
+    }
+    var totalUsableVps = 0;
+    var pages = tabs.map(function (tab) {
+      var ents;
+      if (tab.kind === 'model') ents = modelEnts.slice();
+      else {
+        ents = tabPaperEnts(tab).slice();
+        var vps = tabViewports(tab);
+        totalUsableVps += vps.length;
+        vps.forEach(function (vp) {
+          modelEnts.forEach(function (e) {
+            ents.push(mapThroughViewport(e, vp, tab.layoutName));
+          });
+        });
+      }
+      return { id: tab.id, name: tab.name, kind: tab.kind,
+        layoutName: tab.layoutName, tabOrder: tab.tabOrder,
+        paperWidthMm: tab.paperWidthMm, paperHeightMm: tab.paperHeightMm,
+        paperName: tab.paperName, rotation: tab.rotation,
+        entities: ents, entityCount: ents.length, empty: ents.length === 0,
+        bbox: null };
+    });
+    if (totalUsableVps > 0)
+      diag.add('info', 'paper-space-viewport', '已依圖紙版面視埠繪製',
+        '檔案含圖紙版面與視埠，模型圖元已依視埠比例與中心變換到圖紙座標並裁切到視埠範圍，比例與原版面一致。',
+        { count: totalUsableVps });
+    if (pages.length > 1)
+      diag.add('info', 'layouts-listed', '全部頁籤已列出可勾選轉換',
+        '模型與各圖紙版面頁籤都可勾選，每個勾選頁籤出 PDF 一頁；未勾選頁籤不出現在 PDF。',
+        { count: pages.length });
+    var emptyTabs = pages.filter(function (pg) { return pg.empty; });
+    if (emptyTabs.length && pages.length > 1)
+      diag.add('info', 'empty-layout', '空白頁籤預設不勾選',
+        '空白頁籤沒有可繪製圖元，勾選視窗預設不勾；主動勾選會出一頁空白頁。',
+        { count: emptyTabs.length });
+    /* 舊語意 entities：第一個有可用視埠的版面，否則模型，否則第一版面 */
+    var legacyPage = pages.filter(function (pg) {
+      return pg.kind === 'layout' && tabViewports(
+        tabs.filter(function (t) { return t.id === pg.id; })[0]).length;
+    })[0] || pages.filter(function (pg) {
+      return pg.kind === 'model' && pg.entities.length; })[0] ||
+      pages.filter(function (pg) { return pg.entities.length; })[0] ||
+      pages[0];
+    entities = legacyPage ? legacyPage.entities : [];
     Object.keys(layerTable).forEach(function (name) {
       var rec = layerTable[name];
       var hidden = (rec.flags & 1) || rec.color < 0;
@@ -835,8 +941,9 @@
     else if (!{ 1: 1, 2: 1, 4: 1, 5: 1, 6: 1 }[insUnits])
       diag.add('approx', 'unit-unknown', '不認識的 DXF 單位代碼，以 mm 計算',
         '單位代碼不在支援清單（英吋/英尺/mm/cm/m）內，座標以 mm 計算，比例可能不對。');
+    function bboxOf(list) {
     var bbox = null;
-    entities.forEach(function (e) {
+    list.forEach(function (e) {
       var pts;
       if (e.type === 'text') {
         /* 文字範圍用估計字寬算四角（含對齊與寬度係數），只用插入點
@@ -885,8 +992,20 @@
         }
       });
     });
+    return bbox;
+    }
+    pages.forEach(function (pg) { pg.bbox = bboxOf(pg.entities); });
+    var bbox = legacyPage ? legacyPage.bbox : null;
     var diagnostics = diag.list();
     return { entities: entities, layers: Object.keys(layers), insUnits: insUnits, bbox: bbox,
+      pages: pages,
+      layouts: pages.map(function (pg) {
+        return { id: pg.id, name: pg.name, kind: pg.kind,
+          layoutName: pg.layoutName, tabOrder: pg.tabOrder,
+          paperWidthMm: pg.paperWidthMm, paperHeightMm: pg.paperHeightMm,
+          paperName: pg.paperName, rotation: pg.rotation,
+          entityCount: pg.entityCount, empty: pg.empty };
+      }),
       blockCount: blockDefs, expandedInserts: expandedInserts,
       diagnostics: diagnostics, summary: summarizeDiagnostics(diagnostics) };
   }

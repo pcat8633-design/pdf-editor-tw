@@ -696,6 +696,11 @@
         printer: opts.printer || null, copies: opts.copies || 1,
         duplex: opts.duplex || null, landscape: !!opts.landscape });
     },
+    googleTranslate: function (opts) {
+      opts = opts || {};
+      return invoke('google_translate', { text: opts.text || '',
+        source: opts.source || 'auto', target: opts.target || 'zh-TW' });
+    },
     webSearch: function (opts) {
       opts = opts || {};
       return invoke('web_search', { query: opts.query || '',

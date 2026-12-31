@@ -667,10 +667,12 @@ const mixed = Cad.parseDxf(dxfOf([], [
   '0','LINE','8','M','10','0','20','0','11','10000','21','5000',
   '0','LINE','8','P','67','1','410','Layout1','10','0','20','0','11','420','21','297',
   '0','TEXT','8','P','67','1','410','Layout1','10','10','20','10','40','3','1','圖框']));
-check('模型/圖紙混雜無視埠只畫模型不擠黑團',
+check('模型/圖紙混雜無視埠分頁籤建頁不擠黑團',
   mixed.entities.length === 1 && mixed.entities[0].layer === 'M' &&
-  mixed.diagnostics.some(d => d.code === 'paper-space-skipped' && d.count === 2),
-  JSON.stringify(mixed.entities));
+  mixed.pages.length === 2 &&
+  mixed.pages[0].name === '模型' && mixed.pages[0].entityCount === 1 &&
+  mixed.pages[1].name === 'Layout1' && mixed.pages[1].entityCount === 2,
+  JSON.stringify(mixed.layouts));
 const vpDxf = Cad.parseDxf(dxfOf([], [
   '0','LINE','8','M','10','0','20','0','11','1000','21','500',
   '0','TEXT','8','M','10','500','20','250','40','25','1','%%C30',
@@ -700,8 +702,71 @@ check('繪製端細線/置中/上下劃線/裁切守門',
   diagApp.includes('sg.overline') && diagApp.includes('e.clipRect') &&
   diagApp.includes('widthFactor'));
 check('新空間診斷英俄字典同步',
-  ['圖紙空間圖元未繪製','其他版面圖元未繪製','已依圖紙版面視埠繪製']
+  ['已依圖紙版面視埠繪製','全部頁籤已列出可勾選轉換','空白頁籤預設不勾選',
+   '已依勾選頁籤逐頁轉換','AutoCAD 直接出圖只出目前版面',
+   '選擇要轉換的頁籤','圖紙版面','轉換頁籤']
     .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
+
+/* #464 全部頁籤：OBJECTS LAYOUT 名稱/順序/紙張、逐版面視埠、空白頁籤 */
+const layoutObj = (name, order, w, h) => ['0','LAYOUT','5','AA','330','0',
+  '100','AcDbPlotSettings','1','','2','DWG To PDF.pc3','4','ISO A3',
+  '44',String(w),'45',String(h),'73','0',
+  '100','AcDbLayout','1',name,'70','0','71',String(order)];
+const multiDxf = ['0','SECTION','2','ENTITIES',
+  '0','LINE','8','M','10','0','20','0','11','1000','21','500',
+  '0','LINE','8','P','67','1','410','SheetA','10','0','20','0','11','420','21','297',
+  '0','VIEWPORT','8','VP','67','1','410','SheetA','10','210','20','148.5',
+  '40','400','41','280','12','500','22','250','45','560','68','2','69','2',
+  '0','TEXT','8','P','67','1','410','SheetB','10','10','20','10','40','5','1','B sheet',
+  '0','VIEWPORT','8','VP','67','1','410','SheetB','10','148','20','105',
+  '40','260','41','180','12','250','22','125','45','280','68','2','69','3',
+  '0','ENDSEC','0','SECTION','2','OBJECTS',
+  ...layoutObj('Model',0,420,297), ...layoutObj('SheetB',2,297,210),
+  ...layoutObj('SheetA',1,420,297), ...layoutObj('SheetC',3,420,297),
+  '0','ENDSEC','0','EOF'].join('\n');
+const multi = Cad.parseDxf(multiDxf);
+check('頁籤依順序列出模型與全部版面',
+  multi.layouts.map(l => l.name).join(',') === '模型,SheetA,SheetB,SheetC',
+  JSON.stringify(multi.layouts.map(l => l.name)));
+check('版面紙張尺寸解析', multi.layouts[1].paperWidthMm === 420 &&
+  multi.layouts[2].paperWidthMm === 297 && multi.layouts[2].paperHeightMm === 210);
+check('每版面各自視埠變換模型圖',
+  multi.pages[1].entityCount === 2 && multi.pages[2].entityCount === 2 &&
+  multi.pages[2].entities.some(e => e.layer === 'M' && e.clipRect),
+  JSON.stringify(multi.pages.map(pg => [pg.name, pg.entityCount])));
+check('空白頁籤標示 empty', multi.layouts[3].empty === true &&
+  multi.diagnostics.some(d => d.code === 'empty-layout' && d.count === 1));
+check('頁籤診斷 layouts-listed', multi.diagnostics.some(
+  d => d.code === 'layouts-listed' && d.count === 4));
+const noObj = Cad.parseDxf(dxfOf([], [
+  '0','LINE','8','M','10','0','20','0','11','100','21','50',
+  '0','LINE','8','P','67','1','410','Layout1','10','0','20','0','11','420','21','297',
+  '0','LINE','8','P','67','1','410','Layout2','10','0','20','0','11','420','21','297']));
+check('無 OBJECTS 退回 410 版面名列頁籤',
+  noObj.layouts.map(l => l.name).join(',') === '模型,Layout1,Layout2',
+  JSON.stringify(noObj.layouts.map(l => l.name)));
+check('勾選視窗與逐頁籤出頁守門',
+  diagApp.includes('chooseCadLayouts') &&
+  diagApp.includes('cad-layout-check') &&
+  diagApp.includes('selectedLayoutIds') &&
+  diagApp.includes('selPages.forEach(drawPage)') &&
+  diagApp.includes("PDFHexString.fromText(pg.name)") &&
+  diagApp.includes('autocad-current-layout'));
+check('Rust ODA 優先可勾選頁籤',
+  read('src-tauri/core-lib/src/cad.rs').includes('oda_preferred_over_autocad_for_layout_selection'));
+
+/* 複驗補：英/俄備註與空白頁籤不得半中文亂譯（空白曾譯成 space） */
+check('頁籤備註英俄無殘留中文', [
+  '已用 ODA File Converter 把 DWG 轉成 DXF，再以內建渲染出 PDF，全部頁籤可勾選轉換。',
+  '已用內建 DXF 渲染轉 PDF（線條/圓/文字/圖層），全部頁籤可勾選轉換。',
+  '已用 AutoCAD（accoreconsole）出圖為 PDF（只出目前版面；安裝 ODA File Converter 後可勾選全部頁籤轉換）。',
+  'ODA 橋接未成功（timeout），已改用 AutoCAD 直接出圖（只出目前版面）。',
+  '圖紙版面・空白頁籤'
+].every(k => !/[一-鿿]/.test(I18n.t('en', k)) && !/[一-鿿]/.test(I18n.t('ru', k)) &&
+  !/space|пробел/.test(I18n.t('en', k) + I18n.t('ru', k))));
+check('只選一頁籤仍有書籤守門',
+  diagApp.includes('selPages.length > 1 || allPages.length > 1') &&
+  diagApp.includes('layoutNames && layoutNames.length'));
 
 console.log(`\ncad-dwg: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

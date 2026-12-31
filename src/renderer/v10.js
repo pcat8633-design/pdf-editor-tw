@@ -157,10 +157,34 @@ aiPane.innerHTML =
   '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-summary" aria-labelledby="ai-tabbtn-summary">' +
   /* #453 寬面板左右分欄：左設定、右結果填滿 */
   '<div class="ai-split"><div class="ai-split-side">' +
-  '<div class="row"><label>翻譯目標語言</label><select id="ai-lang">' +
+  /* wang 2026-12-31：AI/Google 翻譯可選（共用偏好，翻譯取代同步） */
+  '<div class="ai-engine-pair" role="radiogroup" aria-label="翻譯方式">' +
+  '<span>翻譯方式</span>' +
+  '<label><input type="radio" name="ai-translate-engine" value="ai" checked>' +
+  '<span>AI 模型</span></label>' +
+  '<label><input type="radio" name="ai-translate-engine" value="google">' +
+  '<span>Google 翻譯</span></label></div>' +
+  '<p class="hint" id="ai-google-note" hidden>Google 翻譯是免費線上服務、免金鑰；要翻譯的文字會送到 Google，機密文件請改用 AI 模型（本機）。</p>' +
+  /* #470 原始語言自動偵測＋目標語言一起；按鈕/選單寬窄自動排列 */
+  '<div class="ai-lang-pair">' +
+  '<label class="ai-lang-field"><span>原始語言</span><select id="ai-source-lang">' +
+  '<option value="auto">自動偵測</option>' +
   Llm.LANGUAGES.map(([code, label]) =>
     '<option value="' + code + '">' + esc(label) + '</option>').join('') +
-  '</select></div>' +
+  '</select></label>' +
+  '<button type="button" id="ai-lang-swap" class="ai-lang-arrow" ' +
+  'title="交換原始語言與譯成語言" aria-label="交換原始語言與譯成語言">⇄</button>' +
+  '<label class="ai-lang-field"><span>譯成</span><select id="ai-lang">' +
+  Llm.LANGUAGES.map(([code, label]) =>
+    '<option value="' + code + '">' + esc(label) + '</option>').join('') +
+  '</select></label></div>' +
+  '<p class="hint" id="ai-detected-lang"></p>' +
+  '<h3 class="ai-panel-title">貼上文字翻譯</h3>' +
+  '<textarea id="ai-paste-input" rows="4" style="width:100%" ' +
+  'placeholder="貼上要翻譯的文字…（不用開文件也能翻）"></textarea>' +
+  '<div class="ai-btn-row">' +
+  '<button id="ai-paste-translate">貼上並翻譯</button>' +
+  '<button id="ai-paste-run">翻譯貼上文字</button></div>' +
   '<p class="hint" id="ai-progress"></p>' +
   '<div class="row ai-sum-actions" style="flex-wrap:wrap;gap:6px">' +
   '<button id="ai-copy">複製結果</button>' +
@@ -191,10 +215,10 @@ aiPane.innerHTML =
   '<p class="hint" id="ai-chat-status" role="status" aria-live="polite"></p></div>' +
   '<div class="ai-split-main">' +
   '<div id="ai-chat-log" style="border:1px solid var(--border);border-radius:8px;' +
-  'padding:8px;min-height:140px;max-height:52vh;overflow:auto;white-space:pre-wrap"></div>' +
+  'padding:8px;min-height:140px;max-height:52vh;overflow:auto"></div>' +
   '<textarea id="ai-chat-input" rows="3" style="width:100%" ' +
   'placeholder="輸入問題，Enter 送出（Shift+Enter 換行）。例如：這頁的重點是什麼？"></textarea>' +
-  '<div class="row" style="flex-wrap:wrap;gap:6px">' +
+  '<div class="ai-btn-row">' +
   '<button id="ai-chat-send">送出</button>' +
   '<button id="ai-chat-stop" disabled>停止生成</button>' +
   '<button id="ai-chat-clear">清除對話</button>' +
@@ -266,8 +290,11 @@ function refreshPrivacyNote() {
   }
   const lang = $('#ai-lang');
   if (lang) lang.value = cfg.targetLang;
+  const srcLang = $('#ai-source-lang');
+  if (srcLang) srcLang.value = cfg.sourceLang || 'auto';
   const chatLang = $('#ai-chat-lang');
   if (chatLang) chatLang.value = cfg.chatLang || 'zh-TW';
+  syncTranslateEngineUI();
 }
 function openAiPane() {
   if (B.disarmDrawingTool) B.disarmDrawingTool(); // #95 AI 功能解除繪圖工具
@@ -555,6 +582,100 @@ $('#ai-lang').addEventListener('change', async (e) => {
   await window.api.storeSet({ prefs: B.store.prefs });
   B.status('AI 翻譯目標語言：' + Llm.languageLabel(e.target.value));
 });
+$('#ai-source-lang').addEventListener('change', async (e) => {
+  B.store.prefs = B.store.prefs || {};
+  B.store.prefs.llmSourceLang = e.target.value;
+  await window.api.storeSet({ prefs: B.store.prefs });
+  B.status('AI 翻譯原始語言：' + (e.target.value === 'auto'
+    ? '自動偵測' : Llm.languageLabel(e.target.value)));
+});
+/* wang 2026-12-31：AI/Google 翻譯選擇。偏好 translateEngine 共用於
+   文字翻譯與翻譯取代，兩處 radio 同步；Google 為免費線上服務，
+   文字會送到 Google（介面明示），AI 則走使用者選的模型。 */
+function translateEngine() {
+  const p = (B.store && B.store.prefs) || {};
+  return p.translateEngine === 'google' ? 'google' : 'ai';
+}
+function syncTranslateEngineUI() {
+  const eng = translateEngine();
+  document.querySelectorAll(
+    'input[name="ai-translate-engine"],input[name="ai-tr-translate-engine"]')
+    .forEach(r => { r.checked = r.value === eng; });
+  const note = $('#ai-google-note');
+  if (note) note.hidden = eng !== 'google';
+  const trNote = $('#ai-tr-google-note');
+  if (trNote) trNote.hidden = eng !== 'google';
+}
+async function setTranslateEngine(eng) {
+  B.store.prefs = B.store.prefs || {};
+  B.store.prefs.translateEngine = eng === 'google' ? 'google' : 'ai';
+  syncTranslateEngineUI();
+  await window.api.storeSet({ prefs: B.store.prefs });
+  B.status('翻譯方式：' + (eng === 'google'
+    ? 'Google 翻譯（免費線上，文字會送到 Google）' : 'AI 模型'));
+}
+document.querySelectorAll('input[name="ai-translate-engine"]')
+  .forEach(r => r.addEventListener('change', () => {
+    if (r.checked) setTranslateEngine(r.value);
+  }));
+/* Google 翻譯逐段呼叫後端（Electron IPC / Tauri Rust），回形狀與
+   Llm.translate 對齊，runAi 共用顯示路徑。 */
+async function googleTranslateText(text, sourceLang, targetLang, onProgress) {
+  if (!window.api || !window.api.googleTranslate)
+    throw new Error('此版本不支援 Google 翻譯，請改用 AI 模型');
+  const chunks = Llm.chunkText(text, 1500);
+  const out = [];
+  let detectedLang = 'auto';
+  for (let i = 0; i < chunks.length; i++) {
+    if (onProgress) onProgress({ stage: 'translate', index: i,
+      total: chunks.length,
+      message: 'Google 翻譯第 ' + (i + 1) + ' / ' + chunks.length + ' 段…' });
+    const r = await window.api.googleTranslate({ text: chunks[i],
+      source: sourceLang || 'auto', target: targetLang });
+    if (!r || !String(r.text || '').trim())
+      throw new Error('Google 翻譯沒有回傳譯文，請稍後再試或改用 AI 模型');
+    if (detectedLang === 'auto' && r.detectedLang)
+      detectedLang = r.detectedLang;
+    out.push(String(r.text).trim());
+  }
+  return { text: out.join('\n\n'), chunks: chunks.length,
+    backend: 'google', detectedLang };
+}
+/* wang 2026-12-31：中間箭頭做成雙向 ⇄，點了直接交換原始/譯成語言；
+   原始語言是自動偵測時，用偵測到的語言交換（貼上文字也可即時偵測）。
+   貼上文字與譯文一併交換，方便反向翻回去。 */
+const langSwapBtn = $('#ai-lang-swap');
+if (langSwapBtn) langSwapBtn.addEventListener('click', async () => {
+  const src = $('#ai-source-lang'), tgt = $('#ai-lang');
+  if (!src || !tgt) return;
+  let srcVal = src.value;
+  if (srcVal === 'auto') {
+    const detEl = $('#ai-detected-lang');
+    const fromInput = Llm.detectLanguage(
+      ($('#ai-paste-input') || {}).value || '');
+    srcVal = (detEl && detEl.dataset.code) ||
+      (fromInput.code !== 'auto' ? fromInput.code : null);
+    if (!srcVal) {
+      B.status('原始語言是自動偵測，尚無偵測結果可交換；先翻譯一次再交換');
+      return;
+    }
+  }
+  const oldTgt = tgt.value;
+  src.value = oldTgt;
+  tgt.value = srcVal;
+  const inp = $('#ai-paste-input'), out = $('#ai-result');
+  if (inp && out && out.value.trim()) {
+    const t = inp.value; inp.value = out.value; out.value = t;
+  }
+  const detEl = $('#ai-detected-lang');
+  if (detEl) { detEl.textContent = ''; delete detEl.dataset.code; }
+  B.store.prefs = B.store.prefs || {};
+  B.store.prefs.llmSourceLang = src.value;
+  B.store.prefs.llmTargetLang = tgt.value;
+  await window.api.storeSet({ prefs: B.store.prefs });
+  B.status('已交換語言：' + Llm.languageLabel(src.value) +
+    ' → 譯成' + Llm.languageLabel(tgt.value));
+});
 $('#ai-chat-lang').addEventListener('change', async (e) => {
   B.store.prefs = B.store.prefs || {};
   B.store.prefs.llmChatLang = e.target.value;
@@ -690,13 +811,16 @@ function parseRange(input, total) {
 
 /* ---------- 執行總結/翻譯 ---------- */
 let aiBusy = false;
-async function runAi(kind, scopeLabel, getText) {
+async function runAi(kind, scopeLabel, getText, opts) {
   if (aiBusy) { B.status('AI 正在處理中，請等目前這次完成'); return; }
-  if (!B.needDoc()) return;
+  if (!(opts && opts.allowNoDoc) && !B.needDoc()) return;
   const cfg = llmConfig();
   const langSel = $('#ai-lang');
   if (langSel && langSel.value) cfg.targetLang = langSel.value;
-  const invalid = Llm.validateConfig(cfg);
+  const srcSel = $('#ai-source-lang');
+  if (srcSel && srcSel.value) cfg.sourceLang = srcSel.value;
+  const useGoogle = kind === 'translate' && translateEngine() === 'google';
+  const invalid = useGoogle ? '' : Llm.validateConfig(cfg);
   openAiPane();
   if (invalid) {
     setResult('', kind === 'summarize' ? 'AI 總結' : 'AI 翻譯');
@@ -734,12 +858,22 @@ async function runAi(kind, scopeLabel, getText) {
     }
     const r = kind === 'summarize'
       ? await Llm.summarize(text, cfg, fn, onProgress, onDelta)
-      : await Llm.translate(text, cfg, fn, onProgress, onDelta);
+      : useGoogle
+        ? await googleTranslateText(text, cfg.sourceLang, cfg.targetLang,
+            onProgress)
+        : await Llm.translate(text, cfg, fn, onProgress, onDelta);
     setResult(r.text + searchNote, title);
     updateEngineLabel(r.backend);
+    if (kind === 'translate' && r.detectedLang && r.detectedLang !== 'auto') {
+      const det = $('#ai-detected-lang');
+      if (det) det.dataset.code = r.detectedLang;
+      if (det) det.textContent = '偵測為' + Llm.languageLabel(r.detectedLang) +
+        ' → 譯成' + Llm.languageLabel(cfg.targetLang);
+    }
     setProgress('完成：' + title + '，共 ' + r.chunks + ' 段，引擎 ' +
-      engineDescription(cfg) + '，傳輸 ' +
-      (r.backend === 'rust' ? 'Rust 後端' : 'JS（Electron 主程序）') + '。');
+      (useGoogle ? 'Google 翻譯（免費線上）' : engineDescription(cfg)) +
+      (useGoogle ? '。' : '，傳輸 ' +
+        (r.backend === 'rust' ? 'Rust 後端' : 'JS（Electron 主程序）') + '。'));
   } catch (e) {
     setProgress('AI 處理失敗：' + Llm.redactKey(errText(e), cfg.apiKey));
   } finally {
@@ -775,16 +909,128 @@ function trimStoredChatHistory(hist) {
     hist.splice(0, hist.length, ...trimmed.history);
   return trimmed.dropped;
 }
+/* #470 對話泡泡：安全 Markdown（DOM 節點建立，不用 innerHTML）、
+   連結可點、圖片直接顯示。複製回覆仍用原文純文字。 */
+function chatInlineNodes(tokens) {
+  const frag = document.createDocumentFragment();
+  (tokens || []).forEach(tok => {
+    if (tok.t === 'text') frag.appendChild(document.createTextNode(tok.text));
+    else if (tok.t === 'br') frag.appendChild(document.createElement('br'));
+    else if (tok.t === 'strong' || tok.t === 'em') {
+      const el = document.createElement(tok.t === 'strong' ? 'strong' : 'em');
+      el.appendChild(chatInlineNodes(tok.children)); frag.appendChild(el);
+    } else if (tok.t === 'code') {
+      const el = document.createElement('code'); el.textContent = tok.text;
+      frag.appendChild(el);
+    } else if (tok.t === 'link') {
+      const a = document.createElement('a');
+      a.href = tok.href; a.className = 'ai-chat-link';
+      a.title = tok.href;
+      a.appendChild(chatInlineNodes(tok.children));
+      frag.appendChild(a);
+    } else if (tok.t === 'image') {
+      frag.appendChild(chatImageNode(tok.src, tok.alt));
+    }
+  });
+  return frag;
+}
+function chatImageNode(src, alt) {
+  const wrap = document.createElement('span');
+  wrap.className = 'ai-chat-imgwrap';
+  const a = document.createElement('a');
+  a.href = src; a.className = 'ai-chat-imglink';
+  a.title = alt || src;
+  const img = document.createElement('img');
+  img.src = src; img.alt = alt || '';
+  img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
+  img.className = 'ai-chat-img';
+  img.addEventListener('error', () => {
+    wrap.textContent = '';
+    const fb = document.createElement('a');
+    fb.href = src; fb.className = 'ai-chat-link';
+    fb.textContent = (alt ? alt + '：' : '') + '圖片載入失敗，點此開啟原圖';
+    wrap.appendChild(fb);
+  });
+  a.appendChild(img); wrap.appendChild(a);
+  return wrap;
+}
+function chatRichNodes(text) {
+  const frag = document.createDocumentFragment();
+  const blocks = window.ChatRichCore
+    ? window.ChatRichCore.parseChatRich(text)
+    : [{ t: 'p', children: [{ t: 'text', text: String(text || '') }] }];
+  blocks.forEach(b => {
+    let el;
+    if (b.t === 'code') {
+      el = document.createElement('pre'); el.className = 'ai-chat-code';
+      el.textContent = b.text;
+    } else if (b.t === 'hr') el = document.createElement('hr');
+    else if (b.t === 'ul' || b.t === 'ol') {
+      el = document.createElement(b.t);
+      b.items.forEach(item => {
+        const li = document.createElement('li');
+        li.appendChild(chatInlineNodes(item)); el.appendChild(li);
+      });
+    } else if (b.t === 'table') {
+      el = document.createElement('table'); el.className = 'ai-chat-table';
+      const mkRow = (cells, tag) => {
+        const tr = document.createElement('tr');
+        cells.forEach(c => {
+          const td = document.createElement(tag);
+          td.appendChild(chatInlineNodes(c)); tr.appendChild(td);
+        });
+        return tr;
+      };
+      el.appendChild(mkRow(b.head, 'th'));
+      b.rows.forEach(r => el.appendChild(mkRow(r, 'td')));
+    } else {
+      el = document.createElement(
+        b.t === 'h' ? 'h' + Math.min(4, b.level + 2)
+        : b.t === 'quote' ? 'blockquote' : 'p');
+      el.appendChild(chatInlineNodes(b.children));
+    }
+    frag.appendChild(el);
+  });
+  return frag;
+}
 function renderChatLog(streamingText) {
   const log = $('#ai-chat-log');
   if (!log) return;
-  const lines = chatHistory.map(m =>
-    (m.role === 'user' ? '你：' : 'AI：') + m.content);
-  if (streamingText !== undefined) lines.push('AI：' + streamingText);
-  log.textContent = lines.length ? lines.join('\n\n')
-    : '尚無對話。勾選上下文後可直接問文件內容。';
+  log.textContent = '';
+  const msgs = chatHistory.slice();
+  if (streamingText !== undefined)
+    msgs.push({ role: 'assistant', content: streamingText });
+  if (!msgs.length) {
+    const empty = document.createElement('p');
+    empty.className = 'hint';
+    empty.textContent = '尚無對話。勾選上下文後可直接問文件內容。';
+    log.appendChild(empty);
+  }
+  msgs.forEach(m => {
+    const bubble = document.createElement('div');
+    bubble.className = 'ai-chat-bubble ' +
+      (m.role === 'user' ? 'ai-chat-user' : 'ai-chat-ai');
+    const who = document.createElement('div');
+    who.className = 'ai-chat-who';
+    who.textContent = m.role === 'user' ? '你' : 'AI';
+    bubble.appendChild(who);
+    const body = document.createElement('div');
+    body.className = 'ai-chat-body';
+    body.appendChild(chatRichNodes(m.content));
+    (m.images || []).forEach(src => body.appendChild(chatImageNode(src, '')));
+    bubble.appendChild(body);
+    log.appendChild(bubble);
+  });
   log.scrollTop = log.scrollHeight;
 }
+/* 連結/圖片點擊走系統瀏覽器，不在 WebView 內導航 */
+document.addEventListener('click', (e) => {
+  const a = e.target.closest && e.target.closest('#ai-chat-log a[href]');
+  if (!a) return;
+  e.preventDefault();
+  if (/^(https?|mailto):/i.test(a.href) && window.api.openExternal)
+    window.api.openExternal(a.href).catch(() => {});
+});
 async function chatContextText(question, budget) {
   if (!$('#ai-chat-ctx').checked) return { text: '', note: '' };
   const scope = $('#ai-chat-scope').value;
@@ -929,7 +1175,8 @@ async function sendChat() {
   $('#ai-chat-send').disabled = true;
   $('#ai-chat-stop').disabled = false;
   input.value = '';
-  hist.push({ role: 'user', content: q });
+  const userMsg = { role: 'user', content: q };
+  hist.push(userMsg);
   let historyDropped = trimStoredChatHistory(hist);
   if (isCurrentHist()) renderChatLog('');
   let streamed = '';
@@ -956,6 +1203,8 @@ async function sendChat() {
           statusEl.textContent = '頁面轉圖片給視覺模型看圖中…';
           const imgs = await visionPageImages(scope, ctxInfo.hitPages);
           messages = Llm.attachImages(built.messages, imgs, cfg.engine);
+          userMsg.images = imgs; /* #470 頁面圖顯示在提問泡泡 */
+          if (isCurrentHist()) renderChatLog('');
           visionNote = '（已附 ' + imgs.length + ' 頁圖片給視覺模型）';
         } catch (e) {
           visionNote = '（頁面轉圖失敗：' + errText(e) + '，退回文字/OCR）';
@@ -1050,6 +1299,30 @@ $('#ai-chat-input').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
 });
 loadChatDoc(B.activeDocId, B.activeDocName);
+/* #470 貼上文字翻譯：不用開文件；貼上並翻譯直接讀剪貼簿 */
+async function pasteTranslate(fromClipboard) {
+  const ta = $('#ai-paste-input');
+  if (fromClipboard) {
+    try {
+      const t = await navigator.clipboard.readText();
+      if (t && t.trim()) ta.value = t;
+    } catch (e) { /* 權限拒絕時用框內現有文字 */ }
+  }
+  const text = (ta.value || '').trim();
+  if (!text) { B.status('請先貼上要翻譯的文字'); ta.focus(); return; }
+  const det = Llm.detectLanguage(text);
+  const detEl = $('#ai-detected-lang');
+  if (detEl) {
+    if (det.code === 'auto') delete detEl.dataset.code;
+    else detEl.dataset.code = det.code;
+    detEl.textContent = det.code === 'auto' ? '' : '偵測為' + det.label;
+  }
+  runAi('translate', '貼上文字', async () => text, { allowNoDoc: true });
+}
+const pasteBtn = $('#ai-paste-translate');
+if (pasteBtn) pasteBtn.addEventListener('click', () => pasteTranslate(true));
+const pasteRunBtn = $('#ai-paste-run');
+if (pasteRunBtn) pasteRunBtn.addEventListener('click', () => pasteTranslate(false));
 
 /* ---------- 引擎狀態列 ---------- */
 function updateEngineLabel(backend) {
@@ -1169,6 +1442,7 @@ window.addEventListener('pdf-doc-changed', (e) => {
 });
 setTimeout(refreshEngineLabel, 600);
 window.V10UI = { openAiPane, runAi, llmConfig, chatFn, refreshEngineLabel, sendChat, showAiTab,
+  translateEngine, setTranslateEngine, syncTranslateEngineUI, googleTranslateText,
   visionCapability, visionPageImages,
   get chatHistory() { return chatHistory; }, pagesTextInfo,
   _test: { errText, needsVcHelp, VC_REDIST_URL, showAiVcHelp } };

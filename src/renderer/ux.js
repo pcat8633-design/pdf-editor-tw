@@ -15,11 +15,11 @@
     measureArea: 'crosshair', perimeter: 'crosshair'
   };
   const HINTS = {
-    select: '選取工具：點物件選取，拖曳移動，控制點縮放，右鍵選單，方向鍵微移，Ctrl+拖曳複製',
+    select: '選取工具：點物件選取，空白拖曳圈選多條線/箭頭/註解（Shift 拖曳加選），拖曳移動，控制點縮放，方向鍵微移',
     editannot: '編輯註解工具：點選註解編輯，拖曳移動，控制點縮放，右鍵選單，屬性面板調整',
     hand: '手形：拖曳平移頁面',
     zoomtool: '縮放：框選放大，Alt+點選縮小',
-    editobjects: '編輯物件：點頁面文字、線條/形狀或圖片自動辨識並編輯',
+    editobjects: '編輯物件：點頁面文字、線條/形狀或圖片自動辨識並編輯，空白拖曳圈選多選',
     edittext: '編輯文字：移到文字上框出區塊，點一下原地編輯',
     text: '新增文字：點空白處直接打字，或拖曳框出寬度',
     formfield: '表單欄位：拖曳畫出欄位範圍即建立',
@@ -294,6 +294,7 @@
       ...((a.dataUrl && a.w > 0 && a.h > 0)
         ? [{ label: '複製圖片（保留大小）',
              fn: () => B.actions.copyImage && B.actions.copyImage() }] : []),
+      { label: '剪下', fn: () => B.actions.cutAnn && B.actions.cutAnn() },
       { label: '刪除', fn: () => B.deleteSelected() },
       { label: '屬性（右側面板）', fn: () => B.updateProps() },
       '-',
@@ -410,6 +411,8 @@
       const crossItems = [
         { label: '複製頁面',
           fn: () => B.actions.copyPages && B.actions.copyPages(selIdx) },
+        { label: '剪下頁面',
+          fn: () => B.actions.cutPages && B.actions.cutPages(selIdx) },
         ...(B.actions.hasPageClipboard && B.actions.hasPageClipboard()
           ? [{ label: '貼上頁面',
               fn: () => B.actions.pastePages && B.actions.pastePages(idx + 1) }] : []),
@@ -564,6 +567,15 @@
     }
   });
 
+  /* #463 複驗：拖曳註解跨過介面文字會產生視窗文字選取，下一次拖曳
+     被原生 HTML5 拖曳（dragstart）劫持、pointercancel 後拖不動，
+     Ctrl+X 也誤走文字複製。頁面區不做原生拖曳，一律擋 dragstart，
+     註解拖曳走 pointer 事件。 */
+  document.addEventListener('dragstart', e => {
+    if (e.target.closest && e.target.closest('#overlay, #overlay2, #scroll-view, .split-cont-page'))
+      e.preventDefault();
+  });
+
   /* ---------- 鍵盤：方向鍵微移 / Esc / Ctrl+D ---------- */
   document.addEventListener('keydown', e => {
     const tag = (e.target.tagName || '').toLowerCase();
@@ -579,13 +591,47 @@
       (e.target.closest && e.target.closest('#side-thumbs'));
     const textSel = (B.selection && B.selection.text) ||
       (window.getSelection && String(window.getSelection()).trim());
+    /* #463 複驗：雙頁右頁/分割區選取的註解不在目前頁，selectedAnn()
+       只找目前頁會回 null，舊判定把 Ctrl+C/X 誤當剪/複製目前頁。
+       任一頁有選取註解（selectedId/multiSel）就不走頁面剪貼簿，
+       除非使用者正在縮圖區操作（inThumbs 優先剪頁面）。 */
+    const annSel = !!(a || B.multiSel.size ||
+      (B.selectedId != null && B.pages && B.pages.some(pg =>
+        (pg.anns || []).some(x => x.id === B.selectedId))));
     const pageCopy = B.pages && B.pages.length && !textSel &&
       !(a && a.dataUrl) &&
-      (thumbSel.size > 0 || inThumbs || !a);
+      (thumbSel.size > 0 || inThumbs || !annSel);
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && pageCopy) {
       e.preventDefault();
       const sel = thumbSel.size ? [...thumbSel].sort((x, y) => x - y) : [B.current];
       if (B.actions.copyPages) B.actions.copyPages(sel);
+      return;
+    }
+    /* #460 Ctrl+C 複製選取註解（圖片單選走 app.js 系統剪貼簿，
+       多選/一般註解走註解剪貼簿，Ctrl+V 貼到上下頁） */
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !textSel &&
+        annSel && !(a && a.dataUrl && B.multiSel.size <= 1)) {
+      e.preventDefault();
+      if (B.actions.copyAnn) B.actions.copyAnn();
+      return;
+    }
+    /* #460 Ctrl+X 剪下：優先序比照 Ctrl+C（縮圖區剪頁面、
+       選取註解/圖片剪註解、文字選取只能複製） */
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
+      if (textSel) {
+        e.preventDefault();
+        if (B.actions.copySel) B.actions.copySel();
+        B.status('原文文字不能剪下，已複製到剪貼簿');
+        return;
+      }
+      const pageCut = B.pages && B.pages.length &&
+        (thumbSel.size > 0 || inThumbs || !annSel);
+      e.preventDefault();
+      if (pageCut) {
+        const sel = thumbSel.size ? [...thumbSel].sort((x, y) => x - y) : [B.current];
+        if (B.actions.cutPages) B.actions.cutPages(sel);
+        thumbSel.clear(); paintThumbSel();
+      } else if (B.actions.cutAnn) B.actions.cutAnn();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
@@ -779,11 +825,17 @@
         };
         const up = () => { document.removeEventListener('pointermove',move);
           document.removeEventListener('pointerup',up);
-          if (!pushed && additiveAtDown && !hitDir) {
+          if (!pushed && !hitDir && additiveAtDown) {
             /* Shift/Ctrl 點已選物件但沒拖動＝取消該物件多選 */
             B.selectVector(hitItem.pageIdx, hitItem.shape, { additive: true });
             B.status('已多選 ' + ((B.selectedVectors || []).length + B.multiSel.size) +
               ' 個物件，拖曳任一個一起移動');
+          } else if (!pushed && !hitDir &&
+              group.length + groupAnns.length > 1) {
+            /* #469 一般點一下已多選線（沒拖動）收合為單選，
+               與拖曳整組移動分開判定。 */
+            B.selectVector(hitItem.pageIdx, hitItem.shape);
+            B.status('已選取既有向量形狀：拖端點改形狀、拖中點/線身移動、Shift/Ctrl 點選多條線/箭頭一起移動、Delete 刪除');
           }
           B.drawOverlay();
           if (B.updateProps) B.updateProps();
@@ -838,6 +890,30 @@
       const pending = { startX: e.clientX, startY: e.clientY, startPdf: pdfPoint(e), down: true };
       const onUp = () => { pending.down = false; document.removeEventListener('pointerup', onUp); };
       document.addEventListener('pointerup', onUp);
+      /* #465 編輯物件空白拖曳圈選；點一下仍走原本辨識編輯 */
+      if (B.tool === 'editobjects' && !hitAnn(e) && B.marqueeSelectObjects) {
+        const startPdf = pending.startPdf;
+        const additive = !!(e.shiftKey || e.ctrlKey || e.metaKey);
+        const move = ev => {
+          const p = pdfPoint(ev);
+          const r = { x: Math.min(startPdf.x, p.x), y: Math.min(startPdf.y, p.y),
+            w: Math.abs(p.x - startPdf.x), h: Math.abs(p.y - startPdf.y) };
+          if ((r.w > 2 || r.h > 2) && B.setMarqueeDraft) B.setMarqueeDraft(r);
+        };
+        const up = async ev => {
+          document.removeEventListener('pointermove', move);
+          document.removeEventListener('pointerup', up);
+          if (B.setMarqueeDraft) B.setMarqueeDraft(null);
+          const p = pdfPoint(ev);
+          const r = { x: Math.min(startPdf.x, p.x), y: Math.min(startPdf.y, p.y),
+            w: Math.abs(p.x - startPdf.x), h: Math.abs(p.y - startPdf.y) };
+          if (r.w >= 4 && r.h >= 4)
+            await B.marqueeSelectObjects(B.current, r, { additive });
+          B.drawOverlay(); drawHandles(); B.updateProps();
+        };
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', up);
+      }
       editObjectAt(e, pending, B.tool === 'editimage');
       return;
     }
@@ -851,8 +927,11 @@
       B.selectedId = hit.id;
       if (group.length === 1) { B.multiSel.clear(); B.multiSel.add(hit.id); }
       B.drawOverlay(); B.updateProps(); drawHandles();
-      objDrag = { startX: e.clientX, startY: e.clientY, lastPdf: pdfPoint(e),
-        copyFrom: group, targets: null, started: false, historyPushed: false };
+      const startPdf = pdfPoint(e);
+      objDrag = { startX: e.clientX, startY: e.clientY, lastPdf: startPdf,
+        copyFrom: group, targets: null, started: false, historyPushed: false,
+        fromIdx: B.current,
+        grab: [startPdf.x - B.annAnchor(hit)[0], startPdf.y - B.annAnchor(hit)[1]] };
     }
   }, true);
   document.addEventListener('pointermove', e => {
@@ -891,8 +970,20 @@
   document.addEventListener('pointerup', e => {
     if (objDrag) {
       const wasStarted = objDrag.started;
+      const od = objDrag;
       objDrag = null;
-      if (wasStarted) { B.drawOverlay(); drawHandles(); B.updateProps(); }
+      if (wasStarted) {
+        /* #461 放開落在另一頁/拖出上下緣＝移到上下頁 */
+        if (od.targets && od.targets.length && od.grab && B.annDropTarget) {
+          const p = pdfPoint(e);
+          const t = B.annDropTarget(od.targets[0], od.fromIdx, p.x, p.y,
+            od.grab[0], od.grab[1], e.clientX, e.clientY);
+          if (t) B.moveAnnsToPage(od.targets, od.fromIdx, t.idx, t.px, t.py,
+            od.grab[0], od.grab[1]);
+        }
+        B.drawOverlay(); drawHandles(); B.updateProps();
+        if (od.onMove) od.onMove();
+      }
     }
     if (panDrag) { panDrag = null; $('#overlay').style.cursor = 'grab'; }
     if (zoomDrag) {
@@ -1123,7 +1214,9 @@
       if (opts.pending && opts.pending.down) {
         objDrag = { startX: opts.pending.startX, startY: opts.pending.startY,
           lastPdf: opts.pending.startPdf, copyFrom: null, targets: [ann],
-          started: false, historyPushed,
+          started: false, historyPushed, fromIdx: pageIdx,
+          grab: [opts.pending.startPdf.x - B.annAnchor(ann)[0],
+            opts.pending.startPdf.y - B.annAnchor(ann)[1]],
           onMove: opts.onCommit || null };
       }
     };

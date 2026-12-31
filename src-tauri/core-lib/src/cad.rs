@@ -30,8 +30,10 @@ impl CadEngines {
             "autoCadPath": self.autocad.as_ref().map(|p| p.to_string_lossy().into_owned()),
             "hasOda": self.oda.is_some(),
             "odaPath": self.oda.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            "engine": if self.autocad.is_some() { "autocad" }
-                      else if self.oda.is_some() { "oda" } else { "builtin" },
+            // #464 有 ODA 先走 DXF 橋接，才能列出全部頁籤勾選轉換；
+            // AutoCAD 直接出圖只出目前版面，作備援。
+            "engine": if self.oda.is_some() { "oda" }
+                      else if self.autocad.is_some() { "autocad" } else { "builtin" },
         })
     }
 }
@@ -304,21 +306,8 @@ pub fn dwg_to_pdf(
     }
     let title = stem_of(name);
     let mut errors: Vec<String> = Vec::new();
-    if let Some(accore) = &engines.autocad {
-        match run_autocad_plot(accore, name, bytes) {
-            Ok(pdf) => {
-                return Ok(json!({
-                    "engine": "autocad",
-                    "base64": util::base64_encode(&pdf),
-                    "title": title,
-                    "note": "已用 AutoCAD（accoreconsole）出圖為 PDF。",
-                }))
-            }
-            Err(e) => errors.push(e),
-        }
-    }
     if ext == "dxf" {
-        // DXF 是文字格式，內建渲染即可，不必等外部引擎
+        // DXF 是文字格式，內建渲染即可列全部頁籤勾選，不必等外部引擎
         let text = String::from_utf8_lossy(bytes).into_owned();
         if !text.contains("ENTITIES") {
             return Err("這個 DXF 檔看不到 ENTITIES 區段，可能已損壞或不是 ASCII DXF。".into());
@@ -327,23 +316,41 @@ pub fn dwg_to_pdf(
             "engine": "builtin",
             "dxfText": text,
             "title": title,
-            "note": if errors.is_empty() {
-                "已用內建 DXF 渲染轉 PDF（線條/圓/文字/圖層）。".to_string()
-            } else {
-                format!("AutoCAD 出圖未成功（{}），已改用內建 DXF 渲染。", errors.join("；"))
-            },
+            "note": "已用內建 DXF 渲染轉 PDF（線條/圓/文字/圖層），全部頁籤可勾選轉換。",
         }));
     }
-    // .dwg：需要 ODA 橋接成 DXF
+    // .dwg：#464 有 ODA 先橋接成 DXF，前端才能列出模型＋各圖紙
+    // 版面頁籤勾選、逐頁籤出頁；ODA 失敗才退 AutoCAD 直接出圖
+    // （只出目前版面，完成視窗會明說）。
     if let Some(oda) = &engines.oda {
-        let dxf = run_oda(oda, name, bytes, "ACAD2018", "DXF")
-            .map_err(|e| format!("{}；{}", errors.join("；"), e).trim_start_matches('；').to_string())?;
-        return Ok(json!({
-            "engine": "oda",
-            "dxfText": String::from_utf8_lossy(&dxf).into_owned(),
-            "title": title,
-            "note": "已用 ODA File Converter 把 DWG 轉成 DXF，再以內建渲染出 PDF。",
-        }));
+        match run_oda(oda, name, bytes, "ACAD2018", "DXF") {
+            Ok(dxf) => {
+                return Ok(json!({
+                    "engine": "oda",
+                    "dxfText": String::from_utf8_lossy(&dxf).into_owned(),
+                    "title": title,
+                    "note": "已用 ODA File Converter 把 DWG 轉成 DXF，再以內建渲染出 PDF，全部頁籤可勾選轉換。",
+                }))
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+    if let Some(accore) = &engines.autocad {
+        match run_autocad_plot(accore, name, bytes) {
+            Ok(pdf) => {
+                return Ok(json!({
+                    "engine": "autocad",
+                    "base64": util::base64_encode(&pdf),
+                    "title": title,
+                    "note": if errors.is_empty() {
+                        "已用 AutoCAD（accoreconsole）出圖為 PDF（只出目前版面；安裝 ODA File Converter 後可勾選全部頁籤轉換）。".to_string()
+                    } else {
+                        format!("ODA 橋接未成功（{}），已改用 AutoCAD 直接出圖（只出目前版面）。", errors.join("；"))
+                    },
+                }))
+            }
+            Err(e) => errors.push(e),
+        }
     }
     Err(if errors.is_empty() {
         NO_ENGINE_DWG_GUIDE.to_string()
@@ -458,6 +465,26 @@ mod tests {
     }
     #[cfg(unix)]
     #[test]
+    fn oda_preferred_over_autocad_for_layout_selection() {
+        // #464 雙引擎都在時先走 ODA 橋接，前端才能勾選全部頁籤
+        use std::os::unix::fs::PermissionsExt;
+        let dir = util::temp_dir("cad-mock-both").unwrap();
+        let oda = dir.join("ODAFileConverter");
+        std::fs::write(&oda, "#!/bin/sh\nout=\"$2\"\nprintf '0\\nSECTION\\n2\\nENTITIES\\n0\\nENDSEC\\n0\\nEOF\\n' > \"$out/mock.dxf\"\n").unwrap();
+        std::fs::set_permissions(&oda, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let acad = dir.join("accoreconsole");
+        std::fs::write(&acad, "#!/bin/sh\nexit 9\n").unwrap();
+        std::fs::set_permissions(&acad, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let engines = CadEngines { autocad: Some(acad), oda: Some(oda) };
+        assert_eq!(engines.to_json()["engine"], "oda");
+        let r = dwg_to_pdf("plan.dwg", b"AC1032....", &engines).unwrap();
+        assert_eq!(r["engine"], "oda");
+        assert!(r["note"].as_str().unwrap().contains("全部頁籤可勾選"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[cfg(unix)]
+    #[test]
     fn mock_oda_no_output_error_not_blank() {
         use std::os::unix::fs::PermissionsExt;
         let dir = util::temp_dir("cad-mock-fail").unwrap();
@@ -475,6 +502,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+
+    #[cfg(unix)]
+    #[test]
+    fn oda_fail_falls_back_to_autocad_current_layout() {
+        // #464 ODA 橋接失敗退 AutoCAD 直接出圖，備註明說只出目前版面
+        use std::os::unix::fs::PermissionsExt;
+        let dir = util::temp_dir("cad-oda-fail-fallback").unwrap();
+        let oda = dir.join("ODAFileConverter");
+        std::fs::write(&oda, "#!/bin/sh\necho oda-boom >&2\nexit 3\n").unwrap();
+        std::fs::set_permissions(&oda, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let acad = dir.join("accoreconsole");
+        std::fs::write(&acad, "#!/bin/sh\nscr=\"$4\"\npdf=$(grep -o '/[^ ]*\\.pdf' \"$scr\" | head -1)\nprintf '%%PDF-1.4 mock' > \"$pdf\"\n").unwrap();
+        std::fs::set_permissions(&acad, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let engines = CadEngines { autocad: Some(acad), oda: Some(oda) };
+        let r = dwg_to_pdf("plan.dwg", b"AC1032....", &engines).unwrap();
+        assert_eq!(r["engine"], "autocad");
+        assert!(r["note"].as_str().unwrap().contains("只出目前版面"),
+            "{}", r["note"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn custom_engine_filename_whitelist() {
         // #425 植入其他 exe 拒絕，預期檔名才接受

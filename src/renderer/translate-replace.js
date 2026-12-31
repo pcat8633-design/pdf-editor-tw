@@ -19,6 +19,13 @@ if (trHost) {
     '<div class="ai-split"><div class="ai-split-side">' +
     '<h3 class="ai-panel-title">翻譯取代原文</h3>' +
     '<p class="hint">逐段翻譯、原地取代。先產生預覽，勾選後套用；一次 Ctrl+Z 全復原，舊原文存檔時真移除。圖片／掃描頁無文字層會自動 OCR。</p>' +
+    '<div class="ai-engine-pair" role="radiogroup" aria-label="翻譯方式">' +
+    '<span>翻譯方式</span>' +
+    '<label><input type="radio" name="ai-tr-translate-engine" value="ai" checked>' +
+    '<span>AI 模型</span></label>' +
+    '<label><input type="radio" name="ai-tr-translate-engine" value="google">' +
+    '<span>Google 翻譯</span></label></div>' +
+    '<p class="hint" id="ai-tr-google-note" hidden>Google 翻譯是免費線上服務、免金鑰；要翻譯的文字會送到 Google，機密文件請改用 AI 模型（本機）。</p>' +
     '<div class="ai-tr-controls">' +
     '<label class="ai-tr-field"><span>範圍</span><select id="ai-tr-scope">' +
     '<option value="selection">選取文字</option>' +
@@ -27,12 +34,20 @@ if (trHost) {
     '<option value="doc">整份文件</option></select></label>' +
     '<label class="ai-tr-field" id="ai-tr-range-field" hidden><span>頁數</span>' +
     '<input id="ai-tr-range" type="text" placeholder="如 1-3,5"></label>' +
-    '<label class="ai-tr-field"><span>譯成</span><select id="ai-tr-lang">' +
+    '<div class="ai-lang-pair ai-tr-lang-pair">' +
+    '<label class="ai-lang-field"><span>原始語言</span><select id="ai-tr-source-lang">' +
+    '<option value="auto">自動偵測</option>' +
+    window.LlmCore.LANGUAGES.map(([code, label]) =>
+      '<option value="' + code + '">' + esc(label) + '</option>').join('') +
+    '</select></label>' +
+    '<button type="button" id="ai-tr-lang-swap" class="ai-lang-arrow" ' +
+    'title="交換原始語言與譯成語言" aria-label="交換原始語言與譯成語言">⇄</button>' +
+    '<label class="ai-lang-field"><span>譯成</span><select id="ai-tr-lang">' +
     /* #152：與總結/翻譯、AI 對話共用同一份語言清單（含俄文），不再各寫一份 */
     window.LlmCore.LANGUAGES.map(([code, label]) =>
       '<option value="' + code + '"' + (code === 'zh-TW' ? ' selected' : '') +
       '>' + esc(label) + '</option>').join('') +
-    '</select></label></div>' +
+    '</select></label></div></div>' +
     '<div class="ai-tr-actions">' +
     '<button id="ai-tr-plan">產生翻譯預覽</button>' +
     '<button id="ai-tr-cancel" disabled>取消</button>' +
@@ -501,6 +516,7 @@ async function makeTranslatePreview() {
     /* 選單 value 為語言代碼（與其他兩處一致）；提示詞用語言名稱 */
     const langCode = $('#ai-tr-lang').value;
     const lang = window.LlmCore.languageLabel(langCode);
+    const srcSel = ($('#ai-tr-source-lang') || {}).value || 'auto';
     trStatus('收集原文段落中…');
     const collected = await collectSegments(scope, langCode);
     const segs = collected.segs;
@@ -508,6 +524,13 @@ async function makeTranslatePreview() {
     const imagePages = collected.imagePages || 0;
     if (!segs.length)
       throw new Error(Core.emptyTranslateMessage(langCode, noTextPages));
+    const detected = window.LlmCore.detectLanguage(
+      segs.slice(0, 20).map(x => x.text).join('\n'));
+    const srcLabel = srcSel !== 'auto'
+      ? window.LlmCore.languageLabel(srcSel)
+      : (detected.code !== 'auto' ? detected.label : '');
+    if (detected.code !== 'auto')
+      trStatus('偵測為' + detected.label + ' → 譯成' + lang + '，翻譯中…');
     totalSegs = segs.length;
     segOrder = new Map(segs.map((x, i) => [x.id, i]));
     /* 小模型容錯：先整批送，格式跑掉/漏段就自動拆小（半批→逐段）
@@ -541,7 +564,8 @@ async function makeTranslatePreview() {
         /* 傳輸錯誤直接往外拋（不重試、不拆批）；只有回覆格式
            問題才走下面的容錯重送。 */
         const reply = await llmReply(
-          Core.buildTranslateMessages(pending, lang, { strict: attempt > 0 }), {
+          Core.buildTranslateMessages(pending, lang, { strict: attempt > 0,
+            sourceLang: srcLabel }), {
             signal: trAbort.signal,
             maxTokens: Math.max(1024, Math.min(8192, srcChars * 2 + 512)),
             onDelta: (d) => {
@@ -585,9 +609,33 @@ async function makeTranslatePreview() {
           totalSegs);
       }
     }
-    for (const chunk of chunks) {
-      if (trCancel) break;
-      await translateBatch(chunk, 0);
+    const useGoogle = window.V10UI && window.V10UI.translateEngine &&
+      window.V10UI.translateEngine() === 'google';
+    if (useGoogle) {
+      /* Google 翻譯逐段呼叫（段落文字會送到 Google，介面已明示）；
+         單段失敗只標該段，不拖垮整批；取消在段與段之間生效。 */
+      for (const seg of segs) {
+        if (trCancel) break;
+        try {
+          const r = await window.api.googleTranslate({ text: seg.text,
+            source: srcSel, target: langCode });
+          if (!r || !String(r.text || '').trim())
+            throw new Error('Google 翻譯沒有回傳譯文');
+          done.push({ ...seg, translated: String(r.text).trim() });
+        } catch (e) {
+          failedSegs.push({ ...seg, translated: '', failed: true,
+            failReason: 'Google 翻譯失敗：' + errText(e) });
+        }
+        trProgress(done.length + failedSegs.length, totalSegs);
+        trStatus('Google 翻譯中… ' +
+          (done.length + failedSegs.length) + ' / ' + totalSegs +
+          ' 段（可按取消）');
+      }
+    } else {
+      for (const chunk of chunks) {
+        if (trCancel) break;
+        await translateBatch(chunk, 0);
+      }
     }
     done.sort((a, b) => segOrder.get(a.id) - segOrder.get(b.id));
     failedSegs.forEach(seg => done.push(seg));
@@ -899,6 +947,37 @@ if (trHost) {
         '，請重新按「產生翻譯預覽」（段落會依新語言重新篩選）。');
     }
   });
+  /* wang 2026-12-31：雙向 ⇄ 直接交換原始/譯成語言（同文字翻譯）；
+     自動偵測時用預覽原文偵測，交換後走目標語言 change 清舊預覽。 */
+  const trSwapBtn = $('#ai-tr-lang-swap');
+  if (trSwapBtn) trSwapBtn.addEventListener('click', () => {
+    const src = $('#ai-tr-source-lang'), tgt = $('#ai-tr-lang');
+    if (!src || !tgt) return;
+    let srcVal = src.value;
+    if (srcVal === 'auto') {
+      const sample = (trItems || []).map(d => d.orig || '').join('\n');
+      const det = window.LlmCore.detectLanguage(sample);
+      srcVal = det.code !== 'auto' ? det.code : null;
+      if (!srcVal) {
+        trStatus('原始語言是自動偵測，尚無偵測結果可交換；先翻譯一次再交換');
+        return;
+      }
+    }
+    const oldTgt = tgt.value;
+    src.value = oldTgt;
+    tgt.value = srcVal;
+    tgt.dispatchEvent(new Event('change'));
+    if (!trItems || !trItems.length)
+      trStatus('已交換語言：' + window.LlmCore.languageLabel(src.value) +
+        ' → 譯成' + window.LlmCore.languageLabel(tgt.value));
+  });
+  document.querySelectorAll('input[name="ai-tr-translate-engine"]')
+    .forEach(r => r.addEventListener('change', () => {
+      if (r.checked && window.V10UI && window.V10UI.setTranslateEngine)
+        window.V10UI.setTranslateEngine(r.value);
+    }));
+  if (window.V10UI && window.V10UI.syncTranslateEngineUI)
+    window.V10UI.syncTranslateEngineUI();
   $('#ai-tr-plan').addEventListener('click', makeTranslatePreview);
   $('#ai-tr-run').addEventListener('click', runTranslateReplace);
   $('#ai-tr-cancel').addEventListener('click', () => {

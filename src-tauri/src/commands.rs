@@ -321,6 +321,21 @@ pub async fn web_search(
     .map_err(|e| format!("搜尋工作失敗：{}", e))?
 }
 
+/// Google 翻譯（免費線上、免金鑰；文字送到 Google，介面已明示）
+#[tauri::command]
+pub async fn google_translate(
+    text: String,
+    source: Option<String>,
+    target: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        llm::google_translate(&text, source.as_deref().unwrap_or("auto"),
+            target.as_deref().unwrap_or("zh-TW"))
+    })
+    .await
+    .map_err(|e| format!("Google 翻譯工作失敗：{}", e))?
+}
+
 /// TSA 時間戳記（RFC 3161）：Rust 組請求、解析回應（core-lib protect）。
 #[tauri::command]
 pub async fn tsa_request(url: String, hash_hex: String) -> Result<Value, String> {
