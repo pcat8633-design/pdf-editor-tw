@@ -721,7 +721,7 @@ pub fn parse_google_translate(data: &Value) -> Option<(String, String)> {
 
 fn chunk_for_google(text: &str, max_chars: usize) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
-    let mut chunks = Vec::new();
+    let mut chunks: Vec<String> = Vec::new();
     let mut start = 0usize;
     while chars.len() - start > max_chars {
         let limit = start + max_chars;
