@@ -155,21 +155,24 @@ aiPane.innerHTML =
   '<p class="hint">把這段貼上回報，能直接看出真因（不含金鑰）。</p></div></div>' +
   '<p class="hint" id="ai-privacy"></p></div></section>' +
   '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-summary" aria-labelledby="ai-tabbtn-summary">' +
+  /* #453 寬面板左右分欄：左設定、右結果填滿 */
+  '<div class="ai-split"><div class="ai-split-side">' +
   '<div class="row"><label>翻譯目標語言</label><select id="ai-lang">' +
   Llm.LANGUAGES.map(([code, label]) =>
     '<option value="' + code + '">' + esc(label) + '</option>').join('') +
   '</select></div>' +
   '<p class="hint" id="ai-progress"></p>' +
-  '<textarea id="ai-result" rows="9" style="width:100%;height:42vh;min-height:180px" ' +
-  'placeholder="AI 文字翻譯結果會顯示在這裡（可直接編輯後再複製或存檔）"></textarea>' +
-  '<div class="row" style="flex-wrap:wrap;gap:6px">' +
+  '<div class="row ai-sum-actions" style="flex-wrap:wrap;gap:6px">' +
   '<button id="ai-copy">複製結果</button>' +
   '<button id="ai-to-note">存成註解</button>' +
   '<button id="ai-to-txt">存成新文件（.txt）</button>' +
   '</div>' +
   '<p class="hint">存成新文件為純文字 .txt（保留段落）；需要 PDF 時可把 .txt 拖回視窗轉換，或存成註解後另存 PDF。</p>' +
-  '<p class="empty-state" id="ai-result-empty">尚無結果：先在 AI 分頁按「總結文件」或「翻譯本頁」，結果會出現在這裡。</p></section>' +
+  '<p class="empty-state" id="ai-result-empty">尚無結果：先在 AI 分頁按「總結文件」或「翻譯本頁」，結果會出現在這裡。</p></div>' +
+  '<div class="ai-split-main"><textarea id="ai-result" rows="9" style="width:100%;height:42vh;min-height:180px" ' +
+  'placeholder="AI 文字翻譯結果會顯示在這裡（可直接編輯後再複製或存檔）"></textarea></div></div></section>' +
   '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-chat" aria-labelledby="ai-tabbtn-chat" hidden>' +
+  '<div class="ai-split"><div class="ai-split-side">' +
   '<h3 class="ai-panel-title">AI 對話</h3>' +
   '<p class="hint" id="ai-chat-doc">目前文件：（未開啟）</p>' +
   '<label class="row" style="gap:6px"><input type="checkbox" id="ai-chat-ctx" checked>' +
@@ -185,6 +188,8 @@ aiPane.innerHTML =
   Llm.LANGUAGES.map(([code, label]) =>
     '<option value="' + code + '">' + esc(label) + '</option>').join('') +
   '</select></div>' +
+  '<p class="hint" id="ai-chat-status" role="status" aria-live="polite"></p></div>' +
+  '<div class="ai-split-main">' +
   '<div id="ai-chat-log" style="border:1px solid var(--border);border-radius:8px;' +
   'padding:8px;min-height:140px;max-height:52vh;overflow:auto;white-space:pre-wrap"></div>' +
   '<textarea id="ai-chat-input" rows="3" style="width:100%" ' +
@@ -193,8 +198,7 @@ aiPane.innerHTML =
   '<button id="ai-chat-send">送出</button>' +
   '<button id="ai-chat-stop" disabled>停止生成</button>' +
   '<button id="ai-chat-clear">清除對話</button>' +
-  '<button id="ai-chat-copy">複製回覆</button></div>' +
-  '<p class="hint" id="ai-chat-status" role="status" aria-live="polite"></p></section>' +
+  '<button id="ai-chat-copy">複製回覆</button></div></div></div></section>' +
   '<section class="ai-tab-panel" role="tabpanel" id="ai-tab-translate" aria-labelledby="ai-tabbtn-translate" hidden></section>' +
   '</div>';
 (document.getElementById('ai-dock-body') || sideBody).appendChild(aiPane);

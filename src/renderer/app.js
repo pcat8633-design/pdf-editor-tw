@@ -84,6 +84,9 @@ function opts() {
   };
 }
 function esc(s) { return Core2.esc(s); }
+/* Tauri invoke 失敗以字串 reject（不是 Error），只讀 err.message 會變
+   undefined、錯誤視窗空白（#455 PDF 轉 DWG）。統一取訊息文字。 */
+function errText(err) { return (err && err.message) || String(err || '未知錯誤'); }
 /* 箭頭形式四路徑統一：opt/fmt/prop/ie 任一改了同步彼此、
    即時套用選取箭頭、新畫箭頭讀 opt 最新值。 */
 let arrowStyleSyncing = false;
@@ -639,7 +642,7 @@ async function openDocument(name, bytes, path, newTab) {
     status('已開啟 ' + name + '（' + src.pageCount + ' 頁）' + (src.decryptNote ? '；' + src.decryptNote : ''));
   } catch (err) {
     console.error(err);
-    status('開啟失敗：' + err.message);
+    status('開啟失敗：' + errText(err));
   }
 }
 async function outlineToBookmarks(src) {
@@ -2669,7 +2672,21 @@ function drawAnn(ctx, a) {
       if (window.ImageCore && window.ImageCore.isUneditedImageEdit(a)) break;
       if (a.bgPatch) {
         const r = a.bgPatchRect || a.orig;
-        if (r) drawDataUrlRect(ctx, a.bgPatch, r);
+        if (r) {
+          /* #451 貼片只遮原圖範圍：舊貼片含邊距時以原圖範圍裁切，
+             不蓋住旁邊向量文字（蓋住會被低解析點陣圖拉伸而模糊）。 */
+          ctx.save();
+          if (a.orig) {
+            ctx.beginPath();
+            rectPts(a.orig).forEach((q, i) => {
+              const v = pdfToView(q[0], q[1]);
+              i ? ctx.lineTo(v[0], v[1]) : ctx.moveTo(v[0], v[1]);
+            });
+            ctx.closePath(); ctx.clip();
+          }
+          drawDataUrlRect(ctx, a.bgPatch, r);
+          ctx.restore();
+        }
       } else if (a.orig && a.origHasAlpha === false) {
         ctx.fillStyle = '#fff'; const v0 = pdfToView(a.orig.x, a.orig.y + a.orig.h);
         ctx.fillRect(v0[0], v0[1], a.orig.w * scale, a.orig.h * scale);
@@ -2817,7 +2834,11 @@ function drawDataUrlRect(ctx, dataUrl, r) {
   }
   if (img.complete && img.naturalWidth) {
     const v = pdfToView(r.x, r.y + r.h);
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high'; // #451 放大時平滑品質
     ctx.drawImage(img, v[0], v[1], r.w * scale, r.h * scale);
+    ctx.restore();
   }
 }
 function drawImageAnn(ctx, a, rotRad) {
@@ -4148,7 +4169,7 @@ function updateProps() {
         const enc = window.BarcodeCore.encode($('#prop-bc-format').value, a.text || '');
         a.format = $('#prop-bc-format').value;
         a.modules = enc.kind === 'linear' ? enc.modules : undefined;
-      } catch (err) { status('條碼內容不合法：' + err.message); }
+      } catch (err) { status('條碼內容不合法：' + errText(err)); }
     }
     if (e && e.target && /^prop-geo-/.test(e.target.id)) {
       // #92 位置/尺寸數值：以 bbox 為準平移/縮放點位與框
@@ -6495,7 +6516,7 @@ async function saveAs(onlyIndices, defaultName, extraOpts, transform) {
     return saved;
   } catch (err) {
     console.error(err);
-    status('儲存失敗：' + err.message);
+    status('儲存失敗：' + errText(err));
     return null;
   }
 }
@@ -6957,7 +6978,7 @@ async function printDoc() {
     }
   } catch (err) {
     /* Tauri invoke 失敗以字串 reject（不是 Error），err.message 會是 undefined */
-    const msg = (err && err.message) ? err.message : String(err || '未知錯誤');
+    const msg = errText(err);
     status('列印失敗：' + msg); alert('列印失敗：' + msg);
   }
 }
@@ -7211,7 +7232,7 @@ async function buildAttachPanel() {
             sources[0] = src;
             renderPage(); buildThumbs();
             status('圖層「' + name + '」已' + (cb.checked ? '顯示' : '隱藏') + '，另存時生效');
-          } catch (err) { status('圖層切換失敗：' + err.message); }
+          } catch (err) { status('圖層切換失敗：' + errText(err)); }
         });
         div.appendChild(cb);
         div.appendChild(document.createTextNode(name));
@@ -7765,8 +7786,8 @@ function bindConversionLossActions() {
   };
 }
 /* 內建 DXF 渲染出 PDF：線條/圓/弧/橢圓/文字（嵌入 NotoSansTC），
-   圖面等比縮放置中於 A3 橫式。誠實限制：不處理圖塊 INSERT 展開、
-   填充圖案與線型，複雜圖面請用 AutoCAD 出圖。 */
+   圖面等比縮放置中於 A3 橫式。INSERT 圖塊已在 parseDxf 展開；
+   誠實限制：填充圖案與線型不保留，複雜圖面請用 AutoCAD 出圖。 */
 async function renderDxfToPdf(dxfText) {
   const parsed = window.CadCore.parseDxf(dxfText);
   if (!parsed.entities.length) throw new Error('DXF 內沒有可渲染的圖元（ENTITIES 為空）。');
@@ -7776,16 +7797,17 @@ async function renderDxfToPdf(dxfText) {
   if (!fontBytes) fontBytes = await window.api.readFont();
   const font = await doc.embedFont(fontBytes, { subset: true });
   const page = doc.addPage([1190.55, 841.89]); // A3 landscape pt
-  const bb = parsed.bbox || { minX: 0, minY: 0, maxX: 100, maxY: 100 };
-  const wMm = Math.max(1, (bb.maxX - bb.minX) * mm);
-  const hMm = Math.max(1, (bb.maxY - bb.minY) * mm);
   const margin = 36;
-  const scale = Math.min((page.getWidth() - margin * 2) / (wMm * 72 / 25.4),
-    (page.getHeight() - margin * 2) / (hMm * 72 / 25.4));
-  const X = x => margin + (x - bb.minX) * mm * 72 / 25.4 * scale;
-  const Y = y => margin + (y - bb.minY) * mm * 72 / 25.4 * scale;
-  const S = v => v * mm * 72 / 25.4 * scale;
+  /* 等比縮放置中（fitToPage）：舊版靠左下、字級下限 4pt、線寬固定
+     0.7pt，小比例圖面文字相對放大好幾倍擠成黑團、上半頁全白。
+     現在字級/線寬都照圖面比例，放大檢視向量仍可讀。 */
+  const fit = window.CadCore.fitToPage(parsed.bbox,
+    page.getWidth(), page.getHeight(), margin, mm);
+  const X = x => fit.offsetX + (x - fit.minX) * fit.k;
+  const Y = y => fit.offsetY + (y - fit.minY) * fit.k;
+  const S = v => v * fit.k;
   const black = PDFLib.rgb(0, 0, 0);
+  const hair = 0.3;
   const diag = window.CadCore.createDiagnostics();
   (parsed.diagnostics || []).forEach(d =>
     diag.add(d.kind, d.code, d.title, d.detail,
@@ -7793,15 +7815,15 @@ async function renderDxfToPdf(dxfText) {
   diag.add('normalized', 'fit-to-page', '圖面已等比縮放置中',
     '圖面依實際範圍等比縮放，置中放在 A3 橫式頁面；PDF 內座標不是原圖座標。');
   const line = (a, b) => page.drawLine({ start: { x: X(a[0]), y: Y(a[1]) },
-    end: { x: X(b[0]), y: Y(b[1]) }, thickness: 0.7, color: black });
-  for (const e of parsed.entities) {
+    end: { x: X(b[0]), y: Y(b[1]) }, thickness: hair, color: black });
+  const drawEntity = e => {
     if (e.type === 'line') line(e.points[0], e.points[1]);
     else if (e.type === 'polyline') {
       for (let i = 0; i + 1 < e.points.length; i++) line(e.points[i], e.points[i + 1]);
       if (e.closed && e.points.length > 2) line(e.points[e.points.length - 1], e.points[0]);
     } else if (e.type === 'circle') {
-      page.drawCircle({ x: X(e.cx), y: Y(e.cy), size: Math.max(0.5, S(e.r)),
-        borderWidth: 0.7, borderColor: black });
+      page.drawCircle({ x: X(e.cx), y: Y(e.cy), size: Math.max(0.05, S(e.r)),
+        borderWidth: hair, borderColor: black });
     } else if (e.type === 'arc') {
       const steps = 48;
       let prev = null;
@@ -7814,26 +7836,91 @@ async function renderDxfToPdf(dxfText) {
       }
     } else if (e.type === 'ellipse') {
       page.drawEllipse({ x: X(e.cx), y: Y(e.cy),
-        xScale: Math.max(0.5, S(e.rx)), yScale: Math.max(0.5, S(e.ry)),
+        xScale: Math.max(0.05, S(e.rx)), yScale: Math.max(0.05, S(e.ry)),
         rotate: e.angle ? PDFLib.degrees(e.angle * 180 / Math.PI) : undefined,
-        borderWidth: 0.7, borderColor: black });
+        borderWidth: hair, borderColor: black });
     } else if (e.type === 'point') {
-      const px = X(e.x), py = Y(e.y), arm = 3;
-      line([e.x - arm / Math.max(0.001, S(1)), e.y], [e.x + arm / Math.max(0.001, S(1)), e.y]);
+      const px = X(e.x), py = Y(e.y), arm = 2;
+      page.drawLine({ start: { x: px - arm, y: py }, end: { x: px + arm, y: py },
+        thickness: hair, color: black });
       page.drawLine({ start: { x: px, y: py - arm }, end: { x: px, y: py + arm },
-        thickness: 0.7, color: black });
+        thickness: hair, color: black });
     } else if (e.type === 'text' && e.text) {
       try {
-        /* MTEXT 換行（\P）解析後是 \n，逐行繪製並沿旋轉方向
-           的垂直軸下移，單行 drawText 不吃換行字元。 */
-        const tSize = Math.max(4, S(e.height || 2.5));
+        /* 字級照比例不設下限；對齊點（72/73＋11/21）、寬度係數（41）、
+           MTEXT 附著點（71）都套用，%%o/%%u 上下劃線段真的畫線。 */
+        const tSize = Math.max(0.05, S(e.height || 2.5));
         const tRot = (e.rotation || 0) * Math.PI / 180;
-        String(e.text).split('\n').forEach((ln, li) => {
-          if (!ln) return;
-          page.drawText(ln, { x: X(e.x) + Math.sin(tRot) * tSize * 1.2 * li,
-            y: Y(e.y) - Math.cos(tRot) * tSize * 1.2 * li, font,
-            size: tSize, color: black,
-            rotate: e.rotation ? PDFLib.degrees(e.rotation) : undefined });
+        const dirX = Math.cos(tRot), dirY = Math.sin(tRot);
+        const upX = -Math.sin(tRot), upY = Math.cos(tRot);
+        const wf = e.widthFactor || 1;
+        const segLines = [[]];
+        (e.segments && e.segments.length ? e.segments
+          : [{ text: String(e.text) }]).forEach(seg => {
+          String(seg.text).split('\n').forEach((part, pi) => {
+            if (pi) segLines.push([]);
+            if (part) segLines[segLines.length - 1].push(
+              { text: part, overline: !!seg.overline,
+                underline: !!seg.underline, strike: !!seg.strike });
+          });
+        });
+        const lineW = segs => segs.reduce((a, sg) =>
+          a + font.widthOfTextAtSize(sg.text, tSize) * wf, 0);
+        const widths = segLines.map(lineW);
+        const maxW = Math.max(0, ...widths);
+        let halign = e.halign || 0, valign = e.valign || 0;
+        if (e._rawType === 'MTEXT' || (!halign && !valign && e.attach)) {
+          const at = e.attach || 1;
+          if (e._rawType === 'MTEXT') {
+            halign = (at - 1) % 3 === 1 ? 1 : (at - 1) % 3 === 2 ? 2 : 0;
+            valign = at <= 3 ? 3 : at <= 6 ? 2 : 1;
+          }
+        }
+        const useAlign = (halign || valign) && e.alignX != null && e.alignY != null;
+        const ox = X(useAlign ? e.alignX : e.x);
+        const oy = Y(useAlign ? e.alignY : e.y);
+        segLines.forEach((segs, li) => {
+          if (!segs.length) return;
+          const w = widths[li];
+          let dx = halign === 1 || halign === 4 ? -w / 2 : halign === 2 ? -w : 0;
+          if (halign === 0 && maxW && e._rawType === 'MTEXT') dx = 0;
+          const dy = tSize * (valign === 3 ? -0.85 - 1.2 * li
+            : valign === 2 ? (segLines.length - 1) * 0.6 - 0.35 - 1.2 * li
+            : valign === 1 ? 0.25 + 1.2 * (segLines.length - 1 - li)
+            : -1.2 * li);
+          let cx = ox + dirX * dx + upX * dy;
+          let cy = oy + dirY * dx + upY * dy;
+          segs.forEach(sg => {
+            const sw = font.widthOfTextAtSize(sg.text, tSize) * wf;
+            if (wf !== 1 && PDFLib.concatTransformationMatrix) {
+              /* 沿文字方向水平縮放寬度係數，字形真的變窄不重疊：
+                 L = R·S(wf,1)·R⁻¹，繞段落起點縮放 */
+              const a = wf * dirX * dirX + upX * upX;
+              const b = wf * dirY * dirX + upY * upX;
+              const c = wf * dirX * dirY + upX * upY;
+              const d = wf * dirY * dirY + upY * upY;
+              page.pushOperators(PDFLib.pushGraphicsState(),
+                PDFLib.concatTransformationMatrix(a, b, c, d,
+                  cx - (a * cx + c * cy), cy - (b * cx + d * cy)));
+              page.drawText(sg.text, { x: cx, y: cy, font, size: tSize,
+                color: black,
+                rotate: e.rotation ? PDFLib.degrees(e.rotation) : undefined });
+              page.pushOperators(PDFLib.popGraphicsState());
+            } else {
+              page.drawText(sg.text, { x: cx, y: cy, font, size: tSize,
+                color: black,
+                rotate: e.rotation ? PDFLib.degrees(e.rotation) : undefined });
+            }
+            const rule = (off) => page.drawLine({
+              start: { x: cx + upX * off, y: cy + upY * off },
+              end: { x: cx + dirX * sw + upX * off,
+                y: cy + dirY * sw + upY * off },
+              thickness: Math.max(0.2, tSize * 0.06), color: black });
+            if (sg.overline) rule(tSize * 1.05);
+            if (sg.underline) rule(-tSize * 0.18);
+            if (sg.strike) rule(tSize * 0.35);
+            cx += dirX * sw; cy += dirY * sw;
+          });
         });
       } catch (err) {
         diag.add('skipped', 'text-glyph', '文字因字型缺字已跳過',
@@ -7841,6 +7928,19 @@ async function renderDxfToPdf(dxfText) {
           { entityType: 'TEXT', layer: e.layer });
       }
     }
+  };
+  for (const e of parsed.entities) {
+    if (e.clipRect && PDFLib.moveTo && PDFLib.clip && PDFLib.endPath) {
+      /* 視埠裁切：模型圖元只畫在視埠框內 */
+      page.pushOperators(PDFLib.pushGraphicsState(),
+        PDFLib.moveTo(X(e.clipRect.minX), Y(e.clipRect.minY)),
+        PDFLib.lineTo(X(e.clipRect.maxX), Y(e.clipRect.minY)),
+        PDFLib.lineTo(X(e.clipRect.maxX), Y(e.clipRect.maxY)),
+        PDFLib.lineTo(X(e.clipRect.minX), Y(e.clipRect.maxY)),
+        PDFLib.closePath(), PDFLib.clip(), PDFLib.endPath());
+      try { drawEntity(e); }
+      finally { page.pushOperators(PDFLib.popGraphicsState()); }
+    } else drawEntity(e);
   }
   const diagnostics = diag.list();
   return { bytes: await doc.save(), diagnostics,
@@ -8046,9 +8146,9 @@ const actions = {
     } catch (err) {
       console.error(err);
       hideProgress();
-      status('最佳化另存失敗：' + ((err && err.message) || err));
+      status('最佳化另存失敗：' + errText(err));
       await showModal('最佳化另存失敗',
-        '<p>' + esc((err && err.message) || String(err)) + '</p>' +
+        '<p>' + esc(errText(err)) + '</p>' +
         '<p class="hint">檔案尚未儲存。可以先用一般「另存新檔」，或把這段錯誤回報。</p>');
     } finally {
       hideProgress();
@@ -8097,7 +8197,7 @@ const actions = {
       status(saved ? '已增量儲存：' + saved : '已取消');
     } catch (err) {
       console.error(err);
-      status('增量儲存失敗：' + ((err && err.message) || err));
+      status('增量儲存失敗：' + errText(err));
     }
   },
   print: () => { disarmDrawingTool(); return printDoc(); },
@@ -8658,7 +8758,7 @@ const actions = {
     try {
       const bytes = await window.api.urlToPdf(url);
       await openDocument(url.replace(/^https?:\/\//, '').slice(0, 40) + '.pdf', bytes, null, true);
-    } catch (err) { status('網頁轉 PDF 失敗：' + err.message); }
+    } catch (err) { status('網頁轉 PDF 失敗：' + errText(err)); }
   },
   combine: async () => {
     const files = await window.api.openFiles({ title: '選擇要合併的檔案（PDF/圖片/文字）', multi: true,
@@ -9051,7 +9151,7 @@ const actions = {
       }));
       const saved = await window.api.saveToFolder(folder, files);
       status('已擷取 ' + ((saved && saved.length) || files.length) + ' 張圖片到 ' + folder);
-    } catch (err) { status('擷取圖片失敗：' + ((err && err.message) || err || '未知錯誤')); }
+    } catch (err) { status('擷取圖片失敗：' + errText(err)); }
   },
 
   /* 註解 */
@@ -9139,7 +9239,7 @@ const actions = {
       });
       drawOverlay(); buildAnnotList(); buildFormPanel();
       status('已匯入 ' + count + ' 個註解');
-    } catch (err) { status('匯入失敗：' + err.message); }
+    } catch (err) { status('匯入失敗：' + errText(err)); }
   },
   copyStyle: () => {
     const a = selectedAnn();
@@ -9712,7 +9812,7 @@ Object.assign(actions, {
       });
       buildFormPanel();
       status('已匯入 ' + count + ' 個欄位值');
-    } catch (err) { status('匯入失敗：' + err.message); }
+    } catch (err) { status('匯入失敗：' + errText(err)); }
   },
 
   batchFill: async () => {
@@ -9865,7 +9965,7 @@ Object.assign(actions, {
       status('已壓平（註解、表單與圖章固定在頁面上）；尚未存檔，可按 Ctrl+Z 回到壓平前');
     } catch (err) {
       console.error(err);
-      status('壓平失敗：' + err.message);
+      status('壓平失敗：' + errText(err));
     }
   }
 });
@@ -9947,7 +10047,7 @@ async function ocrPages(indices) {
     status(cancelled ? 'OCR 已取消' : 'OCR 完成，另存後文字層可搜尋');
   } catch (err) {
     hideProgress();
-    status('OCR 失敗：' + err.message);
+    status('OCR 失敗：' + errText(err));
   }
 }
 
@@ -9992,7 +10092,7 @@ async function compareFlow() {
     });
     showSide('compare');
     status('比對完成：' + compareResults.length + ' 處差異');
-  } catch (err) { status('比對失敗：' + err.message); }
+  } catch (err) { status('比對失敗：' + errText(err)); }
 }
 
 async function openVisualDiffModal(startPageIdx) {
@@ -10259,8 +10359,8 @@ Object.assign(actions, {
           ] }), '完成',
         { onShow: bindConversionLossActions });
     } catch (err) {
-      status('CAD 轉 PDF 失敗：' + err.message);
-      await showModal('DWG/DXF 轉 PDF 失敗', '<p>' + esc(err.message) + '</p>');
+      status('CAD 轉 PDF 失敗：' + errText(err));
+      await showModal('DWG/DXF 轉 PDF 失敗', '<p>' + esc(errText(err)) + '</p>');
     }
   },
   pdfToCad: async () => {
@@ -10413,8 +10513,8 @@ Object.assign(actions, {
           ] }),
         '完成', { onShow: bindConversionLossActions });
     } catch (err) {
-      status('PDF 轉 CAD 失敗：' + err.message);
-      await showModal('PDF 轉 DWG/DXF 失敗', '<p>' + esc(err.message) + '</p>');
+      status('PDF 轉 CAD 失敗：' + errText(err));
+      await showModal('PDF 轉 DWG/DXF 失敗', '<p>' + esc(errText(err)) + '</p>');
     }
   },
   imageToCadBlock: async (preset) => {
@@ -10577,8 +10677,8 @@ Object.assign(actions, {
           };
         } });
     } catch (err) {
-      status('圖片轉圖塊失敗：' + err.message);
-      await showModal('圖片轉圖塊失敗', '<p>' + esc(err.message) + '</p>');
+      status('圖片轉圖塊失敗：' + errText(err));
+      await showModal('圖片轉圖塊失敗', '<p>' + esc(errText(err)) + '</p>');
     }
   },
   /* PDF 內圖片右鍵「轉成 CAD 圖塊」：dataUrl 由 ux.js 擷取（既有圖片註解
@@ -10855,7 +10955,7 @@ Object.assign(actions, {
         await window.api.saveToFolder(folder, [{ name: files[i].name.replace(/\.pdf$/i, '') + '-處理後.pdf', bytes: out }]);
         results.push('✓ ' + files[i].name);
       } catch (err) {
-        results.push('✗ ' + files[i].name + '：' + err.message);
+        results.push('✗ ' + files[i].name + '：' + errText(err));
       }
       setProgress((i + 1) / files.length, files[i].name);
     }
@@ -10950,7 +11050,7 @@ Object.assign(actions, {
         .concat(logsAll.length > logCap ? ['…（輸出超過上限 ' + logCap + ' 行，已截斷）'] : []);
       await showModal('執行結果', '<p>' + esc(logs.join('\n') || '（無輸出）') + '</p>');
     } catch (err) {
-      await showModal('執行錯誤', '<p>' + esc(err.message) + '</p>');
+      await showModal('執行錯誤', '<p>' + esc(errText(err)) + '</p>');
     }
   },
   calculator: async () => {
@@ -10963,7 +11063,7 @@ Object.assign(actions, {
     try {
       const val = window.V8Core.evalArithmetic(expr);
       await showModal('計算結果', '<p style="font-size:20px">' + esc(expr) + ' = ' + esc(String(val)) + '</p>');
-    } catch (err) { status('計算錯誤：' + err.message); }
+    } catch (err) { status('計算錯誤：' + errText(err)); }
   },
   prefs: async () => {
     disarmDrawingTool();
@@ -10982,7 +11082,7 @@ Object.assign(actions, {
     /* wang 2026-12-28：關於框加上 GitHub repo 網址（#335）。
        點選走既有 openExternal 用系統瀏覽器開啟，不在 WebView 內導航。 */
     const repoUrl = 'https://github.com/shane7538-boop/PingtungWanDan-PDF-Editor';
-    await showModal('關於 PWD-Editor v12.10.45',
+    await showModal('關於 PWD-Editor v12.10.46',
       '<p>PWD-Editor（PingtungWanDan PDF Editor），原創開發的離線 PDF 編輯器，繁體中文介面。</p>' +
       (window.__APP_RUNTIME__ === 'electron'
         ? '<p class="hint">目前執行的是 Electron 開發/測試備援版（未對外發版）；正式版為 Tauri 版，請從 GitHub Releases 下載。</p>' : '') +
@@ -11052,7 +11152,7 @@ function bindUI() {
     const btn = e.target.closest('[data-act]');
     if (!btn) return;
     const fn = actions[btn.dataset.act];
-    if (fn) Promise.resolve(fn()).catch(err => { console.error(err); status('發生錯誤：' + err.message); });
+    if (fn) Promise.resolve(fn()).catch(err => { console.error(err); status('發生錯誤：' + errText(err)); });
   });
   $('#page-input').addEventListener('change', e => goPage(parseInt(e.target.value, 10) - 1));
   $('#search-input').addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });

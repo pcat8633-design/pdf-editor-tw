@@ -1,7 +1,9 @@
-/* 解密核心：以密碼開啟加密 PDF 後，把頁面與文件層結構（書籤／大綱、
-   AcroForm 表單、文件附件、XMP 中繼資料、圖層、頁面標籤、檢視偏好等）
-   深複製到未加密的新文件，並回報保留／未保留清單，不得靜默遺失。
-   舊做法只 copyPages + 複製標題等四欄，上述結構全數遺失且無提示。
+/* 解密核心（#457 無損升級）：以密碼開啟加密 PDF 後，優先保留原物件樹直存
+   ——移除 trailer /Encrypt 與失效的 catalog /Perms、刪掉舊 XRef/ObjStm
+   容器與加密字典物件，書籤／表單／附件／圖層／未知 catalog 項目一併
+   保留；存檔後重開驗證（未加密、頁數、catalog 項目、表單與附件抽查），
+   驗證失敗才降級為深複製到新文件。兩條路都回報保留／未保留清單，
+   不得靜默遺失。舊做法只 copyPages + 複製標題等四欄，結構全數遺失。
    深複製時先播種「原頁面參照 → 新頁面參照」映射，書籤目的地、註解 /P、
    表單欄位 Kids 等參照才會指向新文件的正確頁面／物件，不會複製出
    不在頁面樹裡的影子頁面。純邏輯，Node 與瀏覽器共用。 */
@@ -75,14 +77,14 @@
     return false;
   }
 
-  async function decryptPdfBytes(PDFLib, bytes, password) {
+  async function decryptByDeepCopy(PDFLib, bytes, password) {
     if (!PDFLib || !PDFLib.PDFDocument) throw new Error(FRIENDLY_ERROR);
     var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
     var PDFName = PDFLib.PDFName;
 
     var probe = null;
     try {
-      probe = await PDFLib.PDFDocument.load(u8.slice(), { ignoreEncryption: true });
+      probe = await PDFLib.PDFDocument.load(u8.slice(), { ignoreEncryption: true, updateMetadata: false });
     } catch (e) { probe = null; }
     if (probe && !probe.isEncrypted) {
       return { bytes: u8, preserved: [], lost: [], wasEncrypted: false };
@@ -90,7 +92,7 @@
 
     var src;
     try {
-      src = await PDFLib.PDFDocument.load(u8.slice(), { password: password || '' });
+      src = await PDFLib.PDFDocument.load(u8.slice(), { password: password || '', updateMetadata: false });
     } catch (e) {
       throw new Error(FRIENDLY_ERROR);
     }
@@ -244,7 +246,173 @@
       if (e && e.message === FRIENDLY_ERROR) throw e;
       throw new Error(FRIENDLY_ERROR);
     }
-    return { bytes: saved, preserved: preserved, lost: lost, wasEncrypted: true };
+    return { bytes: saved, preserved: preserved, lost: lost, wasEncrypted: true, method: 'deep-copy' };
+  }
+
+
+  /* 直存路徑：解密後的物件樹本身就是完整文件。函式庫以密碼載入時已解密
+     字串與串流、並移除 trailer 的 /Encrypt，但 trailer 只剩 /Root
+     （/Info、/ID 要從未解密探測補回，否則標題等文件資訊遺失），且舊
+     XRef 串流會以無效物件殘留、其字典仍帶 /Encrypt 參照，寫出時會原樣
+     序列化進輸出——必須刪掉舊 XRef/ObjStm 容器、無效物件與加密字典，
+     輸出才真的不帶加密。 */
+  async function decryptByDirectSave(PDFLib, bytes, password, probe) {
+    var PDFName = PDFLib.PDFName;
+    var src = await PDFLib.PDFDocument.load(bytes.slice(), {
+      password: password || '', updateMetadata: false
+    });
+    var ctx = src.context;
+    var pageCount = src.getPageCount();
+    var catalogKeys = src.catalog.entries().map(function (pair) {
+      return pair[0].asString ? pair[0].asString().replace(/^\//, '') : '';
+    }).filter(Boolean);
+
+    /* 補回 trailer /Info、/ID：參照須換成 src context 內的同編號參照
+       （context 以參照物件本身為鍵，跨 context 的參照查不到物件）。 */
+    function refInSrc(probeRef) {
+      if (!probeRef || probeRef.objectNumber == null) return null;
+      var found = null;
+      ctx.enumerateIndirectObjects().forEach(function (pair) {
+        if (pair[0].objectNumber === probeRef.objectNumber &&
+            pair[0].generationNumber === (probeRef.generationNumber || 0)) found = pair[0];
+      });
+      return found;
+    }
+    var probeTrailer = (probe && probe.context && probe.context.trailerInfo) || {};
+    var infoRef = refInSrc(probeTrailer.Info);
+    if (infoRef) ctx.trailerInfo.Info = infoRef;
+    if (probeTrailer.ID) {
+      try {
+        var idArr = probe.context.lookup(probeTrailer.ID);
+        if (idArr && idArr.asArray) {
+          var na = PDFLib.PDFArray.withContext(ctx);
+          idArr.asArray().forEach(function (item) {
+            var v = probe.context.lookup(item);
+            na.push(v && v.clone ? v.clone() : v);
+          });
+          ctx.trailerInfo.ID = na;
+        }
+      } catch (e) { /* ID 補不回不影響開啟，驗證階段再判斷 */ }
+    }
+    delete ctx.trailerInfo.Encrypt;
+    if (ctx.security) delete ctx.security;
+
+    var lost = [];
+    if (src.catalog.get(PDFName.of('Perms'))) {
+      src.catalog.delete(PDFName.of('Perms'));
+      lost.push(NEVER_COPY.Perms);
+    }
+    /* 刪舊容器與加密字典：XRef/ObjStm 內容已展開進物件樹，留著只會把
+       舊 trailer（含 /Encrypt）原樣寫回輸出。 */
+    ctx.enumerateIndirectObjects().slice().forEach(function (pair) {
+      var obj = pair[1];
+      var type = '';
+      try {
+        if (obj && obj.dict && obj.dict.get) {
+          var t = obj.dict.get(PDFName.of('Type'));
+          type = t && t.asString ? t.asString() : '';
+        }
+      } catch (e) { type = ''; }
+      var isEncryptDict = false;
+      try {
+        if (obj && obj.get) {
+          var f = obj.get(PDFName.of('Filter'));
+          isEncryptDict = !!(f && f.asString && f.asString() === '/Standard' &&
+            (obj.get(PDFName.of('O')) || obj.get(PDFName.of('OE'))));
+        }
+      } catch (e) { isEncryptDict = false; }
+      if (type === '/XRef' || type === '/ObjStm' || isEncryptDict ||
+          (obj && obj.constructor && obj.constructor.name === 'PDFInvalidObject')) {
+        ctx.delete(pair[0]);
+      }
+    });
+
+    /* 保留清單：已知項目用中文名，未知 catalog 項目直存一併保留、明列。 */
+    var preserved = [];
+    catalogKeys.forEach(function (key) {
+      if (key === 'Type' || key === 'Pages' || key === 'Perms') return;
+      preserved.push(CATALOG_LABELS[key] || ('文件結構 /' + key));
+    });
+    if (infoRef) preserved.push('文件資訊（標題／作者等）');
+    /* 附件檔名某些加密檔解密後讀不到（內容仍在）：誠實列入未保留。 */
+    try {
+      var namesDict = ctx.lookup(src.catalog.get(PDFName.of('Names')));
+      var ef = namesDict && namesDict.lookup(PDFName.of('EmbeddedFiles'));
+      var efNames = ef && ef.lookup(PDFName.of('Names'));
+      if (efNames && efNames.asArray) {
+        var arr = efNames.asArray();
+        for (var ni = 0; ni + 1 < arr.length; ni += 2) {
+          var nm = ctx.lookup(arr[ni]);
+          var text = nm && nm.decodeText ? nm.decodeText() : '';
+          if (!text) { lost.push('附件檔名（附件內容保留）'); break; }
+        }
+      }
+    } catch (e) { /* 偵測不到就不宣稱 */ }
+    if (hasSigField(PDFLib, src)) {
+      lost.push('數位簽章效力（解密重寫後原簽章失效）');
+    }
+
+    /* 驗證基準：表單欄位與附件內容，存檔重開後須一致。 */
+    function fieldSnapshot(doc) {
+      try {
+        return doc.getForm().getFields().map(function (f) {
+          var v = '';
+          try { v = f.getText ? f.getText() : String(f.isChecked()); } catch (e) { v = ''; }
+          return f.getName() + '=' + v;
+        }).sort().join('|');
+      } catch (e) { return ''; }
+    }
+    function attachmentSnapshot(doc) {
+      try {
+        return doc.getAttachments().map(function (a) {
+          return a.name + ':' + Object.values(a.data).join(',');
+        }).sort().join('|');
+      } catch (e) { return ''; }
+    }
+    var fieldsBefore = fieldSnapshot(src);
+    var attsBefore = attachmentSnapshot(src);
+
+    var saved = await src.save({
+      rewrite: true, addDefaultPage: false, updateFieldAppearances: false
+    });
+    var check = await PDFLib.PDFDocument.load(saved.slice(), { updateMetadata: false });
+    if (check.isEncrypted || check.getPageCount() !== pageCount) {
+      throw new Error('direct-save-verify-failed');
+    }
+    var missing = catalogKeys.filter(function (key) {
+      return key !== 'Perms' && !check.catalog.get(PDFName.of(key));
+    });
+    if (missing.length) throw new Error('direct-save-verify-failed');
+    if (fieldSnapshot(check) !== fieldsBefore) throw new Error('direct-save-verify-failed');
+    if (attachmentSnapshot(check) !== attsBefore) throw new Error('direct-save-verify-failed');
+    return { bytes: saved, preserved: preserved, lost: lost, wasEncrypted: true, method: 'direct' };
+  }
+
+  async function decryptPdfBytes(PDFLib, bytes, password) {
+    if (!PDFLib || !PDFLib.PDFDocument) throw new Error(FRIENDLY_ERROR);
+    var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+    var probe = null;
+    try {
+      probe = await PDFLib.PDFDocument.load(u8.slice(), {
+        ignoreEncryption: true, updateMetadata: false
+      });
+    } catch (e) { probe = null; }
+    if (probe && !probe.isEncrypted) {
+      return { bytes: u8, preserved: [], lost: [], wasEncrypted: false, method: 'none' };
+    }
+    try {
+      return await decryptByDirectSave(PDFLib, u8, password, probe);
+    } catch (e) {
+      /* 密碼錯誤與直存驗證失敗要分開：錯密碼直接友善報錯，不開半套；
+         其餘（不支援的加密結構、驗證不過）降級深複製並明說。 */
+      var msg = e && e.message ? e.message : '';
+      if (/password|incorrect|encrypted/i.test(msg) && msg !== 'direct-save-verify-failed') {
+        throw new Error(FRIENDLY_ERROR);
+      }
+      var fallback = await decryptByDeepCopy(PDFLib, u8, password);
+      fallback.lost = ['無損直存不支援此文件，已改用深複製重建'].concat(fallback.lost || []);
+      return fallback;
+    }
   }
 
   return { decryptPdfBytes: decryptPdfBytes, FRIENDLY_ERROR: FRIENDLY_ERROR };

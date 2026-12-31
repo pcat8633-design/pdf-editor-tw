@@ -1,6 +1,5 @@
 /* #414 AI 結果面板浮動視窗化回歸守門（靜態）：
-   拖標題列移動（釘選撕下）、四邊＋四角拉伸、內容等比例縮放
-   （80%–150%）、最大化／還原方框鈕＋關閉×、位置大小記住、
+   拖標題列移動（釘選撕下）、四邊＋四角拉伸、放大不放大字（#453）、最大化／還原方框鈕＋關閉×、位置大小記住、
    未擺放浮動自動收合既有行為不破壞、英俄字典同步。
    真實滑鼠量測見 test/ui-ai-panel-window-test.js。 */
 const fs = require('fs');
@@ -41,10 +40,11 @@ check('拉伸最小尺寸保底、不超出主工作區',
   shell.includes('function aiClampGeom(g)') &&
   shell.includes("if (dir.includes('w'))") &&
   shell.includes("if (dir.includes('n'))"));
-check('內容等比例縮放（面積平方根、80%–150%、zoom 按鈕文字一起縮）',
-  shell.includes('Math.sqrt((g.w / AI_WIN_BASE_W) * (g.h / baseH))') &&
-  shell.includes('Math.max(0.8, Math.min(1.5, raw))') &&
-  block.includes('#ai-dock.ai-window #ai-dock-body{zoom:var(--ai-scale,1)}'));
+check('#453 放大不放大字（無 zoom、scale 固定 1、左右分欄 container query）',
+  shell.includes('function aiWinScale(g) { return 1; }') &&
+  !css.includes('#ai-dock-body{zoom') &&
+  css.includes('@container (min-width:760px)') &&
+  css.includes('#ai-dock .ai-split{display:grid;grid-template-columns:320px'));
 check('位置大小/最大化記住（aiDockWindow localStorage、壞檔不擋開啟）',
   shell.includes("localStorage.getItem('aiDockWindow')") &&
   shell.includes("localStorage.setItem('aiDockWindow', JSON.stringify(aiWin))") &&
@@ -61,7 +61,7 @@ check('英俄字典同步新增文字（各 6 條）',
   ['"最大化 AI 結果面板": "Maximize AI results panel"',
    '"還原 AI 結果面板": "Restore AI results panel"',
    '"拖曳移動 AI 結果面板，雙擊最大化／還原": "Drag to move',
-   '"AI 結果面板已最大化，內容等比例放大": "AI results panel maximized',
+   '"AI 結果面板已最大化": "AI results panel maximized',
    '"最大化 AI 結果面板": "Развернуть панель результатов ИИ"',
    '"還原 AI 結果面板": "Восстановить панель результатов ИИ"',
    '"拖曳移動 AI 結果面板，雙擊最大化／還原": "Перетаскивайте',

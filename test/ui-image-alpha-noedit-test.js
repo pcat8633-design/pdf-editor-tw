@@ -238,6 +238,20 @@ app.whenReady().then(async () => {
     })()`);
     check('背景圖中心為原背景色、無原圖殘影',
       patchPx.px[0] < 100 && patchPx.px[2] > 30, JSON.stringify(patchPx));
+    /* #451 移動圖片後旁邊文字模糊：背景貼片不可含邊距蓋住原圖外
+       文字，且解析度要夠（舊版含 14pt 邊距、長邊上限 1200px，
+       貼片蓋住旁邊向量文字並被拉伸平滑）。 */
+    check('#451 背景貼片範圍等於原圖範圍（不含邊距）',
+      a4.bgPatchRect && Math.abs(a4.bgPatchRect.x - a4.orig.x) <= 1 &&
+      Math.abs(a4.bgPatchRect.y - a4.orig.y) <= 1 &&
+      Math.abs(a4.bgPatchRect.w - a4.orig.w) <= 2 &&
+      Math.abs(a4.bgPatchRect.h - a4.orig.h) <= 2,
+      JSON.stringify(a4.bgPatchRect) + ' orig=' + JSON.stringify(a4.orig));
+    check('#451 背景貼片解析度至少原圖寬 3 倍',
+      patchPx.w >= a4.orig.w * 3, 'patchW=' + patchPx.w);
+    const pxMargin = await overlayPixel(120, 562);
+    check('#451 原圖外邊距區不被貼片覆蓋（旁邊文字保持向量清晰）',
+      pxMargin[3] === 0, JSON.stringify(pxMargin));
     if (process.env.SHOT2) {
       const shot2 = await wc.capturePage();
       fs.writeFileSync(process.env.SHOT2, shot2.toPNG());

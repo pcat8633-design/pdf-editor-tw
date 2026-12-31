@@ -423,7 +423,7 @@
   let aiHideTimer = null;
   let aiDockClickAt = 0;
   /* AI 結果面板浮動視窗化（#414，wang 任務5）：未釘選可拖標題列移動、
-     四邊＋四角拉伸，內容依面積比例等比例縮放（80%–150%），最大化／
+     四邊＋四角拉伸，放大只給更多空間、字體維持一般大小（#453），最大化／
      還原像一般視窗，位置大小記住。釘選時拖標題列或抓邊＝撕下成浮動
      視窗；未擺放過的浮動維持原自動收合，一旦明確拖移／拉伸／最大化
      擺放就不再自動收合（直到關閉或重新釘選）。 */
@@ -461,11 +461,10 @@
     return { x: Math.max(0, Math.min(g.x, m.w - w)),
       y: Math.max(0, Math.min(g.y, m.h - h)), w, h };
   }
-  function aiWinScale(g) {
-    const baseH = aiWin && aiWin.baseH > 200 ? aiWin.baseH : g.h;
-    const raw = Math.sqrt((g.w / AI_WIN_BASE_W) * (g.h / baseH));
-    return Math.max(0.8, Math.min(1.5, raw));
-  }
+  /* #453 wang：放大面板不要把字一起放大，文字維持一般大小，
+     空間拿來左右分欄（styles.css container query）。scale 固定 1，
+     dataset 保留給既有量測/除錯讀取。 */
+  function aiWinScale(g) { return 1; }
   function aiVisualGeom() {
     if (!aiWin) return null;
     if (aiWin.maximized) {
@@ -513,14 +512,12 @@
       aiDock.style.bottom = 'auto';
       aiDock.style.width = g.w + 'px';
       aiDock.style.height = g.h + 'px';
-      aiDock.style.setProperty('--ai-scale', String(scale));
       aiDock.dataset.aiScale = scale.toFixed(3);
     } else {
       aiDock.classList.remove('ai-window');
       aiDock.style.left = ''; aiDock.style.top = '';
       aiDock.style.right = ''; aiDock.style.bottom = '';
       aiDock.style.width = ''; aiDock.style.height = '';
-      aiDock.style.removeProperty('--ai-scale');
       delete aiDock.dataset.aiScale;
     }
   }
@@ -588,7 +585,7 @@
     applyAiDockPin();
     aiSaveWindow();
     if (B()) B().status(on
-      ? 'AI 結果面板已最大化，內容等比例放大'
+      ? 'AI 結果面板已最大化'
       : 'AI 結果面板已還原到原本位置大小');
   }
   function applyAiDockPin() {

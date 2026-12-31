@@ -2626,9 +2626,8 @@ body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
 @media (max-width:900px){.resize-settings{flex-basis:400px;width:400px}.cs-settings{flex-basis:360px;width:360px}}
 
 /* ===== AI 結果面板浮動視窗化（#414，wang 任務5）=====
-   拖標題列移動、四邊＋四角拉伸、內容等比例縮放（--ai-scale 由
-   shell.js 依面積比例計算 0.8–1.5，zoom 讓按鈕/頁籤/文字一起縮放
-   不跑版）、最大化/還原方框鈕＋關閉×、位置大小記住。
+   拖標題列移動、四邊＋四角拉伸、最大化/還原方框鈕＋關閉×、
+   位置大小記住。放大排版見文末 #453（字體一般大小、左右分欄）。
    釘選停靠與未擺放浮動（貼右全高、自動收合）維持 #333 行為；
    擺放成視窗後圓角＋全邊框＋陰影，像一般視窗。 */
 #ai-dock{position:relative}
@@ -2645,9 +2644,7 @@ body.rb-fit-3 .rb-lg.office-convert-btn{min-width:76px}
   box-shadow:0 18px 48px rgba(10,40,80,.38)}
 #ai-dock.ai-window.ai-maximized{border-radius:0;border-left:none;border-right:none;
   box-shadow:none}
-#ai-dock.ai-window #ai-dock-head>span{
-  font-size:calc(15px * var(--ai-scale,1))}
-#ai-dock.ai-window #ai-dock-body{zoom:var(--ai-scale,1)}
+/* #453 放大不放大字：拿掉 zoom 等比例縮放，文字維持一般大小 */
 /* 四邊＋四角拉伸把手：邊 7px、角 14px，最大化時停用 */
 .ai-win-resize{position:absolute;z-index:8;touch-action:none}
 .ai-win-resize-n{top:0;left:14px;right:14px;height:7px;cursor:ns-resize}
@@ -2717,3 +2714,60 @@ body.ai-win-dragging iframe{pointer-events:none}
 .vdiff-wipe-line{position:absolute;top:0;bottom:0;width:2px;background:#ef4444;box-shadow:0 0 4px rgba(0,0,0,.6);pointer-events:none}
 .vdiff-wipe-ctrl{display:flex;align-items:center;gap:10px;color:#f1f5f9;font-size:12.5px;width:min(520px,100%)}
 .vdiff-wipe-ctrl input[type=range]{flex:1}
+
+/* ===== AI 面板放大排版（#453，wang 核准設計圖 v3）=====
+   簡潔有力、文字清晰、一般大小：放大只給更多空間，不放大字。
+   面板夠寬時左邊固定寬度放設定、右邊內容填滿；窄時上下排。
+   以面板自身寬度為準（container query），停靠/浮動/最大化都適用。 */
+#ai-dock{container-type:inline-size}
+#ai-dock .ai-split{display:block}
+/* 窄面板文字翻譯維持原順序：語言→結果→按鈕（寬版才左右分欄） */
+@container (max-width:759px){
+  #ai-dock #ai-tab-summary .ai-split{display:flex;flex-direction:column}
+  #ai-dock #ai-tab-summary .ai-split-side{display:contents}
+  /* #ai-progress 本身也是 .hint，要排除在 order:4 外並排在結果框
+     上方（原順序：語言→進度→結果→按鈕→說明），不然窄版翻譯
+     進度會被排到最下面看不到 */
+  #ai-dock #ai-tab-summary #ai-progress{order:1}
+  #ai-dock #ai-tab-summary .ai-split-main{order:2}
+  #ai-dock #ai-tab-summary .ai-sum-actions{order:3}
+  #ai-dock #ai-tab-summary .ai-split-side .hint:not(#ai-progress),
+  #ai-dock #ai-tab-summary .ai-split-side .empty-state{order:4}
+}
+#ai-dock .ai-split-main-head{display:flex;align-items:baseline;
+  justify-content:space-between;gap:8px}
+#ai-dock .ai-split-main-head .ai-panel-title{margin:var(--sp-2) 0}
+@container (min-width:760px){
+  /* 高度鏈：內容區填滿面板高度，右欄自己捲，不留大片空白 */
+  #ai-dock-body{overflow:hidden;display:flex;flex-direction:column}
+  #ai-dock #side-ai{flex:1;min-height:0;display:flex;flex-direction:column}
+  #ai-dock #ai-pane-body{flex:1;min-height:0;display:flex;
+    flex-direction:column}
+  #ai-dock .ai-tab-panel{flex:1;min-height:0;overflow-y:auto}
+  #ai-dock .ai-tab-panel[hidden]{display:none}
+  #ai-dock .ai-split{display:grid;grid-template-columns:320px minmax(0,1fr);
+    gap:14px;height:100%;min-height:0}
+  #ai-dock .ai-split-side{overflow-y:auto;min-height:0;
+    border:1px solid var(--border);border-radius:14px;padding:12px 14px;
+    background:var(--card)}
+  #ai-dock .ai-split-main{display:flex;flex-direction:column;min-height:0;
+    min-width:0;border:1px solid var(--border);border-radius:14px;
+    padding:12px 14px;background:var(--card)}
+  /* 翻譯取代：範圍/譯成上下排（左欄窄），預覽填滿右欄捲動 */
+  #ai-dock #ai-tr-box{height:100%}
+  #ai-dock .ai-tr-controls{grid-template-columns:1fr}
+  #ai-dock #ai-tr-preview{flex:1;min-height:0;overflow-y:auto}
+  #ai-dock #ai-tr-log{max-height:120px;overflow-y:auto}
+  /* 文字翻譯：結果填滿右欄 */
+  #ai-dock #ai-result{flex:1;height:auto!important;min-height:0!important}
+  /* AI 對話：對話紀錄填滿，輸入框與按鈕固定在右欄底部 */
+  #ai-dock #ai-chat-log{flex:1;max-height:none!important;min-height:0!important}
+  #ai-dock #ai-tab-chat .ai-split-main .row button{flex:none}
+  /* 模型狀態：兩欄排，不整片拉寬 */
+  #ai-dock #ai-tab-model #ai-fixed-head{columns:2;column-gap:18px}
+  #ai-dock #ai-tab-model #ai-fixed-head>*{break-inside:avoid}
+  /* #ai-llama-box 是整塊大子元素，不准斷欄會讓左欄整片空白；
+     允許它在欄內斷開、內部小塊不切一半，兩欄才平均 */
+  #ai-dock #ai-tab-model #ai-llama-box{break-inside:auto}
+  #ai-dock #ai-tab-model #ai-llama-box>*{break-inside:avoid}
+}

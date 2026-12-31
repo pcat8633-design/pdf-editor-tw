@@ -1,5 +1,5 @@
 /* #414 AI 結果面板浮動視窗化真實視窗測試（真實滑鼠事件）：
-   釘選拖標題列撕下移動、四邊＋四角拉伸、內容等比例縮放、
+   釘選拖標題列撕下移動、四邊＋四角拉伸、放大不放大字（#453）、
    最大化/還原方框鈕與雙擊、關閉×、位置大小記住（重載保留）、
    已擺放視窗移開不自動收合、未擺放浮動自動收合照舊、
    四頁籤（模型狀態/文字翻譯/AI 對話/翻譯取代）不藏字不跑版。
@@ -176,7 +176,7 @@ app.whenReady().then(async () => {
   m = await ev(MEASURE);
   check('已擺放浮動視窗移開/點文件區不自動收合（像一般視窗）', !m.hidden, '');
 
-  /* 右下角拉伸放大：寬+260 高+80，內容等比例放大 */
+  /* 右下角拉伸放大：寬+260 高+80，字體維持一般大小（#453） */
   const beforeResize = m;
   await drag(m.main.x + m.x + m.w - 4, m.main.y + m.y + m.h - 4,
     m.main.x + m.x + m.w + 256, m.main.y + m.y + m.h + 76);
@@ -185,11 +185,10 @@ app.whenReady().then(async () => {
   check('右下角拉伸變大（寬高增加）',
     m.w >= beforeResize.w + 220 && m.h >= beforeResize.h + 10,
     beforeResize.w + 'x' + beforeResize.h + '->' + m.w + 'x' + m.h);
-  check('拉大後按鈕頁籤等比例放大（縮放>115%、頁籤變高、不藏字）',
-    m.scale > 1.15 && m.tabH * m.scale > pinnedTabH + 3 && tabsOk(m),
-    'scale=' + m.scale + ' tabH ' + pinnedTabH + '->' +
-    Math.round(m.tabH * m.scale));
-  check('縮放後內容區不溢出視窗（zoom 座標換算後貼齊右緣）',
+  check('#453 拉大後字體不放大（scale=1、頁籤高度不變、不藏字）',
+    m.scale === 1 && Math.abs(m.tabH - pinnedTabH) <= 2 && tabsOk(m),
+    'scale=' + m.scale + ' tabH ' + pinnedTabH + '->' + m.tabH);
+  check('拉大後內容區不溢出視窗',
     m.right <= m.innerW + 1 && m.bottom <= m.main.y + m.main.h + 1,
     'right=' + m.right + ' bottom=' + m.bottom);
   await shot('aiwin-03-resized-large.png');
@@ -216,8 +215,8 @@ app.whenReady().then(async () => {
   await drag(g.main.x + g.x + Math.round(g.w / 2), g.main.y + g.y + g.h - 3,
     g.main.x + g.x + Math.round(g.w / 2), g.main.y + g.y + g.h - 83);
   m = await ev(MEASURE);
-  check('下邊拉伸縮高、縮小後內容等比例縮小（>=80% 保底）',
-    m.h <= g.h - 55 && m.scale >= 0.8 && m.scale < beforeResize.scale + 0.35 &&
+  check('下邊拉伸縮高、字體維持一般大小',
+    m.h <= g.h - 55 && m.scale === 1 &&
     tabsOk(m), g.h + '->' + m.h + ' scale=' + m.scale);
   /* 其餘三角：西北、東北、西南各拉一次驗證方向 */
   g = m;
@@ -261,7 +260,7 @@ app.whenReady().then(async () => {
   check('方框鈕最大化填滿主工作區（還原圖示/aria、縮放上限150%）',
     m.isMax && m.maxPressed === 'true' && m.x === 0 && m.y === 0 &&
     Math.abs(m.w - m.main.w) <= 2 && Math.abs(m.h - m.main.h) <= 2 &&
-    m.scale <= 1.5 && tabsOk(m),
+    m.scale === 1 && tabsOk(m),
     m.w + 'x' + m.h + ' main ' + m.main.w + 'x' + m.main.h +
     ' scale=' + m.scale + ' title=' + m.maxTitle);
   await shot('aiwin-05-maximized.png');

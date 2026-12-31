@@ -13,12 +13,12 @@ let trItems = null; // [{id,page,x,y,w,h,fontSize,lineHeight,orig,translated}]
 if (trHost) {
   const trBox = document.createElement('div');
   trBox.id = 'ai-tr-box';
+  /* #453 wang 核准設計圖 v3：簡潔有力、文字一般大小；面板夠寬時
+     左邊固定寬度放設定、右邊譯文預覽填滿，窄時上下排（CSS）。 */
   trBox.innerHTML =
+    '<div class="ai-split"><div class="ai-split-side">' +
     '<h3 class="ai-panel-title">翻譯取代原文</h3>' +
-    '<p class="hint">把 PDF 逐段翻成下方所選語言（預設繁體中文台灣用語）並原地取代：' +
-    '先產生譯文預覽，逐段勾選（譯文可直接修改）後才套用；' +
-    '套用整批可用一次 Ctrl+Z 復原，存檔時舊原文自檔案底層真移除。' +
-    '圖片／掃描頁無文字層會自動 OCR 辨識，視覺模型可用時再以視覺辨識補強，再原地取代。</p>' +
+    '<p class="hint">逐段翻譯、原地取代。先產生預覽，勾選後套用；一次 Ctrl+Z 全復原，舊原文存檔時真移除。圖片／掃描頁無文字層會自動 OCR。</p>' +
     '<div class="ai-tr-controls">' +
     '<label class="ai-tr-field"><span>範圍</span><select id="ai-tr-scope">' +
     '<option value="selection">選取文字</option>' +
@@ -39,9 +39,13 @@ if (trHost) {
     '<button id="ai-tr-run" disabled>執行勾選取代</button></div>' +
     '<div id="ai-tr-progress" hidden><div style="height:8px;background:#ddd;border-radius:4px">' +
     '<div id="ai-tr-bar" style="height:8px;width:0;background:#1976d2;border-radius:4px"></div></div></div>' +
-    '<p class="hint" id="ai-tr-status"></p>' +
+    '<p class="hint" id="ai-tr-status"></p></div>' +
+    '<div class="ai-split-main">' +
+    '<div class="ai-split-main-head"><h3 class="ai-panel-title">譯文預覽</h3>' +
+    '<span class="hint">勾選後套用</span></div>' +
     '<div id="ai-tr-preview"></div>' +
-    '<div id="ai-tr-log" class="ai-log" style="white-space:pre-wrap"></div>';
+    '<div id="ai-tr-log" class="ai-log" style="white-space:pre-wrap"></div>' +
+    '</div></div>';
   trHost.appendChild(trBox);
 }
 /* 翻譯歷史依文件分開（wang：跨文件混在一起）：翻譯預覽/紀錄

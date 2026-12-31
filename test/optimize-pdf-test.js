@@ -301,6 +301,160 @@ async function buildSamplePdf() {
   ok(encErr && /已加密/.test(encErr.message) && /未產生輸出/.test(encErr.message),
     'encrypted input refused with honest message, no output produced');
 
+  // 10. 巢狀 Form XObject 遞迴：2 層巢狀、Resources 繼承、循環參照、
+  //     共用圖片去重＋頁面尺寸取最大、巢狀 CMYK 跳過、遮罩本體保護。
+  //     （註解外觀 /AP 內的圖片不在掃描範圍，刻意不測不碰。）
+  const nestDoc = await PDFLib.PDFDocument.create();
+  const nCtx = nestDoc.context;
+  const p1 = nestDoc.addPage([300, 400]);   // 小頁
+  const p2 = nestDoc.addPage([1200, 900]);  // 大頁（共用圖出現在這裡）
+  const mkImg = (w, h, colorSpace, extra) => {
+    const raw = zlib.deflateSync(Buffer.alloc(w * h * 3, 120));
+    return nCtx.register(PDFLib.PDFRawStream.of(nCtx.obj(Object.assign({
+      Type: 'XObject', Subtype: 'Image', Width: w, Height: h,
+      ColorSpace: colorSpace, BitsPerComponent: 8, Filter: 'FlateDecode',
+      Length: raw.length
+    }, extra || {})), new Uint8Array(raw)));
+  };
+  const mkForm = (resources, withRes) => {
+    const body = new Uint8Array([0x71, 0x0a]); // "q\n"，內容不重要，測的是 Resources 結構
+    const dict = { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 300, 400], Length: body.length };
+    if (withRes !== false) dict.Resources = resources;
+    return nCtx.register(PDFLib.PDFRawStream.of(nCtx.obj(dict), body));
+  };
+  // 2 層巢狀：page -> OuterForm -> InnerForm -> {深層 RGB 圖, 巢狀 CMYK 圖}
+  const deepRef = mkImg(800, 600, 'DeviceRGB');
+  const nestCmykBytes = makeFakeJpeg(6000);
+  const nestCmykRef = nCtx.register(PDFLib.PDFRawStream.of(nCtx.obj({
+    Type: 'XObject', Subtype: 'Image', Width: 400, Height: 300,
+    ColorSpace: 'DeviceCMYK', BitsPerComponent: 8, Filter: 'DCTDecode',
+    Length: nestCmykBytes.length
+  }), nestCmykBytes));
+  const innerFormRef = mkForm(nCtx.obj({
+    XObject: nCtx.obj({ ImDeep: deepRef, ImCmyk: nestCmykRef })
+  }));
+  const outerFormRef = mkForm(nCtx.obj({ XObject: nCtx.obj({ Inner: innerFormRef }) }));
+  // Resources 繼承：InnerNoRes 無自有 Resources，繼承 InheritOuter 的；
+  // 繼承後又看得到 InnerNoRes 自己，靠祖先循環防護停下、圖片去重。
+  const inhRef = mkImg(400, 300, 'DeviceRGB');
+  const innerNoResRef = mkForm(null, false);
+  const inheritOuterRef = mkForm(nCtx.obj({
+    XObject: nCtx.obj({ InnerNoRes: innerNoResRef, ImInh: inhRef })
+  }));
+  // 循環參照：FormA <-> FormB 互相參照，圖在 FormB 裡
+  const cycleImgRef = mkImg(500, 400, 'DeviceRGB');
+  // 先建 FormB 佔位再回填 Resources（互相參照需要先有 ref）
+  const formBRef = mkForm(nCtx.obj({ XObject: nCtx.obj({}) }));
+  const formARef = mkForm(nCtx.obj({ XObject: nCtx.obj({ B: formBRef }) }));
+  const formB = nCtx.lookup(formBRef);
+  formB.dict.set(PDFLib.PDFName.of('Resources'), nCtx.obj({
+    XObject: nCtx.obj({ A: formARef, ImCycle: cycleImgRef })
+  }));
+  // 共用圖片：小頁直接掛、大頁包在 Form 裡，同一 ref
+  const sharedRef = mkImg(1000, 800, 'DeviceRGB');
+  const sharedFormRef = mkForm(nCtx.obj({ XObject: nCtx.obj({ ImShared: sharedRef }) }));
+  // 遮罩本體同時掛在 Form Resources：本體與帶 SMask 的圖都不可重壓
+  const maskRef = mkImg(400, 300, 'DeviceGray');
+  const baseRef = mkImg(400, 300, 'DeviceRGB', { SMask: maskRef });
+  const maskFormRef = mkForm(nCtx.obj({
+    XObject: nCtx.obj({ ImBase: baseRef, ImMask: maskRef })
+  }));
+  p1.node.set(PDFLib.PDFName.of('Resources'), nCtx.obj({
+    XObject: nCtx.obj({
+      Outer: outerFormRef, InheritOuter: inheritOuterRef, CycleA: formARef,
+      ImShared: sharedRef, MaskForm: maskFormRef
+    })
+  }));
+  p2.node.set(PDFLib.PDFName.of('Resources'), nCtx.obj({
+    XObject: nCtx.obj({ SharedForm: sharedFormRef })
+  }));
+  const nestBytes = await nestDoc.save({ useObjectStreams: false });
+
+  // analyze：計數含巢狀（深層/繼承/循環/共用只算一次/遮罩本體/巢狀 CMYK）
+  const nestReport = await OptimizeCore.analyzePdfSize(PDFLib, nestBytes);
+  ok(nestReport.imageCount === 7,
+    'analyze counts nested-form images once each (deep+inh+cycle+shared+base+mask+cmyk=7), got ' + nestReport.imageCount);
+  ok(nestReport.unsupportedColorSpaceCount === 1, 'analyze counts nested CMYK as unsupported');
+  const nestDocLoaded = await PDFLib.PDFDocument.load(nestBytes);
+  const nestImgs = OptimizeCore.collectEmbeddedImages(nestDocLoaded, PDFLib);
+  ok(nestImgs.length === 7, 'collect dedupes shared/cyclic/inherited images');
+  ok(nestReport.imageBytes === nestImgs.reduce((s, im) => s + im.rawLength, 0) &&
+    nestReport.imageBytes > 6000, 'analyze imageBytes includes nested image bytes');
+  const shared = nestImgs.find(im => im.width === 1000 && im.height === 800);
+  ok(shared && shared.pageW === 1200 && shared.pageH === 900,
+    'shared image pageW/pageH take the max across pages (no over-downsample)');
+  const maskEntry = nestImgs.find(im => im.colorSpace === '/DeviceGray');
+  ok(maskEntry && maskEntry.hasMask === true,
+    'image referenced as SMask is marked hasMask even when listed in Resources');
+
+  // optimize：mock 重壓縮只收到可處理的 4 張（深層/繼承/循環/共用），各一次
+  const nestCalls = [];
+  const nestOpt = await OptimizeCore.optimizePdf({
+    PDFLib, pdfBytes: nestBytes,
+    opts: { recompressImages: true, targetDpi: 150, jpegQuality: 0.7 },
+    recompressImage: async (info) => {
+      nestCalls.push(info);
+      return { jpegBytes: makeFakeJpeg(64), width: info.targetW, height: info.targetH, isGrayscale: false };
+    }
+  });
+  ok(nestCalls.length === 4,
+    'recompress called once each for deep/inherited/cycle/shared, never CMYK/base/mask, got ' + nestCalls.length);
+  ok(nestOpt.imagesShrunk === 4 && nestOpt.imagesSkippedColorSpace === 1,
+    'nested CMYK skipped+counted, 4 nested/shared images shrunk');
+  const deepCall = nestCalls.find(c => c.width === 800 && c.height === 600);
+  ok(deepCall && deepCall.scaled === true && deepCall.targetW === 625,
+    'deep image downsampled by its page size (300pt @150dpi = 625px)');
+  const sharedCall = nestCalls.find(c => c.width === 1000);
+  ok(sharedCall && sharedCall.scaled === false,
+    'shared image not downsampled to small page (max page size wins)');
+
+  // 存檔重開底層驗證：巢狀圖串流真的被換、CMYK/遮罩原樣、共用只換一次不損壞
+  const nestReopened = await PDFLib.PDFDocument.load(nestOpt.bytes);
+  const reImgs = OptimizeCore.collectEmbeddedImages(nestReopened, PDFLib);
+  ok(reImgs.length === 7, 'reopened nested PDF still collects 7 images');
+  const reDeep = reImgs.find(im => im.width === 625);
+  ok(reDeep && reDeep.filter === '/DCTDecode' && reDeep.rawLength === 64,
+    'deep nested image stream replaced (DCTDecode, new dims/bytes) after reopen');
+  const reShared = reImgs.find(im => im.width === 1000 && im.height === 800);
+  ok(reShared && reShared.filter === '/DCTDecode' && reShared.rawLength === 64,
+    'shared image replaced exactly once and intact after reopen');
+  const reCmyk = reImgs.find(im => im.colorSpace === '/DeviceCMYK');
+  ok(reCmyk && reCmyk.rawLength === 6000 &&
+    Buffer.from(reCmyk.rawBytes).equals(Buffer.from(nestCmykBytes)),
+    'nested CMYK bytes preserved untouched');
+  const reBase = reImgs.find(im => im.width === 400 && im.colorSpace === '/DeviceRGB' && im.hasMask);
+  const reMask = reImgs.find(im => im.colorSpace === '/DeviceGray');
+  ok(reBase && reBase.filter === '/FlateDecode' && reMask && reMask.filter === '/FlateDecode',
+    'SMask base and mask body preserved untouched inside form');
+
+  // 11. 同一個 Form 先掛小頁、再掛大頁：已掃過不能直接跳過，
+  //     共用圖的 pageW/pageH 必須更新成大頁（visited 以尺寸判重）
+  const sfDoc = await PDFLib.PDFDocument.create();
+  const sfCtx = sfDoc.context;
+  const sfSmall = sfDoc.addPage([300, 400]);
+  const sfLarge = sfDoc.addPage([1200, 900]);
+  const sfRaw = zlib.deflateSync(Buffer.alloc(1000 * 800 * 3, 90));
+  const sfImgRef = sfCtx.register(PDFLib.PDFRawStream.of(sfCtx.obj({
+    Type: 'XObject', Subtype: 'Image', Width: 1000, Height: 800,
+    ColorSpace: 'DeviceRGB', BitsPerComponent: 8, Filter: 'FlateDecode',
+    Length: sfRaw.length
+  }), new Uint8Array(sfRaw)));
+  const sfBody = new Uint8Array([0x71, 0x0a]);
+  const sfFormRef = sfCtx.register(PDFLib.PDFRawStream.of(sfCtx.obj({
+    Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 300, 400], Length: sfBody.length,
+    Resources: sfCtx.obj({ XObject: sfCtx.obj({ Im: sfImgRef }) })
+  }), sfBody));
+  for (const pg of [sfSmall, sfLarge]) {
+    pg.node.set(PDFLib.PDFName.of('Resources'), sfCtx.obj({
+      XObject: sfCtx.obj({ SharedForm: sfFormRef })
+    }));
+  }
+  const sfBytes = await sfDoc.save({ useObjectStreams: false });
+  const sfImgs = OptimizeCore.collectEmbeddedImages(
+    await PDFLib.PDFDocument.load(sfBytes), PDFLib);
+  ok(sfImgs.length === 1 && sfImgs[0].pageW === 1200 && sfImgs[0].pageH === 900,
+    'same form on small then large page: image collected once with max page size');
+
   console.log(`optimize-pdf-test: ${passed} passed, 0 failed`);
 })().catch(err => {
   console.error(err);

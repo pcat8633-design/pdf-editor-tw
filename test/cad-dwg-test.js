@@ -197,27 +197,30 @@ const lossDxf = ['0','SECTION','2','HEADER','9','$INSUNITS','70','0','0','ENDSEC
   '0','ENDSEC','0','EOF',''].join('\n');
 const lp = Cad.parseDxf(lossDxf);
 const byCode = c => lp.diagnostics.filter(d => d.code === c);
-check('遺失清單 INSERT 跳過合併計數', byCode('unsupported-entity')
-  .some(d => d.entityType === 'INSERT' && d.layer === 'A-FURN' && d.count === 2),
+check('遺失清單 INSERT 已展開不跳過', !byCode('unsupported-entity')
+  .some(d => d.entityType === 'INSERT') &&
+  byCode('block-expanded').some(d => d.count === 2) &&
+  lp.entities.filter(e => e.layer === 'A-FURN').length === 2,
   JSON.stringify(lp.diagnostics));
-check('遺失清單 HATCH/SPLINE 跳過', ['HATCH','SPLINE'].every(t =>
-  byCode('unsupported-entity').some(d => d.entityType === t && d.kind === 'skipped')));
+check('遺失清單 HATCH 跳過、SPLINE 近似', byCode('unsupported-entity')
+  .some(d => d.entityType === 'HATCH' && d.kind === 'skipped') &&
+  byCode('spline-polyline').some(d => d.entityType === 'SPLINE' && d.kind === 'approx'));
 check('遺失清單線型顏色線寬近似', byCode('entity-style').length >= 1);
 check('遺失清單凍結圖層提醒', byCode('hidden-layer')
   .some(d => d.layer === 'A-HIDDEN' && d.count === 1));
 check('遺失清單圓弧與 bulge 近似', byCode('arc-segments').length === 1 &&
   byCode('polyline-bulge').length === 1);
 check('遺失清單退化多段線跳過', byCode('degenerate-polyline')
-  .some(d => d.count === 1));
+  .some(d => d.count === 2)); // 1 頂點多段線＋無控制點 SPLINE
 check('遺失清單 MTEXT 格式碼與旋轉保留', byCode('mtext-formatting').length === 1 &&
   lp.entities.some(e => e.type === 'text' && e.rotation === 30));
 check('遺失清單圖塊定義與單位正規化', byCode('block-definitions')
   .some(d => d.count === 1) && byCode('unit-assumed-mm').length === 1);
-check('遺失清單摘要計數', lp.summary.skipped >= 5 && lp.summary.approx >= 4 &&
+check('遺失清單摘要計數', lp.summary.skipped >= 3 && lp.summary.approx >= 4 &&
   lp.summary.total === lp.diagnostics.reduce((a, d) => a + d.count, 0),
   JSON.stringify(lp.summary));
 check('遺失清單文字格式可複製', Cad.formatDiagnostics(lp.diagnostics)
-  .includes('【已跳過】不支援的圖元未轉換 ×2'));
+  .includes('【提醒】圖塊已展開繪製 ×2'));
 const cleanParsed = Cad.parseDxf(r.dxf);
 check('乾淨 DXF 無跳過項目', cleanParsed.summary.skipped === 0,
   JSON.stringify(cleanParsed.diagnostics));
@@ -256,14 +259,14 @@ check('log 繁中含轉換資訊與逐項清單',
   logZh.includes('來源檔案：C:/drawings/floorplan.dxf') &&
   logZh.includes('輸出檔案：C:/drawings/floorplan.pdf') &&
   logZh.includes('遺失摘要：已跳過') &&
-  logZh.includes('【已跳過】不支援的圖元未轉換 ×2') &&
-  logZh.includes('所在圖層 A-FURN'), logZh.slice(0, 200));
+  logZh.includes('【提醒】圖塊已展開繪製 ×2') &&
+  logZh.includes('所在圖層 A-HATCH'), logZh.slice(0, 200));
 const logEn = Cad.formatConversionLog(lp.diagnostics, logMeta, logOpts('en'));
 check('log English 依介面語言且無殘留中文',
   logEn.includes('Conversion log') && logEn.includes('Conversion type: DWG/DXF to PDF') &&
   logEn.includes('Source file: C:/drawings/floorplan.dxf') &&
   logEn.includes('Loss summary: Skipped') &&
-  logEn.includes('[Skipped] Unsupported entity not converted ×2') &&
+  logEn.includes('[Note] Blocks expanded and drawn ×2') &&
   !/[\u4e00-\u9fff]/.test(logEn), logEn.slice(0, 200));
 const logRu = Cad.formatConversionLog(lp.diagnostics, logMeta, logOpts('ru'));
 check('log Русский 依介面語言且無殘留中文',
@@ -493,10 +496,211 @@ check('app.js 接線收集註解與表單文字',
   appSrc.includes('annotation-read-failed') &&
   appSrc.includes('註解與表單欄位文字一併轉成 DXF 文字'));
 check('DXF 轉 PDF 多行文字逐行繪製',
-  appSrc.includes("String(e.text).split('\\n')"));
+  appSrc.includes('segLines') && appSrc.includes("split('\\n')"));
 check('註解診斷英俄字典同步',
   ['註解與表單文字已轉換', '空值註解或欄位未轉換', '非文字註解未轉換',
    '單選欄位位置無法判定未轉換', '來源註解讀取失敗未轉換']
+    .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
+
+
+/* #455 INSERT 圖塊展開：基點/旋轉/縮放/陣列/巢狀/ATTRIB/找不到/循環 */
+function dxfOf(blocks, ents) {
+  return ['0','SECTION','2','HEADER','9','$INSUNITS','70','4','0','ENDSEC',
+    '0','SECTION','2','BLOCKS', ...blocks, '0','ENDSEC',
+    '0','SECTION','2','ENTITIES', ...ents, '0','ENDSEC','0','EOF',''].join('\n');
+}
+const symBlock = ['0','BLOCK','8','0','2','SYM','10','5','20','5',
+  '0','LINE','8','0','10','5','20','5','11','15','21','5',
+  '0','CIRCLE','8','INNER','10','10','20','10','40','2',
+  '0','ATTDEF','8','ANNO','10','5','20','0','40','2','2','TAG1','1','預設','70','0',
+  '0','ENDBLK'];
+const ins1 = Cad.parseDxf(dxfOf(symBlock,
+  ['0','INSERT','8','ELEC','2','SYM','10','100','20','50']));
+check('INSERT 展開基點偏移與圖層0繼承',
+  ins1.entities.some(e => e.type === 'line' && e.layer === 'ELEC' &&
+    e.points[0][0] === 100 && e.points[0][1] === 50 &&
+    e.points[1][0] === 110 && e.points[1][1] === 50) &&
+  ins1.entities.some(e => e.type === 'circle' && e.layer === 'INNER' &&
+    e.cx === 105 && e.cy === 55 && e.r === 2) && ins1.expandedInserts === 1,
+  JSON.stringify(ins1.entities));
+check('INSERT 無 ATTRIB 時 ATTDEF 預設不繪製',
+  !ins1.entities.some(e => e.type === 'text'));
+const ins2 = Cad.parseDxf(dxfOf(symBlock,
+  ['0','INSERT','8','ELEC','2','SYM','10','0','20','0','41','2','42','2','50','90',
+   '66','1',
+   '0','ATTRIB','8','ANNO','10','3','20','4','40','2.5','2','TAG1','1','K1',
+   '0','SEQEND']));
+const rotLine = ins2.entities.find(e => e.type === 'line');
+check('INSERT 旋轉90縮放2倍座標換算', !!rotLine &&
+  Math.abs(rotLine.points[0][0]) < 1e-9 && Math.abs(rotLine.points[0][1]) < 1e-9 &&
+  Math.abs(rotLine.points[1][0]) < 1e-9 && Math.abs(rotLine.points[1][1] - 20) < 1e-9,
+  JSON.stringify(rotLine));
+check('ATTRIB 屬性文字以圖面座標繪製',
+  ins2.entities.some(e => e.type === 'text' && e.text === 'K1' && e.x === 3 && e.y === 4));
+const insArr = Cad.parseDxf(dxfOf(symBlock,
+  ['0','INSERT','8','ELEC','2','SYM','10','0','20','0','70','3','71','2','44','20','45','30']));
+check('INSERT 欄列陣列展開 3x2',
+  insArr.entities.filter(e => e.type === 'line').length === 6 &&
+  insArr.entities.some(e => e.type === 'line' && e.points[0][0] === 40 && e.points[0][1] === 30),
+  JSON.stringify(insArr.entities.filter(e => e.type === 'line').map(e => e.points[0])));
+const nested = Cad.parseDxf(dxfOf([...symBlock,
+  '0','BLOCK','8','0','2','OUTER','10','0','20','0',
+  '0','INSERT','8','0','2','SYM','10','10','20','10',
+  '0','INSERT','8','0','2','SYM','10','30','20','10',
+  '0','ENDBLK'],
+  ['0','INSERT','8','ELEC','2','OUTER','10','100','20','100']));
+check('巢狀圖塊遞迴展開',
+  nested.entities.filter(e => e.type === 'line').length === 2 &&
+  nested.entities.some(e => e.type === 'line' && e.points[0][0] === 110),
+  JSON.stringify(nested.entities));
+const missing = Cad.parseDxf(dxfOf([],
+  ['0','INSERT','8','ELEC','2','NOPE','10','0','20','0']));
+check('圖塊定義找不到列入遺失清單', missing.entities.length === 0 &&
+  missing.diagnostics.some(d => d.code === 'block-not-found' && d.kind === 'skipped'));
+const cyclic = Cad.parseDxf(dxfOf(
+  ['0','BLOCK','8','0','2','LOOP','10','0','20','0',
+   '0','LINE','8','0','10','0','20','0','11','1','21','1',
+   '0','INSERT','8','0','2','LOOP','10','5','20','5','0','ENDBLK'],
+  ['0','INSERT','8','ELEC','2','LOOP','10','0','20','0']));
+check('循環巢狀圖塊停止展開不無限遞迴',
+  cyclic.entities.filter(e => e.type === 'line').length === 1 &&
+  cyclic.diagnostics.some(d => d.code === 'block-cycle'));
+const mirror = Cad.parseDxf(dxfOf(symBlock,
+  ['0','INSERT','8','ELEC','2','SYM','10','0','20','0','41','-1','42','1']));
+check('鏡射插入座標正確且文字近似彙報',
+  mirror.entities.some(e => e.type === 'line' && e.points[1][0] === -10));
+const nonUniform = Cad.parseDxf(dxfOf(symBlock,
+  ['0','INSERT','8','ELEC','2','SYM','10','0','20','0','41','2','42','1']));
+check('非等比縮放圓變橢圓',
+  nonUniform.entities.some(e => e.type === 'ellipse' && Math.abs(e.rx - 4) < 1e-9 &&
+    Math.abs(e.ry - 2) < 1e-9), JSON.stringify(nonUniform.entities));
+/* #456 複驗邊界：空圖塊巨大陣列/隱形屬性/OCS 鏡射/鏡射文字正向 */
+const emptyBlock = ['0','BLOCK','8','0','2','EMPTY','10','0','20','0','0','ENDBLK'];
+const t0 = Date.now();
+const hugeArr = Cad.parseDxf(dxfOf(emptyBlock,
+  ['0','INSERT','8','ELEC','2','EMPTY','10','0','20','0',
+   '70','100000','71','100000','44','10','45','10']));
+check('空圖塊巨大陣列不卡死且列遺失清單', Date.now() - t0 < 5000 &&
+  hugeArr.entities.length === 0 &&
+  hugeArr.diagnostics.some(d => d.code === 'block-expansion-limit' && d.kind === 'skipped'),
+  String(Date.now() - t0) + 'ms');
+const attrBlock = ['0','BLOCK','8','0','2','ATTRB','10','0','20','0',
+  '0','ATTDEF','8','ANNO','10','0','20','10','40','2','2','C1','1','可見常數','70','2',
+  '0','ATTDEF','8','ANNO','10','0','20','20','40','2','2','C2','1','隱形常數','70','3',
+  '0','ENDBLK'];
+const invis = Cad.parseDxf(dxfOf(attrBlock,
+  ['0','INSERT','8','ELEC','2','ATTRB','10','0','20','0','66','1',
+   '0','ATTRIB','8','ANNO','10','1','20','1','40','2','2','T1','1','隱形值','70','1',
+   '0','ATTRIB','8','ANNO','10','2','20','2','40','2','2','T2','1','顯示值','70','0',
+   '0','SEQEND']));
+check('隱形 ATTRIB 與隱形常數 ATTDEF 不繪製',
+  invis.entities.some(e => e.type === 'text' && e.text === '顯示值') &&
+  invis.entities.some(e => e.type === 'text' && e.text === '可見常數') &&
+  !invis.entities.some(e => e.type === 'text' &&
+    (e.text === '隱形值' || e.text === '隱形常數')),
+  JSON.stringify(invis.entities.filter(e => e.type === 'text').map(e => e.text)));
+const ocs = Cad.parseDxf(dxfOf(symBlock,
+  ['0','INSERT','8','ELEC','2','SYM','10','100','20','50','210','0','220','0','230','-1',
+   '66','1',
+   '0','ATTRIB','8','ANNO','10','3','20','4','40','2.5','2','TAG1','1','K1',
+   '210','0','220','0','230','-1',
+   '0','SEQEND']));
+const ocsLine = ocs.entities.find(e => e.type === 'line');
+const ocsText = ocs.entities.find(e => e.type === 'text' && e.text === 'K1');
+check('OCS 230=-1 圖塊鏡射換算', !!ocsLine &&
+  ocsLine.points[0][0] === -100 && ocsLine.points[0][1] === 50 &&
+  ocsLine.points[1][0] === -110 && ocsLine.points[1][1] === 50 &&
+  ocs.entities.some(e => e.type === 'circle' && e.cx === -105 && e.cy === 55),
+  JSON.stringify(ocs.entities));
+check('OCS 鏡射 ATTRIB 位置換算且文字正向', !!ocsText &&
+  ocsText.rotation === 0 && ocsText.x <= -3 && ocsText.y === 4,
+  JSON.stringify(ocsText));
+const ocsProj = Cad.parseDxf(dxfOf(symBlock,
+  ['0','INSERT','8','ELEC','2','SYM','10','0','20','0','210','1','220','0','230','0']));
+check('擠出方向非 Z 軸列提醒清單',
+  ocsProj.diagnostics.some(d => d.code === 'ocs-extrusion-projection' && d.kind === 'approx'));
+const textBlock = ['0','BLOCK','8','0','2','TXTB','10','0','20','0',
+  '0','TEXT','8','ANNO','10','5','20','0','40','2','1','K1','50','0',
+  '0','ENDBLK'];
+const mirrorText = Cad.parseDxf(dxfOf(textBlock,
+  ['0','INSERT','8','ELEC','2','TXTB','10','0','20','0','41','-1','42','1']));
+const mt = mirrorText.entities.find(e => e.type === 'text');
+check('鏡射圖塊文字正向可讀不倒置', !!mt && mt.rotation === 0 && mt.x <= -5 &&
+  mirrorText.diagnostics.some(d => d.code === 'mirrored-text'),
+  JSON.stringify(mt));
+/* #455 前端錯誤字串/Rust ODA 失敗訊息/DXF 結構守門 */
+check('前端 errText 處理 Tauri 字串錯誤', diagApp.includes('function errText(err)') &&
+  diagApp.includes("esc(errText(err))") && !/esc\(err\.message\)/.test(diagApp) &&
+  diagApp.includes("return (err && err.message) || String(err"));
+const cadRs2 = read('src-tauri/core-lib/src/cad.rs');
+check('Rust ODA 失敗訊息不空白且暫存檔名 ASCII',
+  cadRs2.includes('oda_failure_message') && cadRs2.includes('ODA 沒有輸出錯誤訊息') &&
+  cadRs2.includes('format!("input.{}"'));
+const structDxf = Cad.dxfDocument([{ type: 'line', layer: 'WALL', points: [[0,0],[10,10]] },
+  { type: 'text', layer: 'ANNO', x: 1, y: 2, height: 3, text: '中文標註' }]);
+check('DXF 結構含 BLOCK_RECORD/Paper_Space/OBJECTS/AC1021',
+  structDxf.includes('BLOCK_RECORD') && structDxf.includes('*Paper_Space') &&
+  structDxf.includes('OBJECTS') && structDxf.includes('AC1021'));
+check('新圖塊診斷英俄字典同步',
+  ['圖塊已展開繪製','圖塊定義找不到未繪製','圖塊循環巢狀未展開',
+   '圖塊展開數量超過上限','曲線以控制點折線近似','鏡射圖塊文字以正向繪製',
+   '擠出方向非 Z 軸以平面投影繪製']
+    .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
+
+
+/* 黑團/比例/直徑符號：%% 解碼、對齊寬度、空間分開、置中比例 */
+const dec = Cad.decodeCadText('3%%C4W %%o5.5%%ox2, R%%U<%%U50 45%%d %%p0.1');
+check('%%c 直徑與 %%d/%%p 解碼', dec.text === '3Ø4W 5.5x2, R<50 45° ±0.1', dec.text);
+check('%%o 上劃線段保留供繪製', dec.segments.some(g =>
+  g.text === '5.5' && g.overline) && dec.segments.some(g =>
+  g.text === '<' && g.underline), JSON.stringify(dec.segments));
+check('MTEXT 上劃線與格式碼解碼',
+  Cad.cleanMtext('{\\fSimSun;\\O5.5\\o} \\U+00D830') === '5.5 Ø30');
+const txtDxf = dxfOf([], ['0','TEXT','8','ANNO','10','100','20','50','40','3',
+  '41','0.7','72','2','73','3','11','120','21','60','1','%%o14%%o']);
+const txtEnt = Cad.parseDxf(txtDxf).entities.find(e => e.type === 'text');
+check('TEXT 對齊點/寬度係數/上劃線解析', !!txtEnt && txtEnt.text === '14' &&
+  txtEnt.halign === 2 && txtEnt.valign === 3 && txtEnt.alignX === 120 &&
+  txtEnt.alignY === 60 && Math.abs(txtEnt.widthFactor - 0.7) < 1e-9 &&
+  txtEnt.segments[0].overline, JSON.stringify(txtEnt));
+const mixed = Cad.parseDxf(dxfOf([], [
+  '0','LINE','8','M','10','0','20','0','11','10000','21','5000',
+  '0','LINE','8','P','67','1','410','Layout1','10','0','20','0','11','420','21','297',
+  '0','TEXT','8','P','67','1','410','Layout1','10','10','20','10','40','3','1','圖框']));
+check('模型/圖紙混雜無視埠只畫模型不擠黑團',
+  mixed.entities.length === 1 && mixed.entities[0].layer === 'M' &&
+  mixed.diagnostics.some(d => d.code === 'paper-space-skipped' && d.count === 2),
+  JSON.stringify(mixed.entities));
+const vpDxf = Cad.parseDxf(dxfOf([], [
+  '0','LINE','8','M','10','0','20','0','11','1000','21','500',
+  '0','TEXT','8','M','10','500','20','250','40','25','1','%%C30',
+  '0','LINE','8','P','67','1','410','Layout1','10','0','20','0','11','420','21','297',
+  '0','VIEWPORT','8','VP','67','1','410','Layout1','10','210','20','148.5',
+  '40','400','41','280','12','500','22','250','45','560','68','2','69','2']));
+const vpLine = vpDxf.entities.find(e => e.type === 'line' && e.layer === 'M');
+const vpText = vpDxf.entities.find(e => e.type === 'text');
+check('視埠把模型圖依比例變換進圖紙並附裁切框', !!vpLine &&
+  Math.abs(vpLine.points[0][0] - (210 - 500 * 0.5)) < 1e-9 &&
+  Math.abs(vpLine.points[1][0] - (210 + 500 * 0.5)) < 1e-9 &&
+  vpLine.clipRect && vpLine.clipRect.maxX === 410 &&
+  vpText && vpText.text === 'Ø30' && Math.abs(vpText.height - 12.5) < 1e-9 &&
+  vpDxf.diagnostics.some(d => d.code === 'paper-space-viewport'),
+  JSON.stringify(vpDxf.entities));
+const fit = Cad.fitToPage({ minX: 0, minY: 0, maxX: 2000, maxY: 500 },
+  1190.55, 841.89, 36, 1);
+check('等比置中上下左右留白對稱', Math.abs(fit.offsetX - 36) < 1e-6 &&
+  Math.abs(fit.offsetY - (841.89 - fit.heightPt) / 2) < 1e-9 &&
+  fit.offsetY > 200, JSON.stringify(fit));
+check('字級照比例無 4pt 下限（黑團真因）', 3 * fit.k < 2 &&
+  diagApp.includes('const tSize = Math.max(0.05, S(e.height || 2.5))') &&
+  !diagApp.includes('Math.max(4, S(e.height'));
+check('繪製端細線/置中/上下劃線/裁切守門',
+  diagApp.includes('const hair = 0.3') &&
+  diagApp.includes('CadCore.fitToPage') &&
+  diagApp.includes('sg.overline') && diagApp.includes('e.clipRect') &&
+  diagApp.includes('widthFactor'));
+check('新空間診斷英俄字典同步',
+  ['圖紙空間圖元未繪製','其他版面圖元未繪製','已依圖紙版面視埠繪製']
     .every(k => k in I18n.DICT.en && k in I18n.DICT.ru));
 
 console.log(`\ncad-dwg: ${pass} passed, ${fail} failed`);

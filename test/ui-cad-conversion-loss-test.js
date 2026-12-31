@@ -94,9 +94,10 @@ app.whenReady().then(async () => {
   const modal = await js(`(()=>{const m=document.querySelector('#modal-back:not([hidden])');
     return m?m.innerText.replace(/\\s+/g,' '):''})()`);
   ok(modal.includes('轉換遺失清單'), '完成視窗有遺失清單：' + modal.slice(0, 200));
-  ok(modal.includes('已跳過') && modal.includes('INSERT') && modal.includes('×2'),
-    'INSERT 跳過逐項列出含計數');
-  ok(modal.includes('HATCH') && modal.includes('SPLINE'), 'HATCH/SPLINE 跳過列出');
+  ok(modal.includes('圖塊已展開繪製') && modal.includes('INSERT') && modal.includes('×2'),
+    'INSERT 圖塊展開逐項列出含計數（#455 不再跳過）');
+  ok(modal.includes('已跳過') && modal.includes('HATCH') && modal.includes('SPLINE'),
+    'HATCH 跳過、SPLINE 近似列出');
   ok(modal.includes('已近似') && modal.includes('線型、顏色或線寬未保留'),
     '近似項目列出');
   ok(modal.includes('已正規化') && modal.includes('圖面已等比縮放置中'),
@@ -114,7 +115,7 @@ app.whenReady().then(async () => {
   ok((logZh.text || '').includes('轉換類型：DWG/DXF 轉 PDF') &&
     (logZh.text || '').includes('來源檔案：/tmp/floorplan.dxf') &&
     (logZh.text || '').includes('輸出檔案：/tmp/floorplan.pdf') &&
-    (logZh.text || '').includes('【已跳過】不支援的圖元未轉換 ×2'),
+    (logZh.text || '').includes('【提醒】圖塊已展開繪製 ×2'),
     'log 內容含轉換資訊與遺失清單逐項');
   await js(`window.I18n && window.I18n.apply({ uiLanguage: 'en' })`);
   await sleep(800);
@@ -123,7 +124,7 @@ app.whenReady().then(async () => {
   const logEn = saves[saves.length - 1] || {};
   ok(/-conversion-log\.txt$/.test(logEn.name || '') &&
     (logEn.text || '').includes('Conversion type: DWG/DXF to PDF') &&
-    (logEn.text || '').includes('[Skipped] Unsupported entity not converted ×2') &&
+    (logEn.text || '').includes('[Note] Blocks expanded and drawn ×2') &&
     !/[\u4e00-\u9fff]/.test(logEn.text || ''),
     'log 依目前介面語言輸出 English');
   await js(`window.I18n && window.I18n.apply({ uiLanguage: 'ru' })`);

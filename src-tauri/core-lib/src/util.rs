@@ -129,6 +129,7 @@ pub fn no_window_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
 
 pub struct RunOutput {
     pub success: bool,
+    pub code: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }
@@ -186,7 +187,7 @@ pub fn run_with_timeout(
     };
     let stdout = out_thread.join().unwrap_or_default();
     let stderr = err_thread.join().unwrap_or_default();
-    Ok(RunOutput { success: status.success(), stdout, stderr })
+    Ok(RunOutput { success: status.success(), code: status.code(), stdout, stderr })
 }
 
 /// 建立唯一暫存目錄（呼叫端負責用完刪除）。

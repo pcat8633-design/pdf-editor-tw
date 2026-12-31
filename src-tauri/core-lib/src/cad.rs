@@ -168,6 +168,31 @@ fn find_output(dir: &Path, ext: &str) -> Option<PathBuf> {
     })
 }
 
+fn oda_failure_message(format: &str, out: &util::RunOutput, what: &str) -> String {
+    let detail = [String::from_utf8_lossy(&out.stderr).into_owned(),
+                  String::from_utf8_lossy(&out.stdout).into_owned()]
+        .iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("；")
+        .chars()
+        .take(500)
+        .collect::<String>();
+    format!(
+        "ODA File Converter 轉 {} 失敗：{}（結束狀態：{}{}）。{}請確認 ODA 版本與授權狀態、來源檔是否損壞，或改選 DXF 輸出；原檔未被刪除或覆寫。",
+        format.to_uppercase(),
+        what,
+        if out.success { "成功" } else { "失敗" },
+        out.code.map(|c| format!("，代碼 {}", c)).unwrap_or_default(),
+        if detail.is_empty() {
+            "ODA 沒有輸出錯誤訊息。".to_string()
+        } else {
+            format!("ODA 訊息：{}。", detail)
+        }
+    )
+}
+
 fn run_oda(
     oda: &Path,
     input_name: &str,
@@ -181,20 +206,31 @@ fn run_oda(
         let out_dir = dir.join("out");
         std::fs::create_dir_all(&in_dir).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-        std::fs::write(in_dir.join(util::sanitize_file_name(input_name)), input_bytes)
+        // 暫存輸入檔名固定 ASCII：原檔名含中文時部分 ODA 版本
+        // 命令列篩選會找不到檔案而無輸出、無錯誤訊息（#455）。
+        let input_ext = ext_of(input_name);
+        let temp_name = if input_ext.is_empty() {
+            "input".to_string()
+        } else {
+            format!("input.{}", input_ext)
+        };
+        std::fs::write(in_dir.join(temp_name), input_bytes)
             .map_err(|e| format!("寫入暫存檔失敗：{}", e))?;
         let args = oda_args(&in_dir, &out_dir, version, format);
         let out = util::run_with_timeout(oda, &args, TIMEOUT)?;
         match find_output(&out_dir, &format.to_lowercase()) {
-            Some(p) => std::fs::read(&p).map_err(|e| format!("讀取轉換結果失敗：{}", e)),
-            None => Err(format!(
-                "ODA File Converter 轉換失敗：{}",
-                String::from_utf8_lossy(&out.stderr)
-                    .trim()
-                    .chars()
-                    .take(300)
-                    .collect::<String>()
-            )),
+            Some(p) => {
+                let data = std::fs::read(&p)
+                    .map_err(|e| format!("讀取轉換結果失敗：{}", e))?;
+                if data.is_empty() {
+                    Err(oda_failure_message(format, &out, "輸出檔是空的"))
+                } else {
+                    Ok(data)
+                }
+            }
+            // 失敗訊息絕不空白：帶結束狀態與 ODA 輸出摘要，
+            // 沒輸出也要明說並給下一步（#455 錯誤視窗空白）。
+            None => Err(oda_failure_message(format, &out, "沒有產生輸出檔")),
         }
     })();
     let _ = std::fs::remove_dir_all(&dir); // 只清程式自產暫存
@@ -236,12 +272,14 @@ fn run_autocad_plot(
                 }
             }
             None => Err(format!(
-                "AutoCAD 出圖失敗：{}",
-                String::from_utf8_lossy(&out.stderr)
-                    .trim()
-                    .chars()
-                    .take(300)
-                    .collect::<String>()
+                "AutoCAD 出圖失敗：沒有產生 PDF（結束狀態：{}{}）。{}原檔未被刪除或覆寫。",
+                if out.success { "成功" } else { "失敗" },
+                out.code.map(|c| format!("，代碼 {}", c)).unwrap_or_default(),
+                {
+                    let d = String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect::<String>();
+                    if d.is_empty() { "AutoCAD 沒有輸出錯誤訊息。".to_string() }
+                    else { format!("AutoCAD 訊息：{}。", d) }
+                }
             )),
         }
     })();
@@ -418,6 +456,25 @@ mod tests {
         assert!(util::base64_decode(r["base64"].as_str().unwrap()).unwrap().starts_with(b"%PDF-"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[cfg(unix)]
+    #[test]
+    fn mock_oda_no_output_error_not_blank() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = util::temp_dir("cad-mock-fail").unwrap();
+        let mock = dir.join("ODAFileConverter");
+        // mock：不產出任何檔案、無 stderr、結束碼 3（#455 空白錯誤回歸）
+        std::fs::write(&mock, "#!/bin/sh\nexit 3\n").unwrap();
+        std::fs::set_permissions(&mock, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let engines = CadEngines { autocad: None, oda: Some(mock) };
+        let err = dxf_to_dwg("圖面", DXF, "ACAD2018", &engines).unwrap_err();
+        assert!(err.contains("沒有產生輸出檔"), "{}", err);
+        assert!(err.contains("代碼 3"), "{}", err);
+        assert!(err.contains("ODA 沒有輸出錯誤訊息"), "{}", err);
+        assert!(err.len() > 40, "{}", err);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn custom_engine_filename_whitelist() {
         // #425 植入其他 exe 拒絕，預期檔名才接受

@@ -1057,7 +1057,10 @@
       const page = B.pages[pageIdx];
       if (!page) return;
       const o = ann.orig;
-      const rs = Math.max(0.25, Math.min(2, 1200 / Math.max(o.w, o.h, 1)));
+      /* #451 貼片解析度要夠：舊上限 2 倍/長邊 1200px，放大顯示時
+         貼片內文字被拉伸平滑變模糊（wang：移動無人機圖片後
+         Skydio X2E 文字模糊）。提高到 4 倍/長邊 1800px。 */
+      const rs = Math.max(0.5, Math.min(4, 1800 / Math.max(o.w, o.h, 1)));
       const { canvas } = await B.renderPageToCanvas(page, rs);
       const c1 = B.pdfToViewAlt(o.x, o.y, page, rs);
       const c2 = B.pdfToViewAlt(o.x + o.w, o.y + o.h, page, rs);
@@ -1084,15 +1087,28 @@
       const bg = window.ImageCore.reconstructBackground(
         rendered.data, imgData.data, cw, ch);
       pctx.putImageData(new ImageData(bg, cw, ch), 0, 0);
+      /* #451 邊距只用於取樣/擴散，存下來的貼片裁回原圖範圍：
+         舊版整片（含 14pt 邊距）畫到畫面與存檔備援，原圖旁邊的
+         向量文字被低解析點陣圖蓋住而模糊。裁回原圖後旁邊文字
+         不受影響，貼片只遮原圖本身。 */
+      const cropX = Math.max(0, Math.min(cw - 1, Math.round(vx0 - cx0)));
+      const cropY = Math.max(0, Math.min(ch - 1, Math.round(vy0 - cy0)));
+      const cropW = Math.max(1, Math.min(cw - cropX, Math.round(vw)));
+      const cropH = Math.max(1, Math.min(ch - cropY, Math.round(vh)));
+      const cropped = document.createElement('canvas');
+      cropped.width = cropW; cropped.height = cropH;
+      cropped.getContext('2d').drawImage(patch, cropX, cropY, cropW, cropH,
+        0, 0, cropW, cropH);
       /* patch 在 PDF 座標的位置（rot 0 時精確；旋轉頁以包圍框近似，
          與既有遮蓋繪製一致） */
-      const pA = B.viewToPdfAlt(cx0, cy0, page, rs);
-      const pB = B.viewToPdfAlt(cx1, cy1, page, rs);
+      const pA = B.viewToPdfAlt(cx0 + cropX, cy0 + cropY, page, rs);
+      const pB = B.viewToPdfAlt(cx0 + cropX + cropW, cy0 + cropY + cropH,
+        page, rs);
       ann.bgPatchRect = {
         x: Math.min(pA[0], pB[0]), y: Math.min(pA[1], pB[1]),
         w: Math.abs(pB[0] - pA[0]), h: Math.abs(pB[1] - pA[1])
       };
-      ann.bgPatch = patch.toDataURL('image/png');
+      ann.bgPatch = cropped.toDataURL('image/png');
       B.drawOverlay();
     } catch (e) { /* 擷取失敗：預覽不填白，存檔走底層替換 */ }
     finally { delete ann._bgCapturing; }
